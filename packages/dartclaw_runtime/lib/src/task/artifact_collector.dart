@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
@@ -43,12 +45,16 @@ class ArtifactCollector {
   final Uuid _uuid;
 
   Future<List<TaskArtifact>> collect(Task task, {required String executionDirectory}) async {
+    await _tasks.effects?.requireClear(task.id);
     await _clearExistingArtifacts(task.id);
 
-    final artifactsDir = Directory(p.join(_dataDir, 'tasks', task.id, 'artifacts'));
+    final root = _tasks.effects == null ? _dataDir : await Directory(_dataDir).resolveSymbolicLinks();
+    final artifactsDir = Directory(
+      p.joinAll([root, 'tasks', task.id, 'artifacts', if (_tasks.effects != null) task.version.toString()]),
+    );
     await artifactsDir.create(recursive: true);
 
-    if (task.worktreeJson != null) return _collectWorktreeArtifacts(task);
+    if (task.worktreeJson != null) return _collectWorktreeArtifacts(task, artifactsDir);
     return _copyMatchingFiles(
       task: task,
       artifactsDir: artifactsDir,
@@ -88,6 +94,20 @@ class ArtifactCollector {
 
       final destination = File(p.join(artifactsDir.path, relativePath));
       await destination.parent.create(recursive: true);
+      if (_tasks.effects case final effects?) {
+        await _verifyDirectory(destination.parent);
+        final claim = await effects.claim(
+          task,
+          'artifact:$relativePath',
+          destination.path,
+          intent: {'digest': await TaskEffects.digest(entity), 'name': relativePath, 'kind': kindForFile(entity).name},
+        );
+        await destination.create(exclusive: true);
+        await entity.openRead().pipe(destination.openWrite());
+        await effects.publish(claim);
+        artifacts.add((await _tasks.getArtifact(claim.id))!);
+        continue;
+      }
       await entity.copy(destination.path);
 
       artifacts.add(
@@ -104,7 +124,7 @@ class ArtifactCollector {
     return artifacts;
   }
 
-  Future<List<TaskArtifact>> _collectWorktreeArtifacts(Task task) async {
+  Future<List<TaskArtifact>> _collectWorktreeArtifacts(Task task, Directory artifactsDir) async {
     final diffGen = _diffGenerator;
     if (diffGen == null) {
       _log.info('DiffGenerator not available; worktree artifact skipped for task ${task.id}');
@@ -136,10 +156,22 @@ class ArtifactCollector {
         worktreePath: worktreeInfo.path,
       );
 
-      final artifactsDir = Directory(p.join(_dataDir, 'tasks', task.id, 'artifacts'));
-      await artifactsDir.create(recursive: true);
       final diffFile = File(p.join(artifactsDir.path, 'diff.json'));
-      await diffFile.writeAsString(jsonEncode(diffResult.toJson()));
+      final bytes = utf8.encode(jsonEncode(diffResult.toJson()));
+      if (_tasks.effects case final effects?) {
+        final claim = await effects.claim(
+          task,
+          'artifact:diff.json',
+          diffFile.path,
+          intent: {'digest': sha256.convert(bytes).toString(), 'name': 'diff.json', 'kind': 'diff'},
+        );
+        await _verifyDirectory(diffFile.parent);
+        await diffFile.create(exclusive: true);
+        await diffFile.writeAsBytes(bytes);
+        await effects.publish(claim);
+        return [(await _tasks.getArtifact(claim.id))!];
+      }
+      await diffFile.writeAsBytes(bytes);
 
       return [
         await _tasks.addArtifact(
@@ -155,6 +187,7 @@ class ArtifactCollector {
       // changed nothing; the refusal has to fail it instead.
       rethrow;
     } catch (e) {
+      await _tasks.effects?.requireClear(task.id);
       _log.warning('Failed to generate diff for task ${task.id}: $e');
       return const <TaskArtifact>[];
     }
@@ -192,12 +225,19 @@ class ArtifactCollector {
     return 'main';
   }
 
+  static Future<void> _verifyDirectory(Directory dir) async {
+    if (p.normalize(p.absolute(dir.path)) != await dir.resolveSymbolicLinks()) {
+      throw StateError('Artifact directory changed');
+    }
+  }
+
   Future<void> _clearExistingArtifacts(String taskId) async {
     final existing = await _tasks.listArtifacts(taskId);
     for (final artifact in existing) {
       await _tasks.deleteArtifact(artifact.id);
     }
 
+    if (_tasks.effects != null) return;
     final artifactsDir = Directory(p.join(_dataDir, 'tasks', taskId, 'artifacts'));
     if (artifactsDir.existsSync()) {
       await artifactsDir.delete(recursive: true);

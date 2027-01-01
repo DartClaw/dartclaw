@@ -39,6 +39,7 @@ Top-level command families:
 - `jobs`
 - `projects`
 - `rebuild-index`
+- `resolve`
 - `search`
 - `service`
 - `sessions`
@@ -64,17 +65,29 @@ dartclaw serve --port 3333
 
 ```bash
 dartclaw status
+dartclaw status --operation 'schedule:ID'
+dartclaw status --offline
+dartclaw status --offline --restore
 ```
 
-Probes `/health` at the configured server, honoring `--server` and `--token`, and names the URL in its report:
+Status reads public health first. The server and harness lines report process liveness. Check the separate
+storage line before admitting work. A ready server supplies authenticated session counts, budget completeness,
+index and retrieval coverage, import status and unresolved IDs. Connected inspection requires administrator access.
+Use `--operation owner:id` to print the safe JSON view for one ID. An unreachable authority returns unavailable.
 
-- `running` includes the server version and uptime; `Harness:` reports the server's worker state. A version mismatch also shows the CLI version.
-- `not running` means the connection was refused.
-- `unreachable` includes the message from any other probe failure.
+Use `--offline` to inspect the local installation read-only without asking a running server. Add `--restore` for
+a recovery inventory, or `--operation owner:id` for one restored operation. The inventory exits 1 on an
+unverified workspace or attachment store. A mismatched installation also blocks cleanup and index maintenance.
+Stop the server before enforcing cleanup or running `rebuild-index`. A cleanup preview can run alongside the server.
 
-The report exits `0` even when the server is unavailable. It also reads persisted collection and index-health evidence without starting the server. It reports the collection revision,
-canonical role counts, exact observation usage and warning, and derived-index state. Missing or unreadable evidence is
-shown as `unknown`, never as zero or healthy.
+### `resolve`
+
+```bash
+dartclaw resolve --input /protected/disposition.json
+```
+
+Uses the verified local installation writer with the service stopped. Follow the [evidence format and retry
+rules](cli-operations.md#operator-recovery). Check the same operation ID before retrying an ambiguous write.
 
 ### `doctor`
 
@@ -92,11 +105,12 @@ Exit code is `1` if any row fails, otherwise `0`.
 |---|---|
 | `config.parse`, `config.valid` | Readable YAML and the loader's validation messages; one validity row per warning |
 | `provider.<id>.binary`, `provider.<id>.credential` | Configured executable, version and the same credential check as `init` |
-| `data_dir.writable`, `data_dir.layout` | Writable instance and required workspace, sessions and logs directories |
+| `data_dir.writable`, `data_dir.layout` | Writable instance and required workspace and logs directories |
 | `database.connection`, `database.schema`, `database.vector` | PostgreSQL reference/reachability/TLS/auth/version/role readiness, current or empty schema state, and pgvector readiness only when hybrid is explicit |
 | `server.port` or `server.health` | Free port, or a running server's version and uptime; mismatched CLI/server versions warn |
 | `secrets.literals`, `secrets.unresolvable`, `secrets.shadowed`, `secrets.orphans`, `secrets.permissions` | The same value-free findings as [`secrets audit`](#secrets-audit) |
-| `channels.exposure` | [Channel exposure warnings](security.md#channel-exposure-warnings) in startup order. `warn` for exposure, `pass` when clear, `skip` when a harness declaration fails, and omitted when every channel is disabled |
+| `channels.exposure` | [Channel exposure warnings](security.md#channel-exposure-warnings) in startup order. `warn` for exposure, `pass` when clear, and omitted when every channel is disabled or `harness.registration` fails |
+| `harness.registration` | Only when it fails: a `harness.acp.agents` entry that `dartclaw serve` refuses, such as one without `runs_unguarded_on_host: true` |
 | `context_research.evidence` | `warn` when an enabled inbox can ingest evidence and the default provider cannot run [toolless synthesis](context-engine.md#evidence-and-the-synthesis-provider). Omitted otherwise. |
 | `slack.credentials`, `slack.auth`, `slack.scopes`, `slack.transport` | Only while `channels.slack.enabled` is true. Credential references resolve to entries (declared or stored), the bot token passes Slack's `auth.test` (an unreachable Slack warns), the token's scopes match the shipped manifests', and the transport state from a running server's `/health` (skipped without one). No row prints a token or the signing secret; see [Slack](slack.md#doctor) |
 | `container.runtime`, `container.image`, `container.engine` | Runtime, existing image and supported engine architecture; `skip` while `container.enabled` is not `true`, `fail` when it is and a check does not hold. A missing default image fails here even where `serve` would build it at startup |
@@ -107,7 +121,12 @@ Exit code is `1` if any row fails, otherwise `0`.
 config skips dependent checks; a fatal loader rejection, including unknown fields, also prevents directory repairs.
 Loadable validation failures remain visible while other checks run.
 
-`--fix` creates missing `workspace/`, `sessions/` and `logs/` directories and may bootstrap DartClaw's current schema
+On a fresh 0.33 instance, `doctor --fix` can initialize the manually provisioned database and publish its
+protected marker. Run `init` again before starting the server to finish the setup. Ordinary `doctor` inspects the pair. Directory repair follows successful verification.
+Fresh provisioned setup refuses an existing role or database. To rotate a protected installation’s password,
+change it in PostgreSQL and update the named credential.
+
+`--fix` creates missing `workspace/` and `logs/` directories and may bootstrap DartClaw's current schema
 through the configured restricted PostgreSQL role when the application namespace is empty. It does not create or
 start PostgreSQL, create a database, role, namespace or extension, reset a populated schema, write YAML, change
 permissions, build images, or remove containers. Fixing one row does not clear other failures.
@@ -284,6 +303,9 @@ dartclaw config get agent.model
 dartclaw config get alerts.enabled
 ```
 
+Reads the value from the running server. The server does not report every key, for example `channels.slack.mode`; the
+command then says so and points to `dartclaw.yaml`.
+
 ### `config set`
 
 ```bash
@@ -291,6 +313,9 @@ dartclaw config set alerts.enabled false
 dartclaw config set tasks.artifact_retention_days 30
 dartclaw config set alerts.enabled false --json
 ```
+
+Prints `Applied` when the running server uses the new value, and `Saved (restart required)` when it takes effect at the
+next restart.
 
 ### `config schema`
 
@@ -417,6 +442,8 @@ dartclaw sessions messages <session-id> --limit 20 --full
 dartclaw sessions messages <session-id> --limit 20 --json
 ```
 
+`--limit N` shows the newest N messages, oldest first.
+
 ### `sessions archive`
 
 ```bash
@@ -436,8 +463,17 @@ Use `--yes` (or `-y`) to proceed without a prompt; otherwise stdin must be a ter
 ### `sessions cleanup`
 
 ```bash
-dartclaw sessions cleanup
+dartclaw sessions cleanup --dry-run
+dartclaw sessions cleanup --enforce
 ```
+
+Preview checks the installation and reads the database without writing. Stop `serve` before enforcing cleanup,
+including workflow artifact pruning. Enforcement takes the same writer lock as serving. The server counts
+sessions in PostgreSQL. Cleanup ignores old session files and the former disk budget.
+The [store report](configuration.md#session-maintenance) shows planned and applied actions, held copies and
+incomplete removal. The CLI uses the configured task-artifact age and the separately enabled workflow policy.
+Verify workspace copies and backup expiry independently. For external evidence, retain the target and digest
+before [withdrawal and explicit purge](slack.md#correct-or-withdraw-slack-evidence).
 
 ## Tasks
 
@@ -599,22 +635,15 @@ dartclaw rebuild-index
 dartclaw rebuild-index --json
 ```
 
-Rebuilds memory from the canonical corpus and conversations from session NDJSON, publishing the PostgreSQL lexical
-projection in one transaction. Active topics, archive, observations, and learnings retain stable role-aware
-locators and canonical entry identities. Source entry timestamps determine recent ordering; undated entries sort
-oldest. The result reports the canonical revision, memory row count and health, plus conversation message and session
-counts. If there are no chat-facing sessions, the command produces an empty conversation index and clears stale rows.
+Stop the server before rebuilding. Both `dartclaw rebuild-index` and `dartclaw-workflow rebuild-index` take
+the server writer lock and verify the installation. Workflow execution and status in standalone mode use
+the separate file checkpoint.
 
-With `search.backend: hybrid`, the command then reconciles the PostgreSQL `memory_vectors` and
-`conversation_vectors` tables. Human output reports both unembedded
-counts. JSON output adds `conversationMessages`, `conversationSessions`, `memoryUnembeddedCount`,
-`conversationUnembeddedCount`, and `vectorDegradedCorpora` when vector recovery is incomplete. A vector failure leaves
-the rebuilt lexical indexes current: repair the managed local model with `dartclaw search download-model`, or correct
-the explicit HTTP endpoint, then retry the rebuild.
-
-A lexical rebuild failure preserves the prior projection and records degraded health with a retry action.
-Stop DartClaw before running the command and leave it stopped until rebuilding completes; the command does not
-coordinate with a live server.
+The rebuild reads canonical memory in each eligible workspace and reopens eligible conversation originals
+and evidence in PostgreSQL. Lexical repair works with plain PostgreSQL. With `search.backend: hybrid`,
+the command also reconciles vectors from the same authorized sources. If embeddings fail, check the reported
+coverage, repair the provider and repeat the command. See [Search](search.md#postgresql-language-aware-search).
+With `--json`, a rebuild that cannot complete prints `{"error": "<message>"}` and exits `1`.
 
 ## Traces
 
@@ -858,7 +887,8 @@ dartclaw workflow cleanup-skills --workspace <path> # also clean this checkout o
 | Location | What is removed |
 |---|---|
 | Data directory | Every `dartclaw-*` directory in `.claude/skills/` and `.agents/skills/`, and the `.dartclaw-native-skills` marker |
-| Configured projects (the current directory if none is configured) and named agents' workspaces | In `.claude/skills/` and `.agents/skills/`, `dartclaw-*` links and `dartclaw-*` copies that hold a `.dartclaw-managed` marker. The same for the agent definitions the oldest releases wrote, `.claude/agents/dartclaw-*.md` and `.codex/agents/dartclaw-*.toml`. Also the lines for these names in Git's `info/exclude` |
+| Configured projects (the current directory if none is configured) and named agents' workspaces, plus any explicit `--workspace` paths | In `.claude/skills/` and `.agents/skills/`, `dartclaw-*` links and `dartclaw-*` copies that hold a `.dartclaw-managed` marker. The same for the agent definitions the oldest releases wrote, `.claude/agents/dartclaw-*.md` and `.codex/agents/dartclaw-*.toml`. |
+| Configured project repositories and the current directory's own repository when selected | Matching lines in Git's `info/exclude`. A named agent's workspace, a linked worktree or an extra `--workspace` path cannot redirect this edit. |
 
 Everything else stays, including your own skills. The command prints which locations it cleaned, which had nothing to
 remove and which it skipped because they are missing.
@@ -891,7 +921,7 @@ Key flags:
 | `--content-guard-model <model>` | Save the classifier model for an enabled Codex content guard. Non-interactive setup requires this flag or an existing `guards.content.model` for that guard. |
 | `--no-content-guard` | Disable the content guard during server or standalone workflow setup. |
 | `--[no-]provision-database` | Create the restricted `dartclaw` PostgreSQL role, database and schema through a one-time administrator connection, store the runtime URL as the named credential `dartclaw-postgres`, and bootstrap the schema. Default: only when no database reference is configured and `DARTCLAW_DATABASE_URL` is unset. The administrator connection is `DARTCLAW_DATABASE_ADMIN_URL` or the local Unix socket as the OS user (`PGHOST`/`PGPORT`/`PGUSER` honoured); it is never stored. See [PostgreSQL § Provision the Database](postgresql.md#provision-the-database). |
-| `--reset-database-password` | Give an existing `dartclaw` role a new password and store it; needed when the role exists but the instance lost its stored connection. Implies `--provision-database`. |
+| `--reset-database-password` | Fresh setup refuses to repurpose an existing role. Rotate an installed role’s password through PostgreSQL and update the named credential. |
 
 The personalization flow is described in [Getting Started](getting-started.md) and [Customization](customization.md); the workspace files it scaffolds are documented in [Workspace](workspace.md).
 
@@ -917,7 +947,7 @@ sudo dartclaw service start --system --instance-dir /opt/dartclaw
 | `--system` | all subcommands | Act on the system-scoped, boot-started service instead of the user-scoped one. Requires root: `install`, `uninstall`, `start` and `stop` refuse without it, naming the missing privilege, and write nothing; `status` reports `unknown` with the same `sudo` hint. Also requires an explicit `--instance-dir` or `--config`, because `sudo` replaces `HOME` with root's. |
 | `--service-user <name>` | `install` | OS user a `--system` service runs as. Defaults to `SUDO_USER`; install refuses rather than running the daemon as root when neither resolves. |
 | `--instance-dir <path>` | all subcommands | Instance directory selecting the unit; units are instance-scoped in both scopes. |
-| `--config <path>` | all subcommands | Config selecting the instance. This is `service`'s own option — the global `-c/--config` is not consulted here. |
+| `--config <path>` | all subcommands | Config selecting the instance. Defaults to the global `-c/--config`. |
 | `--bin-path <path>` | `install` | Path to the `dartclaw` binary (default: searches `PATH`). |
 | `--source-dir <path>` | `install` | Source tree root carried into the unit for clone-based deployments. |
 

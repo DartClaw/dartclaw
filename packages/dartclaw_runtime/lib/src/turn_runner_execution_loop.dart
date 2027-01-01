@@ -96,6 +96,8 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       }
     }
 
+    turnPolicy?.admittedRequestId = admittedRequestId;
+    int? admittedLifetime;
     _ProviderAdmission? continuity;
     var context = _ProviderContextState(turnId);
     ContextReadingBridgeEvent? observedReading;
@@ -105,7 +107,14 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
     final boundaries = <String?>{};
     Future<void>? pendingCapture;
     Future<SessionContextTelemetry>? initialProjection;
+    final owner = PostgresInterlock.current;
     final eventSub = _worker.events.listen((event) {
+      if (owner != null && !owner.canDispatch) return;
+      if (channelReplayScope != null &&
+          _currentChannelReplayScope != null &&
+          channelReplayGrantFor(turnPolicy?.provenance) != channelReplayScope) {
+        return;
+      }
       if (event is DeltaEvent) {
         buffer.write(event.text);
         recordActivity(TurnWaitReason.unknown);
@@ -191,6 +200,9 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
 
     final workflowGrant = messages.lastOrNull?[workflowContinuityGrantKey] as String?;
     TurnOutcome? outcome;
+    var providerDispatched = false;
+    var providerCompleted = false;
+    var settlingOriginal = false;
     ConversationMemoryAudience? audience;
     Timer? statusTickTimer;
     Timer? turnTimeoutTimer;
@@ -198,6 +210,11 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       try {
         final turnCtx = _activeTurns[sessionId];
         final session = await _sessions?.getSession(sessionId);
+        final durable =
+            admittedRequestId != null && session?.retention.isDurable == true && _messages.conversations != null;
+        if (durable) {
+          admittedLifetime = turnCtx?.admittedLifetime = await _messages.conversations!.currentLifetime(sessionId);
+        }
         audience = ConversationMemoryAudience.resolve(session, turnCtx?.provenance);
         final guardOutcome = await _guardEvaluator.evaluateMessageReceived(
           turnId: turnId,
@@ -263,10 +280,15 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         late final TurnResult result;
         ProviderTurnInput? providerInput;
         try {
-          final accountingBefore = await _beginSessionAccounting(sessionId, turnId);
+          final agent = turnCtx?.agentName ?? 'main';
+          late final Map<String, dynamic>? accountingBefore;
           final TurnResult providerResult;
           try {
             void requireDispatchAuthority() {
+              if (_externallyCompletedTurns.contains(turnId)) {
+                throw StateError('Turn cancelled before provider dispatch');
+              }
+              PostgresInterlock.current?.checkAdmission();
               _requireCurrentChannelReplayGrant(turnCtx?.provenance, channelReplayScope, sessionId);
               _requireCurrentProviderAdmission(continuity, turnCtx, sessionId);
             }
@@ -302,7 +324,6 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
                 ),
               );
             }
-            if (_externallyCompletedTurns.contains(turnId)) return;
             requireDispatchAuthority();
             // Only dispatch history that can be included in the coverage proof.
             final providerMessages = switch (prior) {
@@ -310,7 +331,27 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
               null when admittedRequestId != null => [messages.last],
               null => messages,
             };
+            accountingBefore = await _beginSessionAccounting(sessionId, turnId, providerId, agent);
+            requireDispatchAuthority();
+            if (durable) {
+              await _messages.conversations?.claimProvider(
+                sessionId,
+                turnId,
+                admittedRequestId,
+                _continuityHash([
+                  providerId,
+                  agent,
+                  turnCtx?.model,
+                  turnCtx?.directory,
+                  turnCtx?.effort,
+                  channelReplayScope,
+                  workflowGrant,
+                ]),
+              );
+              requireDispatchAuthority();
+            }
             providerActive = true;
+            providerDispatched = true;
             providerResult = await _worker.turn(
               sessionId: sessionId,
               agentId: TurnRunner._harnessAgentId(turnCtx?.agentName),
@@ -331,6 +372,10 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
             providerActive = false;
             if (_worker case final HarnessTurnContextSink sink) sink.setTurnContext(null);
           }
+          PostgresInterlock.current?.checkAdmission();
+          // A lost Reader after provider success withholds the answer but does not undo a completed revision.
+          providerCompleted = !providerResult.isError && !providerResult.isCancelled;
+          _requireCurrentChannelReplayGrant(turnCtx?.provenance, channelReplayScope, sessionId);
           providerInput = providerResult.providerInput;
           var measuredResult = _normalizeTurnUsage(
             sessionId,
@@ -339,6 +384,22 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
             resumed: turnCtx?.providerSessionId != null,
           );
           try {
+            if (_usageTracker case final meter? when meter.hosted) {
+              await meter.record(
+                UsageEvent(
+                  timestamp: DateTime.now(),
+                  sessionId: sessionId,
+                  agentName: agent,
+                  inputTokens: measuredResult.inputTokens,
+                  outputTokens: measuredResult.outputTokens,
+                  tokenUsageComplete: measuredResult.tokenUsageComplete,
+                  durationMs: stopwatch.elapsedMilliseconds,
+                ),
+                attemptId: turnId,
+                result: measuredResult,
+                reportsCost: _worker.supportsCostReporting,
+              );
+            }
             await _trackSessionUsage(sessionId, turnId, measuredResult, providerId, accountingBefore);
           } catch (e) {
             TurnRunner._log.warning('Failed to persist turn usage', e);
@@ -379,23 +440,25 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           final inputTokens = result.inputTokens;
           final outputTokens = result.outputTokens;
           final durationMs = turnCtx != null ? DateTime.now().difference(turnCtx.startedAt).inMilliseconds : 0;
-          unawaited(
-            tracker
-                .record(
-                  UsageEvent(
-                    timestamp: DateTime.now(),
-                    sessionId: sessionId,
-                    agentName: turnCtx?.agentName ?? 'main',
-                    inputTokens: inputTokens,
-                    outputTokens: outputTokens,
-                    tokenUsageComplete: result.tokenUsageComplete,
-                    durationMs: durationMs,
-                  ),
-                )
-                .catchError((Object e) {
-                  TurnRunner._log.fine('Failed to record usage', e);
-                }),
-          );
+          if (!tracker.hosted) {
+            unawaited(
+              tracker
+                  .record(
+                    UsageEvent(
+                      timestamp: DateTime.now(),
+                      sessionId: sessionId,
+                      agentName: turnCtx?.agentName ?? 'main',
+                      inputTokens: inputTokens,
+                      outputTokens: outputTokens,
+                      tokenUsageComplete: result.tokenUsageComplete,
+                      durationMs: durationMs,
+                    ),
+                  )
+                  .catchError((Object e) {
+                    TurnRunner._log.fine('Failed to record usage', e);
+                  }),
+            );
+          }
 
           // Post-hoc token velocity check (Mechanism 2).
           try {
@@ -432,11 +495,14 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
             return;
           }
           final redactedProviderError = _redactor?.redact(providerError) ?? providerError;
-          await _messages.insertMessage(
+          await TurnCompletion.persistFailure(
+            _messages,
+            expectedLifetime: admittedLifetime,
             sessionId: sessionId,
-            role: 'assistant',
+            requestId: admittedRequestId,
+            turnId: turnId,
+            status: TurnStatus.failed,
             content: redactedProviderError,
-            metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
           );
           await _sessions?.touchUpdatedAt(sessionId);
           outcome = TurnOutcome(
@@ -483,6 +549,17 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         }
 
         if (result.isCancelled) {
+          if (admittedRequestId != null && _messages.conversations != null) {
+            await TurnCompletion.persistFailure(
+              _messages,
+              expectedLifetime: admittedLifetime,
+              sessionId: sessionId,
+              requestId: admittedRequestId,
+              turnId: turnId,
+              status: TurnStatus.cancelled,
+              content: '[Turn cancelled]',
+            );
+          }
           outcome = TurnOutcome(
             turnId: turnId,
             sessionId: sessionId,
@@ -505,9 +582,12 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         final refusal = await checkResponse?.call(persistedResponse);
         // A failed recency write must leave no assistant original marked as completed.
         await _sessions?.touchUpdatedAt(sessionId);
+        settlingOriginal = _messages.conversations != null;
+        _requireCurrentChannelReplayGrant(turnCtx?.provenance, channelReplayScope, sessionId);
         final original = refusal == null
             ? await TurnCompletion.persistSuccess(
                 _messages,
+                expectedLifetime: admittedLifetime,
                 sessionId: sessionId,
                 requestId: admittedRequestId,
                 turnId: turnId,
@@ -515,11 +595,14 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
                 channelReplayScope: channelReplayScope,
                 workflowGrant: workflowGrant,
               )
-            : await _messages.insertMessage(
+            : await TurnCompletion.persistFailure(
+                _messages,
+                expectedLifetime: admittedLifetime,
                 sessionId: sessionId,
-                role: 'assistant',
+                requestId: admittedRequestId,
+                turnId: turnId,
+                status: TurnStatus.failed,
                 content: refusal.content,
-                metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
               );
         final reusableHandle = refusal == null && persistedResponse == responseContent
             ? await _settleProviderInput(continuity, original, providerInput, result.providerSessionId, context)
@@ -531,6 +614,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           context: context,
         );
         _warnOnContext(reading, context);
+        _requireCurrentChannelReplayGrant(turnCtx?.provenance, channelReplayScope, sessionId);
         outcome = TurnOutcome(
           turnId: turnId,
           sessionId: sessionId,
@@ -588,24 +672,24 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
         } else {
           TurnRunner._log.warning('Turn $turnId failed', e, st);
         }
-        if (!acceptedCancel) {
+        // A failed original/index transaction must not publish the same answer as a partial transcript.
+        if (!acceptedCancel && !settlingOriginal) {
           try {
-            var partial = buffer.toString();
+            var partial = e is _ProviderResumeRefused ? '' : buffer.toString();
             if (partial.isNotEmpty && _redactor != null) {
               partial = _redactor.redact(partial);
             }
             // Post loop detection message if this was a loop-cancelled turn.
             final loopMsg = loopDetection != null ? '[Loop detected: ${loopDetection.message}]' : null;
-            await _messages.insertMessage(
+            await TurnCompletion.persistFailure(
+              _messages,
+              expectedLifetime: admittedLifetime,
               sessionId: sessionId,
-              role: 'assistant',
+              requestId: admittedRequestId,
+              turnId: turnId,
+              status: wasCancelled ? TurnStatus.cancelled : TurnStatus.failed,
               content:
                   loopMsg ?? (partial.isNotEmpty ? partial : (wasCancelled ? '[Turn cancelled]' : '[Turn failed]')),
-              metadata: TurnCompletion.encode(
-                admittedRequestId,
-                turnId,
-                wasCancelled ? TurnStatus.cancelled : TurnStatus.failed,
-              ),
             );
           } catch (e) {
             TurnRunner._log.warning('Failed to persist partial message after turn failure: $e');
@@ -616,7 +700,9 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
           turnId: turnId,
           sessionId: sessionId,
           status: wasCancelled ? TurnStatus.cancelled : TurnStatus.failed,
+          failedBeforeDispatch: !wasCancelled && !providerDispatched,
           errorMessage: wasCancelled ? null : _turnFailureMessage(e),
+          responseRefused: providerCompleted && e is _ProviderResumeRefused && !wasCancelled,
           turnDuration: stopwatch.elapsed,
           toolCalls: List.unmodifiable(toolHooks.completedToolCalls),
           toolCallCount: toolHooks.toolCallCount,
@@ -684,14 +770,7 @@ extension _TurnRunnerExecutionLoop on TurnRunner {
       }
       _governanceEnforcer.cleanupTurn(turnId);
 
-      final turnState = _turnState;
-      if (turnState != null && activeStillThisTurn && !cancelCleanupPending) {
-        unawaited(
-          turnState.delete(sessionId).catchError((Object e, StackTrace st) {
-            TurnRunner._log.warning('Failed to clean up turn state', e, st);
-          }),
-        );
-      }
+      if (activeStillThisTurn && !cancelCleanupPending) _forgetReservation(turnPolicy!);
       _acceptedCancelCleanupPending.remove(turnId);
     }
   }

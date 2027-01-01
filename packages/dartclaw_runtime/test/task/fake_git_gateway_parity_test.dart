@@ -26,20 +26,29 @@ void main() {
       expect(fakeObserved.absent, productionObserved.absent);
     });
 
-    test('stash push/pop observables agree with production', () async {
+    test('an untracked file and an incoming path agree with production across a checkout', () async {
       final fake = _fakeHarness({'base.txt': 'base'});
       final production = await _processHarness({'base.txt': 'base'});
       addTearDown(production.dispose);
 
-      fake.port.addUntracked(fake.worktreePath, 'draft.md', content: 'draft');
-      File('${production.worktreePath}/draft.md').writeAsStringSync('draft');
+      fake.port.commitRef('feature', {'base.txt': 'base', 'incoming.md': 'feature'});
+      await _git(production.worktreePath, ['checkout', '-qb', 'feature']);
+      File('${production.worktreePath}/incoming.md').writeAsStringSync('feature');
+      await _git(production.worktreePath, ['add', 'incoming.md']);
+      await _git(production.worktreePath, ['commit', '-qm', 'feature']);
+      await _git(production.worktreePath, ['checkout', '-q', 'main']);
 
-      final fakeObserved = await _stashRoundTrip(fake.port, fake.worktreePath);
-      final productionObserved = await _stashRoundTrip(production.port, production.worktreePath);
+      fake.port.addUntracked(fake.worktreePath, 'dräft.md', content: 'draft');
+      File('${production.worktreePath}/dräft.md').writeAsStringSync('draft');
 
-      expect(fakeObserved.didStash, productionObserved.didStash);
-      expect(fakeObserved.afterPushUntracked, productionObserved.afterPushUntracked);
-      expect(fakeObserved.afterPopUntracked, productionObserved.afterPopUntracked);
+      final fakeObserved = await _untrackedAcrossCheckout(fake.port, fake.worktreePath);
+      final productionObserved = await _untrackedAcrossCheckout(production.port, production.worktreePath);
+
+      expect(fakeObserved, productionObserved);
+      expect(productionObserved, [
+        ['incoming.md'],
+        ['dräft.md'],
+      ]);
     });
 
     test('merge conflict and abort observables agree with production', () async {
@@ -92,12 +101,15 @@ Future<_CommitObservation> _commitArtifact(WorkflowGitPort port, String worktree
   );
 }
 
-Future<_StashObservation> _stashRoundTrip(WorkflowGitPort port, String worktreePath) async {
-  final didStash = await port.stashPush(worktreePath, projectDir: worktreePath);
-  final afterPush = (await port.status(worktreePath, projectDir: worktreePath)).untracked;
-  await port.stashPop(worktreePath, projectDir: worktreePath);
-  final afterPop = (await port.status(worktreePath, projectDir: worktreePath)).untracked;
-  return _StashObservation(didStash: didStash, afterPushUntracked: afterPush, afterPopUntracked: afterPop);
+Future<List<List<String>>> _untrackedAcrossCheckout(WorkflowGitPort port, String worktreePath) async {
+  final incoming = await port.diffNameOnly(
+    worktreePath,
+    projectDir: worktreePath,
+    against: 'HEAD..feature',
+    diffFilter: 'd',
+  );
+  await port.checkout(worktreePath, 'feature', projectDir: worktreePath);
+  return [incoming, await port.untrackedFiles(worktreePath, projectDir: worktreePath)];
 }
 
 Future<_MergeObservation> _mergeConflictAndAbort(WorkflowGitPort port, String worktreePath) async {
@@ -187,14 +199,6 @@ final class _CommitObservation {
   final bool absent;
 
   const new({required this.changed, required this.exists, required this.absent});
-}
-
-final class _StashObservation {
-  final bool didStash;
-  final List<String> afterPushUntracked;
-  final List<String> afterPopUntracked;
-
-  const new({required this.didStash, required this.afterPushUntracked, required this.afterPopUntracked});
 }
 
 final class _MergeObservation {

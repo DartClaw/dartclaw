@@ -28,8 +28,6 @@ Router taskRoutes(
   MergeExecutor? mergeExecutor,
   ProjectService? projectService,
   String? dataDir,
-  ThreadBindingStore? threadBindingStore,
-  ChannelManager? channelManager,
   String mergeStrategy = 'squash',
   String baseRef = 'main',
   TaskCreationService? creationService,
@@ -101,9 +99,7 @@ Router taskRoutes(
       final artifacts = await tasks.listArtifacts(id);
       final payload = task.toJson()
         ..['artifactDiskBytes'] = await _artifactDiskBytes(dataDir, id)
-        ..['artifacts'] = await Future.wait(
-          artifacts.map((artifact) => _serializeArtifact(artifact, includeContent: true)),
-        );
+        ..['artifacts'] = await Future.wait(artifacts.map(_serializeArtifact));
       return jsonResponse(200, payload);
     } catch (e, st) {
       _log.warning('Failed to get task $id: $e', e, st);
@@ -113,10 +109,6 @@ Router taskRoutes(
 
   router.post('/api/tasks/<id>/start', (Request request, String id) async {
     return _taskActionResponse(await effectiveActionService.start(id));
-  });
-
-  router.post('/api/tasks/<id>/checkout', (Request request, String id) async {
-    return _taskActionResponse(await effectiveActionService.checkout(id));
   });
 
   router.post('/api/tasks/<id>/cancel', (Request request, String id) async {
@@ -159,125 +151,6 @@ Router taskRoutes(
     }
   });
 
-  router.get('/api/tasks/<id>/artifacts', (Request request, String id) async {
-    try {
-      final task = await tasks.get(id);
-      if (task == null) return _taskNotFound();
-      final artifacts = await tasks.listArtifacts(id);
-      return jsonResponse(200, artifacts.map((artifact) => artifact.toJson()).toList());
-    } catch (e, st) {
-      _log.warning('Failed to list artifacts for task $id: $e', e, st);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to list task artifacts');
-    }
-  });
-
-  router.get('/api/tasks/<id>/artifacts/<artifactId>', (Request request, String id, String artifactId) async {
-    try {
-      final artifact = await tasks.getArtifact(artifactId);
-      if (artifact == null || artifact.taskId != id) {
-        return errorResponse(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-      }
-      return jsonResponse(200, await _serializeArtifact(artifact, includeContent: true));
-    } catch (e, st) {
-      _log.warning('Failed to get artifact $artifactId for task $id: $e', e, st);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to get task artifact');
-    }
-  });
-
-  router.get('/api/tasks/<id>/bindings', (Request request, String id) async {
-    try {
-      final task = await tasks.get(id);
-      if (task == null) return _taskNotFound();
-      final store = threadBindingStore;
-      if (store == null) return jsonResponse(200, const []);
-      final bindings = store.lookupByTask(id).map((binding) => binding.toJson()).toList(growable: false);
-      return jsonResponse(200, bindings);
-    } catch (e, st) {
-      _log.warning('Failed to list bindings for task $id: $e', e, st);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to list task bindings');
-    }
-  });
-
-  router.post('/api/tasks/<id>/bindings', (Request request, String id) async {
-    try {
-      final task = await tasks.get(id);
-      if (task == null) return _taskNotFound();
-      final store = threadBindingStore;
-      if (store == null) {
-        return errorResponse(409, 'THREAD_BINDING_DISABLED', 'Thread binding is not enabled');
-      }
-
-      final body = await readJsonObject(request);
-      if (body.error != null) return body.error!;
-
-      final channelType = trimmedStringOrNull(body.value!['channelType']);
-      final threadId = trimmedStringOrNull(body.value!['threadId']);
-      if (channelType == null || channelType.isEmpty) {
-        return errorResponse(400, 'INVALID_INPUT', 'channelType is required', {'field': 'channelType'});
-      }
-      if (threadId == null || threadId.isEmpty) {
-        return errorResponse(400, 'INVALID_INPUT', 'threadId is required', {'field': 'threadId'});
-      }
-      if (channelManager?.threadedNotificationsFor(channelType) == null) {
-        return errorResponse(400, 'INVALID_INPUT', 'Channel $channelType carries no thread identity to bind', {
-          'field': 'channelType',
-        });
-      }
-
-      final now = DateTime.now();
-      final binding = ThreadBinding.task(
-        channelType: channelType,
-        threadId: threadId,
-        taskId: id,
-        createdAt: now,
-        lastActivity: now,
-      );
-      final (:status, :existing) = await store.bindTask(binding, tasks);
-      if (status == null) return _taskNotFound();
-      if (status.terminal) {
-        return errorResponse(409, 'INVALID_STATE', 'Cannot bind a thread to a terminal task', {
-          'currentStatus': status.name,
-        });
-      }
-      if (existing != null) {
-        return errorResponse(409, 'CONFLICT', switch (existing.kind) {
-          ThreadBindingKind.run => 'Thread is held by workflow run ${existing.targetId}',
-          ThreadBindingKind.task when existing.targetId == id => 'Binding already exists for this thread',
-          ThreadBindingKind.task => 'Thread already bound to task ${existing.targetId}',
-        });
-      }
-      return jsonResponse(201, binding.toJson());
-    } catch (e, st) {
-      _log.warning('Failed to create binding for task $id: $e', e, st);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to create task binding');
-    }
-  });
-
-  router.delete('/api/tasks/<id>/bindings/<channelType>/<threadId|.*>', (
-    Request request,
-    String id,
-    String channelType,
-    String threadId,
-  ) async {
-    try {
-      final store = threadBindingStore;
-      if (store == null) {
-        return errorResponse(409, 'THREAD_BINDING_DISABLED', 'Thread binding is not enabled');
-      }
-      final existing = store.lookupByThread(channelType, threadId);
-      if (existing == null ||
-          existing.kind != ThreadBindingKind.task ||
-          existing.targetId != id ||
-          !await store.delete(channelType, threadId, expected: existing)) {
-        return errorResponse(404, 'NOT_FOUND', 'Binding not found');
-      }
-      return jsonResponse(200, {'deleted': true});
-    } catch (e, st) {
-      _log.warning('Failed to delete binding for task $id: $e', e, st);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to delete task binding');
-    }
-  });
-
   return router;
 }
 
@@ -293,10 +166,8 @@ Response _taskActionResponse(TaskActionResult result) => switch (result) {
 
 Response _taskNotFound() => errorResponse(404, 'TASK_NOT_FOUND', 'Task not found');
 
-Future<Map<String, dynamic>> _serializeArtifact(TaskArtifact artifact, {required bool includeContent}) async {
+Future<Map<String, dynamic>> _serializeArtifact(TaskArtifact artifact) async {
   final map = artifact.toJson();
-  if (!includeContent) return map;
-
   final file = File(artifact.path);
   if (!await file.exists()) return map;
 

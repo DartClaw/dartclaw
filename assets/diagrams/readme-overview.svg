@@ -137,7 +137,7 @@
   <a href="../../docs/guide/agents.md"><g class="n tint k-ext" id="acp"><title>Agent Client Protocol agents run on the host.</title>
     <rect class="box" x="670" y="460" width="306" height="62" rx="9"/>
     <text class="name" x="684" y="484">ACP agents</text>
-    <text class="sub" x="684" y="506">Goose and Vibe, verified host-only targets</text>
+    <text class="sub" x="684" y="506">Goose and Vibe, unguarded on the host</text>
   </g></a>
   <g class="tint k-chan"><rect class="box" x="24" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="47" y="552">how work arrives</text>
   <g class="solid k-host"><rect class="box" x="174" y="542" width="16" height="11" rx="3"/></g><text class="lg" x="197" y="552">DartClaw</text>

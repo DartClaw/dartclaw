@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart' show GoogleChatWebhookHandler;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show GuardAuditLogger, constantTimeEquals;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show constantTimeEquals;
 import 'package:dartclaw_slack/dartclaw_slack.dart' show SlackChannel;
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:logging/logging.dart';
@@ -26,7 +26,6 @@ Router webhookRoutes({
   GoogleChatWebhookHandler? googleChat,
   GitHubWebhookHandler? github,
   SlackChannel? slack,
-  GuardAuditLogger? auditLogger,
   EventBus? eventBus,
   List<String> trustedProxies = const [],
 }) {
@@ -38,7 +37,6 @@ Router webhookRoutes({
       if (webhookSecret != null) {
         final requestSecret = request.requestedUri.queryParameters['secret'];
         if (requestSecret == null || !constantTimeEquals(requestSecret, webhookSecret)) {
-          _log.warning('Webhook request with invalid/missing secret');
           fireFailedAuthEvent(
             eventBus,
             request,
@@ -79,12 +77,7 @@ Router webhookRoutes({
   if (slack != null && slackEvents != null) {
     router.post(
       slack.config.webhookPath,
-      slackWebhookHandler(
-        handler: slackEvents,
-        eventBus: eventBus,
-        auditLogger: auditLogger,
-        trustedProxies: trustedProxies,
-      ),
+      slackWebhookHandler(handler: slackEvents, eventBus: eventBus, trustedProxies: trustedProxies),
     );
   }
 

@@ -424,6 +424,22 @@ void main() {
 
     // ---- SSE event routing ----
 
+    // ADR-073: a transport replay must resolve to the original admission.
+    test('stable ingress separates simultaneous Signal senders and routes', () async {
+      await channel.connect();
+      Future<String> emit(String sender, {String? group}) async {
+        final envelope = _signalEnvelope(source: sender, message: 'Same text', groupId: group);
+        (envelope['envelope'] as Map)['timestamp'] = 1711001001001;
+        await _emitAndPump(sidecar, envelope);
+        return ChannelClaims.source(channelManager.received.last);
+      }
+
+      final first = await emit('+1234567890');
+      expect(await emit('+1234567890'), first);
+      expect(await emit('+1234567891'), isNot(first));
+      expect(await emit('+1234567890', group: 'group-22'), isNot(first));
+    });
+
     test('SSE event routes DM message', () async {
       await channel.connect();
       await _emitAndPump(sidecar, _signalEnvelope(source: '+1234567890', sourceName: 'Alice', message: 'Hello agent'));

@@ -3,14 +3,14 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_client/dartclaw_client.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion, InstallationOpener;
 import 'package:dartclaw_cli/src/commands/status_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:test/test.dart';
 
 import '../helpers/fake_api_transport.dart';
 import '../helpers/fake_exit.dart';
+import '../helpers/fake_installation_opener.dart';
 
 void main() {
   late StatusCommand statusCommand;
@@ -20,69 +20,57 @@ void main() {
   });
 
   group('StatusCommand', () {
-    test('has no custom options', () {
-      expect(statusCommand.argParser.options.keys, equals(['help']));
+    test('can select offline inspection or one operation', () {
+      expect(statusCommand.argParser.options.keys, equals(['help', 'offline', 'restore', 'operation']));
     });
 
-    test('missing data directory prints informative message', () async {
-      final output = <String>[];
-      final globalDir = '${Directory.systemTemp.path}/dartclaw-status-missing-${DateTime.now().microsecondsSinceEpoch}';
+    test('a truncated operator reply never falls through to local inspection', () async {
+      final status = StatusCommand(
+        config: const DartclawConfig(),
+        openInstallation: const InstallationOpener(),
+        apiClient: DartclawApiClient(
+          baseUri: Uri.parse('https://remote.example'),
+          transport: FakeApiTransport(
+            sendResponses: [
+              jsonResponse(200, {
+                'status': 'healthy',
+                'uptime_s': 31,
+                'worker_state': 'idle',
+                'version': dartclawVersion,
+                'storage': {'ready': true},
+              }),
+              ApiResponse(
+                statusCode: 200,
+                headers: const {},
+                body: Stream.error(const HttpException('protected canary')),
+              ),
+            ],
+          ),
+        ),
+        exitFn: fakeExit,
+        writeLine: (line) => expect(line, 'Details: unavailable'),
+      );
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(status);
+      await expectLater(runner.run(['status', '--operation', 'schedule:key']), throwsA(isA<FakeExit>()));
+    });
 
-      final config = DartclawConfig(server: ServerConfig(dataDir: globalDir));
-      final command = StatusCommand(
-        config: config,
+    test('a running server reports its health and the local installation', () async {
+      final output = <String>[];
+      await StatusCommand(
+        config: const DartclawConfig(),
+        openInstallation: _installation(),
         apiClient: _healthClient(),
         writeLine: output.add,
         exitFn: fakeExit,
         stderrLine: (line) => fail(line),
-      );
-
-      await command.run();
-      expect(output, [
-        'DartClaw Status',
-        '  Server:    running at http://localhost:3333 (v$dartclawVersion, up 3h 12m)',
-        '  Harness:   idle',
-        'No data directory found at $globalDir',
-      ]);
-    });
-
-    test('existing data directory prints session count and worker status line', () async {
-      final output = <String>[];
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-test-');
-      final sessionsDir = Directory('${tmp.path}/sessions');
-      sessionsDir.createSync(recursive: true);
-
-      // Create a session
-      final sessions = SessionService(baseDir: sessionsDir.path);
-      await sessions.createSession();
-
-      addTearDown(() async {
-        if (tmp.existsSync()) {
-          await tmp.delete(recursive: true);
-        }
-      });
-
-      final config = DartclawConfig(
-        server: ServerConfig(dataDir: tmp.path, claudeExecutable: '/usr/local/bin/claude'),
-      );
-      final command = StatusCommand(
-        config: config,
-        apiClient: _healthClient(),
-        writeLine: output.add,
-        exitFn: fakeExit,
-        stderrLine: (line) => fail(line),
-      );
-
-      await command.run();
+      ).run();
 
       expect(output, [
         'DartClaw Status',
         '  Server:    running at http://localhost:3333 (v$dartclawVersion, up 3h 12m)',
         '  Harness:   idle',
-        '  Data dir:  ${tmp.path}',
         '  Sessions:  1',
-        '  Memory:    unknown (no persisted collection status)',
-        '  Index:     unknown',
+        'Index: current',
       ]);
     });
 
@@ -105,10 +93,8 @@ void main() {
         ..argParser.addOption('token')
         ..addCommand(
           StatusCommand(
-            config: DartclawConfig(
-              server: ServerConfig(dataDir: '/nonexistent/dartclaw-status'),
-              gateway: const GatewayConfig(authMode: 'none'),
-            ),
+            config: DartclawConfig(gateway: const GatewayConfig(authMode: 'none')),
+            openInstallation: _installation(),
             writeLine: output.add,
             stderrLine: (line) => fail(line),
             exitFn: fakeExit,
@@ -119,15 +105,12 @@ void main() {
       expect(output[1], '  Server:    running at http://127.0.0.1:$port (v$dartclawVersion, up 3h 12m)');
     });
 
-    test('refused probe reports not running and retains local evidence', () async {
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-refused-');
-      addTearDown(() => tmp.delete(recursive: true));
-      final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-      await SessionService(baseDir: config.sessionsDir).createSession();
+    test('refused probe reports not running and still reports the local installation', () async {
       final output = <String>[];
       final errors = <String>[];
       await StatusCommand(
-        config: config,
+        config: const DartclawConfig(),
+        openInstallation: _installation(),
         apiClient: DartclawApiClient(
           baseUri: Uri.parse('http://localhost:3333'),
           transport: _FailedProbeTransport(DartclawApiException('Refused', code: 'CONNECTION_REFUSED')),
@@ -139,10 +122,8 @@ void main() {
       expect(output, [
         'DartClaw Status',
         '  Server:    not running at http://localhost:3333',
-        '  Data dir:  ${tmp.path}',
         '  Sessions:  1',
-        '  Memory:    unknown (no persisted collection status)',
-        '  Index:     unknown',
+        'Index: current',
       ]);
       expect(errors, isEmpty);
     });
@@ -231,16 +212,13 @@ void main() {
       ),
     ]) {
       test('$name probe failure reports unreachable with its origin and message', () async {
-        final tmp = await Directory.systemTemp.createTemp('dartclaw-status-failed-probe-');
-        addTearDown(() => tmp.delete(recursive: true));
-        final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-        await SessionService(baseDir: config.sessionsDir).createSession();
         final output = <String>[];
         final runner = CommandRunner<void>('dartclaw', 'test')
           ..argParser.addOption('server')
           ..addCommand(
             StatusCommand(
-              config: config,
+              config: const DartclawConfig(),
+              openInstallation: _installation(),
               apiClient: DartclawApiClient(baseUri: Uri.parse('https://remote.example:4000'), transport: transport),
               writeLine: output.add,
               stderrLine: (line) => fail(line),
@@ -251,19 +229,13 @@ void main() {
         expect(output, [
           'DartClaw Status',
           '  Server:    unreachable at https://remote.example:4000: $message',
-          '  Data dir:  ${tmp.path}',
           '  Sessions:  1',
-          '  Memory:    unknown (no persisted collection status)',
-          '  Index:     unknown',
+          'Index: current',
         ]);
       });
     }
 
-    test('dropped HTTP exchange reports unreachable and retains local evidence', () async {
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-dropped-');
-      addTearDown(() => tmp.delete(recursive: true));
-      final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-      await SessionService(baseDir: config.sessionsDir).createSession();
+    test('dropped HTTP exchange reports unreachable and still reports the local installation', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final origin = 'http://127.0.0.1:${server.port}';
       addTearDown(() => server.close(force: true));
@@ -273,19 +245,15 @@ void main() {
       });
       final output = <String>[];
       await StatusCommand(
-        config: config,
+        config: const DartclawConfig(),
+        openInstallation: _installation(),
         apiClient: DartclawApiClient(baseUri: Uri.parse(origin)),
         writeLine: output.add,
         stderrLine: (line) => fail(line),
         exitFn: fakeExit,
       ).run();
       expect(output[1], startsWith('  Server:    unreachable at $origin: Connection closed'));
-      expect(output.skip(2), [
-        '  Data dir:  ${tmp.path}',
-        '  Sessions:  1',
-        '  Memory:    unknown (no persisted collection status)',
-        '  Index:     unknown',
-      ]);
+      expect(output.skip(2), ['  Sessions:  1', 'Index: current']);
     });
 
     for (final version in [dartclawVersion, '0.0.0-other']) {
@@ -297,7 +265,8 @@ void main() {
         );
         final output = <String>[];
         await StatusCommand(
-          config: DartclawConfig(server: ServerConfig(dataDir: '/nonexistent/dartclaw-status')),
+          config: const DartclawConfig(),
+          openInstallation: _installation(),
           apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
           writeLine: output.add,
           stderrLine: (line) => fail(line),
@@ -309,103 +278,10 @@ void main() {
         expect(transport.requests.single.uri.path, '/health');
       });
     }
-
-    test('reads persisted committed corpus and degraded index while server is stopped', () async {
-      final output = <String>[];
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-memory-test-');
-      addTearDown(() async => tmp.delete(recursive: true));
-      Directory('${tmp.path}/sessions').createSync(recursive: true);
-      final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-      final corpus = MemoryCorpusService(workspaceDir: config.workspaceDir);
-      final snapshot = await corpus.statusSnapshot();
-      await corpus.close();
-      final sidecar = File('${config.workspaceDir}/.dartclaw-memory-corpus.json');
-      final persisted = jsonDecode(sidecar.readAsStringSync()) as Map<String, dynamic>;
-      final status = persisted['status'] as Map<String, dynamic>;
-      status
-        ..['observationOldest'] = '2026-08-01T00:00:00.000Z'
-        ..['observationNewest'] = '2026-08-12T00:00:00.000Z'
-        ..['opaqueLegacyLocators'] = ['memory/legacy/<opaque>']
-        ..['migrationState'] = 'migrated'
-        ..['migrationSnapshotPath'] = '/workspace/<snapshot>'
-        ..['migrationAction'] = 'Inspect <snapshot> before removal.';
-      sidecar.writeAsStringSync(jsonEncode(persisted));
-      await IndexHealthStore(workspaceDir: config.workspaceDir).recordDegraded(
-        canonicalRevision: snapshot.collectionRevision,
-        canonicalFingerprint: snapshot.collectionFingerprint,
-        stage: 'validation',
-        reason: 'test failure',
-      );
-
-      await StatusCommand(
-        config: config,
-        apiClient: _healthClient(),
-        writeLine: output.add,
-        exitFn: fakeExit,
-        stderrLine: (line) => fail(line),
-      ).run();
-
-      expect(output, contains(contains('Memory:    revision 1; curated=0')));
-      expect(output, contains('  Observation usage: 0 bytes (exact); warning=none'));
-      expect(output, contains(contains('Observation range: 2026-08-01')));
-      expect(output, contains('  Migration: migrated; snapshot=/workspace/<snapshot>'));
-      expect(output, contains('  Migration action: Inspect <snapshot> before removal.'));
-      expect(output, contains('  Opaque legacy: 1; memory/legacy/<opaque>'));
-      expect(output, contains(contains('Index:     degraded; canonical=1; indexed=unknown')));
-      expect(output, contains('  Index failure stage: validation'));
-      expect(output, contains('  Index reason: test failure'));
-      expect(output, contains(contains('stop DartClaw')));
-    });
-
-    test('corrupt persisted collection evidence fails closed without scanning the workspace', () async {
-      final output = <String>[];
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-corrupt-test-');
-      addTearDown(() async => tmp.delete(recursive: true));
-      Directory('${tmp.path}/sessions').createSync(recursive: true);
-      final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-      Directory(config.workspaceDir).createSync(recursive: true);
-      File('${config.workspaceDir}/.dartclaw-memory-corpus.json').writeAsStringSync('{broken');
-      File('${config.workspaceDir}/MEMORY.md').writeAsStringSync('## tempting fallback\n- [2026-08-12] do not scan');
-
-      await StatusCommand(
-        config: config,
-        apiClient: _healthClient(),
-        writeLine: output.add,
-        exitFn: fakeExit,
-        stderrLine: (line) => fail(line),
-      ).run();
-
-      expect(output, contains('  Memory:    unknown (persisted evidence could not be read)'));
-      expect(output, contains('  Index:     unknown'));
-      expect(output.join('\n'), isNot(contains('tempting fallback')));
-    });
-
-    test('corrupt index evidence does not invalidate a valid persisted corpus', () async {
-      final output = <String>[];
-      final tmp = await Directory.systemTemp.createTemp('dartclaw-status-corrupt-index-test-');
-      addTearDown(() async => tmp.delete(recursive: true));
-      Directory('${tmp.path}/sessions').createSync(recursive: true);
-      final config = DartclawConfig(server: ServerConfig(dataDir: tmp.path));
-      final corpus = MemoryCorpusService(workspaceDir: config.workspaceDir);
-      await corpus.statusSnapshot();
-      await corpus.close();
-      File('${config.workspaceDir}/.dartclaw-memory-index.json').writeAsStringSync('{broken');
-
-      await StatusCommand(
-        config: config,
-        apiClient: _healthClient(),
-        writeLine: output.add,
-        exitFn: fakeExit,
-        stderrLine: (line) => fail(line),
-      ).run();
-
-      expect(output, contains(contains('Memory:    revision 1; curated=0')));
-      expect(output, isNot(contains('  Memory:    unknown (persisted evidence could not be read)')));
-      expect(output, contains('  Index:     unknown'));
-      expect(output, contains(contains('stop DartClaw')));
-    });
   });
 }
+
+FakeInstallationOpener _installation() => FakeInstallationOpener(report: {'Sessions': 1, 'Index': 'current'});
 
 DartclawApiClient _healthClient() => DartclawApiClient(
   baseUri: Uri.parse('http://localhost:3333'),

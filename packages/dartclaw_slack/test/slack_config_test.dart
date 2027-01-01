@@ -43,30 +43,25 @@ void main() {
       expect(config.feedLabelsFor('C0RND').values, isEmpty);
     });
 
-    for (final (key, value, detail) in [
-      ('domain', ['eng'], 'domain'),
-      ('domains', 'eng', 'eng'),
-    ]) {
-      test('refuses invalid entry $key naming the feed and channel', () {
-        expect(
-          () => SlackConfig.fromYaml({
-            'history_feed': {
-              'enabled': true,
-              'channels': [
-                {'id': 'C0ENG', key: value},
-              ],
-            },
-          }, []),
-          throwsA(
-            isA<FormatException>().having(
-              (e) => e.message,
-              'message',
-              allOf(contains('channels.slack.history_feed.channels'), contains('C0ENG'), contains(detail)),
-            ),
+    test('refuses an invalid entry label naming the feed and channel', () {
+      expect(
+        () => SlackConfig.fromYaml({
+          'history_feed': {
+            'enabled': true,
+            'channels': [
+              {'id': 'C0ENG', 'domains': 'eng'},
+            ],
+          },
+        }, []),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('channels.slack.history_feed.channels'), contains('C0ENG'), contains('eng')),
           ),
-        );
-      });
-    }
+        ),
+      );
+    });
   });
 
   test('an empty section is a disabled Slack that admits listed senders and ignores channels', () {

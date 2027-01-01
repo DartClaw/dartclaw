@@ -5,7 +5,9 @@ import 'dart:math';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 
+import '../storage/postgres_backend.dart';
 import 'channel.dart';
+import 'channel_claims.dart';
 import 'recipient_resolver.dart';
 
 // ---------------------------------------------------------------------------
@@ -54,7 +56,13 @@ enum _QueueLimit { session, sender }
 
 typedef _DebounceKey = ({String sessionKey, Channel channel, String senderJid, String recipient, String? threadId});
 
-class _QueueEntry(final _DebounceKey route, final List<ChannelMessage> originals) {
+class _QueueEntry(final _DebounceKey route) {
+  // A debounce timer or a preceding turn can flush this batch from another writer's zone.
+  final admission = Zone.current;
+  final originals = <ChannelMessage>[];
+  Timer? timer;
+
+  bool get current => admission.run(() => PostgresInterlock.current?.canDispatch ?? true);
   ChannelMessage get message => originals.last;
   Channel get sourceChannel => route.channel;
   String get sessionKey => route.sessionKey;
@@ -73,6 +81,7 @@ class MessageQueue {
   final int maxQueued;
   final RetryPolicy defaultRetryPolicy;
   final QueueStrategy queueStrategy;
+  final ChannelClaims? claims;
   final TurnDispatcher _dispatcher;
   final TurnObserver? _turnObserver;
   final ChannelDeliveryCheck? _canDeliver;
@@ -82,7 +91,7 @@ class MessageQueue {
 
   final Iterable<String> Function(String sessionKey)? _pausedSenders;
 
-  _DebounceBuffer? _debounce;
+  _QueueEntry? _debounce;
 
   /// Per-session FIFO queues.
   final Map<String, Queue<_QueueEntry>> _sessionQueues = {};
@@ -117,6 +126,7 @@ class MessageQueue {
     this.maxQueued = 0,
     this.defaultRetryPolicy = const RetryPolicy(),
     this.queueStrategy = QueueStrategy.fifo,
+    this.claims,
     required TurnDispatcher dispatcher,
     TurnObserver? turnObserver,
     ChannelDeliveryCheck? canDeliver,
@@ -175,7 +185,7 @@ class MessageQueue {
   /// Consecutive messages from the same sender on the same route can share a turn.
   /// Returns immediately. Sends a busy response if queue is full.
   void enqueue(ChannelMessage message, Channel sourceChannel, String sessionKey) {
-    if (_disposed) return;
+    if (_disposed || PostgresInterlock.current?.canDispatch == false) return;
 
     final route = (
       sessionKey: sessionKey,
@@ -186,7 +196,7 @@ class MessageQueue {
     );
 
     final existing = _debounce;
-    if (existing != null && existing.route != route) flushDebounce();
+    if (existing != null && (existing.route != route || !existing.current)) flushDebounce();
     switch (_limit(sessionKey, route.senderJid)) {
       case _QueueLimit.session:
         _log.warning('Queue full for $sessionKey — sending busy response');
@@ -200,9 +210,9 @@ class MessageQueue {
         break;
     }
 
-    final buffer = _debounce ?? _DebounceBuffer(route);
+    final buffer = _debounce ??= _QueueEntry(route);
+    if (claims != null && buffer.originals.any((m) => ChannelClaims.source(m) == ChannelClaims.source(message))) return;
     buffer.originals.add(message);
-    _debounce = buffer;
     if (debounceWindow == Duration.zero) {
       flushDebounce();
     } else {
@@ -213,11 +223,11 @@ class MessageQueue {
 
   /// Queues the last contiguous batch immediately after a pause drain.
   void flushDebounce() {
-    final pending = _debounce;
-    if (pending == null) return;
+    final entry = _debounce;
+    if (entry == null) return;
     _debounce = null;
-    pending.timer?.cancel();
-    final entry = _QueueEntry(pending.route, pending.originals);
+    entry.timer?.cancel();
+    entry.timer = null;
     _sessionQueues.putIfAbsent(entry.sessionKey, Queue.new).add(entry);
     _trackFairSender(entry.sessionKey, entry.senderJid);
     _processSession(entry.sessionKey);
@@ -269,105 +279,7 @@ class MessageQueue {
           _activeFairSender[sessionKey] = entry.senderJid;
         }
         try {
-          final recipientJid = entry.route.recipient;
-          if (_deliveryAllowed(entry)) await _setTyping(entry, isTyping: true);
-          late final String response;
-          var skipSend = false;
-          try {
-            final responseFuture = _dispatcher(
-              entry.sessionKey,
-              entry.originals.map((message) => message.text).join('\n'),
-              channelType: entry.sourceChannel.type,
-              senderJid: entry.message.senderJid,
-              senderDisplayName: entry.message.senderDisplayName,
-              groupJid: entry.message.groupJid,
-              recipientId: recipientJid,
-              threadId: entry.sourceChannel.threadedNotifications?.extractThread(entry.message.metadata),
-              attachments: [for (final message in entry.originals) ...message.attachments],
-              originals: entry.originals,
-            );
-            final redactedResponseFuture = responseFuture.then((response) => _redactor?.redact(response) ?? response);
-            final observer = _turnObserver;
-            final skipSendFuture = observer != null
-                ? observer(entry.sessionKey, entry.message, entry.sourceChannel, recipientJid, redactedResponseFuture)
-                : null;
-            response = await redactedResponseFuture;
-            skipSend = skipSendFuture != null
-                ? await skipSendFuture.catchError((Object e, StackTrace st) {
-                    _log.warning('Turn observer failed for ${entry.sessionKey}', e, st);
-                    return false;
-                  })
-                : false;
-          } finally {
-            await _setTyping(entry, isTyping: false);
-          }
-          if (skipSend) {
-            continue;
-          }
-          final formatted = entry.sourceChannel
-              .formatResponse(response)
-              .map(
-                (chunk) => ChannelResponse(
-                  text: chunk.text,
-                  mediaAttachments: chunk.mediaAttachments,
-                  metadata: {
-                    ...chunk.metadata,
-                    ..._threadMetadata(entry.message),
-                    if (entry.message.metadata['messageName'] case final String messageName) 'messageName': messageName,
-                    if (entry.message.metadata['messageCreateTime'] case final String createTime)
-                      'messageCreateTime': createTime,
-                    if (entry.message.metadata['senderDisplayName'] case final String senderDisplayName)
-                      'senderDisplayName': senderDisplayName,
-                    if (entry.message.metadata['spaceType'] case final String spaceType) 'spaceType': spaceType,
-                  },
-                  replyToMessageId: entry.message.metadata['messageName'] as String?,
-                  canDeliver: () => _deliveryAllowed(entry),
-                ),
-              );
-          for (final chunk in formatted) {
-            if (!await _deliverChunk(entry, chunk)) break;
-          }
-        } on BudgetExhaustedError catch (e) {
-          // Budget exhausted — no retry; send a polite rejection.
-          _log.warning(
-            'Turn blocked for ${entry.sessionKey}: daily token budget exhausted '
-            '(${e.tokensUsed}/${e.budget} tokens)',
-          );
-          try {
-            if (!_deliveryAllowed(entry)) continue;
-            final recipientJid = entry.route.recipient;
-            await entry.sourceChannel.sendMessage(
-              recipientJid,
-              ChannelResponse(
-                text:
-                    'Daily token budget exhausted (${e.tokensUsed}/${e.budget} tokens, 100%). '
-                    'New turns are blocked until the daily budget resets. '
-                    'An admin can increase the budget via the web dashboard.',
-                metadata: _threadMetadata(entry.message),
-                canDeliver: () => _deliveryAllowed(entry),
-              ),
-            );
-          } catch (sendErr) {
-            _log.warning('Failed to send budget-exhaustion notification', sendErr);
-          }
-        } catch (e, st) {
-          // The turn ran (or failed to start) exactly once; re-running it would
-          // persist the user message again and repeat the agent turn's cost.
-          _log.severe('Turn failed for ${entry.sessionKey} (message ${entry.message.id}); not retrying', e, st);
-          try {
-            if (!_deliveryAllowed(entry)) continue;
-            final recipientJid = entry.route.recipient;
-            await entry.sourceChannel.sendMessage(
-              recipientJid,
-              ChannelResponse(
-                text: 'Sorry, I was unable to process your message. Please try again later.',
-                metadata: _threadMetadata(entry.message),
-                canDeliver: () => _deliveryAllowed(entry),
-              ),
-            );
-          } catch (sendErr) {
-            _log.severe('Failed to send dispatch-failure notification', sendErr);
-          }
+          if (entry.current) await entry.admission.run(() => _dispatchEntry(entry));
         } finally {
           _onTurnComplete(sessionKey, entry.senderJid, queue);
           _releaseSlot();
@@ -383,6 +295,136 @@ class MessageQueue {
         _lastFairSender.remove(sessionKey);
       }
       _activeFairSender.remove(sessionKey);
+    }
+  }
+
+  Future<void> _dispatchEntry(_QueueEntry entry) async {
+    try {
+      if (claims case final store?) {
+        for (final message in entry.originals.toList()) {
+          if (await store.consumed(message)) {
+            entry.originals.remove(message);
+          } else if (_canDeliver?.call(entry.sessionKey, message, entry.sourceChannel) == false) {
+            await store.decline(message);
+            entry.originals.remove(message);
+          }
+        }
+        if (entry.originals.isEmpty || !entry.current) return;
+      }
+      final recipientJid = entry.route.recipient;
+      if (_deliveryAllowed(entry)) await _setTyping(entry, isTyping: true);
+      late final String response;
+      var skipSend = false;
+      try {
+        if (!entry.current || claims != null && !_deliveryAllowed(entry)) return;
+        final responseFuture = _dispatcher(
+          entry.sessionKey,
+          entry.originals.map((message) => message.text).join('\n'),
+          channelType: entry.sourceChannel.type,
+          senderJid: entry.message.senderJid,
+          senderDisplayName: entry.message.senderDisplayName,
+          groupJid: entry.message.groupJid,
+          recipientId: recipientJid,
+          threadId: entry.sourceChannel.threadedNotifications?.extractThread(entry.message.metadata),
+          attachments: [for (final message in entry.originals) ...message.attachments],
+          originals: entry.originals,
+        );
+        final redactedResponseFuture = responseFuture.then((response) => _redactor?.redact(response) ?? response);
+        // Server replies follow durable settlement and are never published by a transient progress stream.
+        final observer = claims == null ? _turnObserver : null;
+        final skipSendFuture = observer != null
+            ? observer(entry.sessionKey, entry.message, entry.sourceChannel, recipientJid, redactedResponseFuture)
+            : null;
+        response = await redactedResponseFuture;
+        skipSend = skipSendFuture != null
+            ? await skipSendFuture.catchError((Object e, StackTrace st) {
+                _log.warning('Turn observer failed for ${entry.sessionKey}', e, st);
+                return false;
+              })
+            : false;
+      } finally {
+        await _setTyping(entry, isTyping: false);
+      }
+      if (skipSend || !entry.current) {
+        return;
+      }
+      final formatted = entry.sourceChannel
+          .formatResponse(response)
+          .map(
+            (chunk) => ChannelResponse(
+              text: chunk.text,
+              mediaAttachments: chunk.mediaAttachments,
+              metadata: {
+                ...chunk.metadata,
+                ..._threadMetadata(entry.message),
+                if (entry.message.metadata['senderDisplayName'] case final String senderDisplayName)
+                  'senderDisplayName': senderDisplayName,
+                if (entry.message.metadata['spaceType'] case final String spaceType) 'spaceType': spaceType,
+              },
+              canDeliver: () => _deliveryAllowed(entry),
+            ),
+          );
+      final attempt = await claims?.accepted(ChannelClaims.source(entry.message));
+      var part = 0;
+      for (final chunk in formatted) {
+        if (claims == null) {
+          if (!await _deliverChunk(entry, chunk)) break;
+        } else {
+          if (attempt == null || !chunk.mayDeliver) break;
+          final delivered = await ChannelClaims.send(
+            claims,
+            ['answer', attempt, part++],
+            [entry.sourceChannel.type.name, entry.route.recipient, entry.route.threadId, chunk.text],
+            () => chunk.mayDeliver,
+            () => entry.sourceChannel.sendMessage(entry.route.recipient, chunk).then((_) => true),
+          );
+          if (delivered != true) break;
+        }
+      }
+    } on RepeatedIngress {
+      return;
+    } on BudgetExhaustedError catch (e) {
+      // Budget exhausted — no retry; send a polite rejection.
+      _log.warning(
+        'Turn blocked for ${entry.sessionKey}: daily token budget exhausted '
+        '(${e.tokensUsed}/${e.budget} tokens)',
+      );
+      try {
+        if (!_deliveryAllowed(entry)) return;
+        final recipientJid = entry.route.recipient;
+        await entry.sourceChannel.sendMessage(
+          recipientJid,
+          ChannelResponse(
+            text:
+                'Daily token budget exhausted (${e.tokensUsed}/${e.budget} tokens, 100%). '
+                'New turns are blocked until the daily budget resets. '
+                'An admin can increase the budget via the web dashboard.',
+            metadata: _threadMetadata(entry.message),
+            canDeliver: () => _deliveryAllowed(entry),
+          ),
+        );
+      } catch (sendErr) {
+        _log.warning('Failed to send budget-exhaustion notification', sendErr);
+      }
+    } catch (e, st) {
+      // The turn ran (or failed to start) exactly once; re-running it would
+      // persist the user message again and repeat the agent turn's cost.
+      if (!entry.current) return;
+      _log.severe('Turn failed for ${entry.sessionKey} (message ${entry.message.id}); not retrying', e, st);
+      try {
+        if (!_deliveryAllowed(entry)) return;
+        final recipientJid = entry.route.recipient;
+        await entry.sourceChannel.sendMessage(
+          recipientJid,
+          ChannelResponse(
+            text: 'Sorry, I was unable to process your message. Please try again later.',
+            metadata: _threadMetadata(entry.message),
+            canDeliver: () => _deliveryAllowed(entry),
+          ),
+        );
+      } catch (sendErr) {
+        _log.severe('Failed to send dispatch-failure notification', sendErr);
+      }
     }
   }
 
@@ -510,7 +552,8 @@ class MessageQueue {
   }
 
   bool _deliveryAllowed(_QueueEntry entry) =>
-      _canDeliver?.call(entry.sessionKey, entry.message, entry.sourceChannel) ?? true;
+      entry.current &&
+      (entry.originals.every((input) => _canDeliver?.call(entry.sessionKey, input, entry.sourceChannel) ?? true));
 
   Duration _retryDelay(int attempt) {
     final base = defaultRetryPolicy.baseDelay.inMilliseconds;
@@ -531,6 +574,7 @@ class MessageQueue {
   }
 
   Future<void> _setTyping(_QueueEntry entry, {required bool isTyping}) async {
+    if (!entry.current) return;
     final channel = entry.sourceChannel;
     final recipientJid = entry.route.recipient;
     try {
@@ -559,9 +603,4 @@ class MessageQueue {
     final threadId = message.threadId;
     return {sourceMessageIdMetadataKey: message.id, threadIdMetadataKey: ?threadId};
   }
-}
-
-class _DebounceBuffer(final _DebounceKey route) {
-  final originals = <ChannelMessage>[];
-  Timer? timer;
 }

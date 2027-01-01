@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
-import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/knowledge_write_gate.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';

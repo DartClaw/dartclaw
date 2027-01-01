@@ -88,7 +88,6 @@ echo '2.1.339 (Claude Code)'
       port: 0,
       harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       stderrLine: (_) {},
       exitFn: (code) => throw _Exit(code),
       resolvedConfigPath: (File(p.join(tempDir.path, 'dartclaw.yaml'))..writeAsStringSync('# test\n')).path,

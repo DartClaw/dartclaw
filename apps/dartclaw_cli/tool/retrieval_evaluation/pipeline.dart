@@ -204,6 +204,7 @@ final class EvaluationBackendPipeline {
     final namespace =
         'dc_eval_${DateTime.now().microsecondsSinceEpoch}_${math.Random().nextInt(1 << 20).toRadixString(16)}';
     final admin = await PostgresBackend.open(dsn: dsn, poolSize: 1, credentialRef: 'DARTCLAW_TEST_POSTGRES_URL');
+    final root = await Directory.systemTemp.createTemp('dartclaw-retrieval-');
     PostgresBackend? scoped;
     try {
       await admin.execute('CREATE SCHEMA "$namespace"');
@@ -212,10 +213,12 @@ final class EvaluationBackendPipeline {
         poolSize: 3,
         namespace: namespace,
         credentialRef: 'DARTCLAW_TEST_POSTGRES_URL',
+        // A server on the same database holds the default key.
+        writer: PostgresInterlock(key: math.Random().nextInt(1 << 32)),
+        installation: PostgresInstallation(root, hybrid: true),
+        initialize: true,
+        onFatalLoss: (error) => stderr.writeln(error.message),
       );
-      await PostgresSchemaGate.preflightVectorExtension(scoped, databaseIdentity: scoped.databaseIdentity);
-      await PostgresSchemaGate.prepare(scoped, databaseIdentity: scoped.databaseIdentity);
-      await PostgresSchemaGate.prepareVectorProjection(scoped, databaseIdentity: scoped.databaseIdentity);
       return EvaluationBackendPipeline._(
         backendName: 'postgresql',
         vectorBackend: scoped,
@@ -233,6 +236,7 @@ final class EvaluationBackendPipeline {
               await admin.execute('DROP SCHEMA IF EXISTS "$namespace" CASCADE');
             } finally {
               await admin.close();
+              await root.delete(recursive: true);
             }
           }
         },
@@ -243,6 +247,7 @@ final class EvaluationBackendPipeline {
         await admin.execute('DROP SCHEMA IF EXISTS "$namespace" CASCADE');
       } catch (_) {}
       await admin.close();
+      await root.delete(recursive: true);
       rethrow;
     }
   }

@@ -81,7 +81,7 @@ class SessionKey {
   static String dmShared({String agentId = 'main', String? threadId}) =>
       SessionKey(agentId: agentId, scope: 'dm', identifiers: 'shared${_threadSuffix(threadId)}').toString();
 
-  /// Builds a per-contact DM session key shared across channels.
+  /// Builds a per-contact DM session key, shared by channels that report the same [peerId].
   ///
   /// A non-null [threadId] gives each channel thread its own session.
   static String dmPerContact({String agentId = 'main', required String peerId, String? threadId}) {

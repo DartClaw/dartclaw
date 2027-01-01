@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-12-18 for 0.32. Amends the server file layout and cursor implementation in
+Accepted 2026-12-18 for 0.33. Amended 2026-12-25 to use local attachment files only. Amends the server file layout and cursor implementation in
 [ADR-002](002-file-based-storage.md), local recovery, webhook deduplication and the upgrade
 path in [ADR-045](045-pluggable-database-backend.md), and the file authorities in
 [ADR-060](060-postgresql-only-storage.md) §4. The standalone contract in §7 remains in force.
@@ -25,7 +25,7 @@ at `ac1a27555`, median settlement time over five warm runs rose from 2.9 ms at 1
 | Authority | Records |
 |---|---|
 | Server PostgreSQL | Session identity, active keys, lifetimes, workspace bindings, provenance, revisions, effective context, originals, branch membership, queues, attempts, attachment metadata and references, summaries, reviews and receipts |
-| Attachment store | Durable server attachment bytes on the local filesystem by default, or in Azure Blob Storage by explicit configuration |
+| Protected local files outside the sessions directory | Durable attachment bytes, including files on a mounted volume |
 | Server PostgreSQL, under each operation's existing owner | Thread bindings, in-flight work, webhook claims, feed cursors, durable server KV and usage events, alongside existing work, facts and evidence |
 | Protected files | Editable memory, wiki, knowledge inbox, workspace identities, manifests and journals, behavior files, project registry, working trees, custom workflow definitions and file artifacts |
 | Operator-controlled storage | Configuration, credentials and security audit, accessible during a database outage |
@@ -63,16 +63,14 @@ project only after the corpus commits. Report degraded coverage and repair misse
 canonical files without undoing a committed memory change.
 
 When hybrid search is enabled, compute embeddings asynchronously after commit. Make outstanding
-updates recoverable across restart. Discard late results when the source lifetime, content or model
+updates recoverable by comparing committed chunks with stored vectors in bounded batches. Discard late results when the source lifetime, content or model
 has changed. Enforce current access and exclude stale or retired sources before ranking. Embedding
 failure leaves lexical search available. Plain PostgreSQL remains sufficient for lexical search.
 
 ### Store durable attachment bytes separately
 
-Use one `AttachmentStore` contract for local files and Azure Blob Storage. Keep the default local root
-outside the sessions directory. Use one configured store per installation. An unavailable Azure store
-must never cause a silent switch to local files. Standalone and temporary conversations keep their
-existing storage rules.
+Keep bytes in one protected directory outside the sessions tree. A mounted volume uses the same
+file operations. Fail closed if that root is missing. Standalone and temporary storage stay unchanged.
 
 Store the attachment ID, storage reference, filename, media type, size, digest and owner in PostgreSQL.
 The host authorizes each read against the current conversation and its grants. Lists read metadata
@@ -83,7 +81,7 @@ without deleting payloads referenced by a live branch or pending operation.
 
 ### Recover interrupted operations in the domain that owns them
 
-For server operations spanning PostgreSQL and files or blobs, record the operation ID, expected
+For server operations spanning PostgreSQL and files, record the operation ID, expected
 revision or digest and pending state in PostgreSQL before the external write. Keep file and network
 I/O outside the transaction. The domain owner verifies the result before marking the operation complete.
 On restart, recognize an already applied change, resume only steps known to be safe and surface
@@ -105,10 +103,10 @@ Keep approved memory independent of its source conversation. Disclose loss of re
 a receipt. Restore the database, attachment store and retained files at a common recovery point.
 Reapply subsequent deletions and access revocations before reopening.
 
-### Start fresh on 0.32
+### Start fresh on 0.33
 
-Support a fresh server installation and restore from a matching 0.32 backup. Ship no automatic upgrade,
-import command or standalone converter from 0.31. Any transfer of historical records is a separate
+Support a fresh server installation and restore from a matching 0.33 backup. Ship no automatic upgrade,
+import command or standalone converter from earlier releases. Any transfer of historical records is a separate
 operator task. Preserve the previous installation intact. Never reset an incompatible database,
 silently replace an existing installation with an empty one or fall back to old session files.
 
@@ -130,8 +128,7 @@ An old budget setting must never authorize deletion under a new interpretation.
 ## Consequences
 
 The server can recover conversations without session files. Recovering attachments also requires the
-matching local files or Azure blobs. Protect database access, attachment storage, exports, backups and
-retired files. Operators can choose storage to fit the deployment without moving binary data into SQL.
+matching attachment directory. Protect database access, files, exports and backups together.
 
 Prior conversations, work records, knowledge graph facts and usage history do not appear in a fresh
 installation. Database failure stops server recovery. Operators still need matching workspaces to
@@ -146,9 +143,9 @@ previous binary, database and files together until the operator explicitly retir
 1. **Extend the existing file services.** An index could speed up reads. Restoring the original files
    and coordinating writes across them would still be necessary.
 2. **PostgreSQL binary rows.** A single backup and transaction would cover messages and attachments.
-   The operator wants independent payload storage and direct Azure Blob Storage support.
-3. **Local files only.** Mounted volumes work with the default implementation. They cannot provide
-   direct Azure Blob Storage access without another integration.
+   Five 20 MiB files from a single message would put 100 MiB on the shared writer.
+3. **Direct Azure Blob Storage.** The proposed deployment can mount persistent storage. Revisit
+   direct object access only if a deployment cannot use files. No adapter or selector is needed now.
 4. **Ship a 0.31 importer.** With only the maintainer using DartClaw, a supported cross-store import,
    interruption recovery and reconciliation would serve a single operator's one-time transition.
 5. **Keep epoch 1.** Earlier clients tolerate extra tables and columns, so an additive schema change
@@ -169,9 +166,9 @@ previous binary, database and files together until the operator explicitly retir
 - Verify that epoch-1 and epoch-2 gates reject each other's databases without mutation. Damage an
   epoch-2 constraint and verify structural rejection. Run cleanup with a former disk budget setting
   and confirm it cannot delete archives based on size.
-- Restore a fresh 0.32 thread without session files or local KV. Check a fork, a revoked reader,
+- Restore a fresh 0.33 thread without session files or local KV. Check a fork, a revoked reader,
   an interrupted approval and a reversal. Exercise five 20 MiB files in one channel message.
-  Test upload, interruption before reference commit, restart, restore and deletion with each store.
+  Test upload, interruption before reference commit, restart, restore and deletion after the last reference retires.
 - Force a lexical update failure and verify rollback. Interrupt embedding and verify that lexical
   results remain available and a revoked source stays excluded when vector processing resumes.
   Compare bytes read to settle one reply as history grows tenfold.
@@ -185,7 +182,7 @@ interrupted operations.
 The product’s prototype scope and single active server favor extending the existing owners.
 [ADR-054](054-model-first-delegation-and-one-authority-per-concern.md) keeps persistence and
 access decisions deterministic. One server, one database engine and one
-current schema suffice. Local storage requires no new service. Azure Blob Storage is opt-in.
+current schema suffice. Local storage requires no new service.
 
 ## References
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — 2026-04-20; amended 2026-07-04, 2026-08-21, 2026-09-28 and 2026-12-29
+Accepted — 2026-04-20; amended 2026-07-04, 2026-08-21, 2026-09-28, 2026-12-29 and 2026-12-31
 
 ## Context
 
@@ -117,6 +117,18 @@ preserves usage already incurred. A malformed envelope grants no exception to th
 The step receipt and the session ledger count fresh input plus output. Cache reads are recorded separately.
 A receipt alone supplies a lower bound when the ledger cannot confirm the charge. The existing run-level
 [budget and accounting rules](../architecture/workflow-architecture.md#76-budgets-and-token-accounting) still apply.
+
+## Amendment (0.33) — Interrupted tasks under a run budget
+
+**Accepted 2026-12-31.** A cancelled task keeps its `cancelled` outcome and its position for another attempt.
+While the run is still `running`, incomplete usage under a definition's `maxTokens` fails the run ahead of
+the interruption pause. Otherwise a plain resume could dispatch more work against an unknown balance.
+A recorded operator pause or cancellation keeps its status.
+
+One classification of `StepOutcome` gives required accounting precedence over interruption, then ordinary
+step policies. Each controller owns its checkpoint and when to apply the decision after in-flight work settles.
+Retry after a transient read fault credits the original task once and checks the cap before dispatch.
+Recovering a charge cannot complete interrupted work.
 
 ## References
 

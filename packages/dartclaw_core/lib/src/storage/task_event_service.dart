@@ -146,8 +146,8 @@ class TaskEventService {
     } else {
       final rows = await _backend!.query(
         'SELECT id, task_id, timestamp, kind, details FROM task_events '
-        'WHERE kind = ? AND task_id IN (${List.filled(ids.length, '?').join(', ')})',
-        [TaskEventKind.statusChanged.name, ...ids],
+        'WHERE kind = ? AND task_id IN (SELECT jsonb_array_elements_text(?::jsonb))',
+        [TaskEventKind.statusChanged.name, jsonEncode(ids.toList())],
       );
       statusEvents = rows.map(_eventFromRow).toList();
     }
@@ -178,7 +178,7 @@ class TaskEventService {
       id: row['id'] as String,
       taskId: row['task_id'] as String,
       timestamp: DateTime.parse(row['timestamp'] as String),
-      kind: TaskEventKind.fromName(row['kind'] as String),
+      kind: TaskEventKind.values.byName(row['kind'] as String),
       details: details,
     );
   }

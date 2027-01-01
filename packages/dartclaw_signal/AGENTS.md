@@ -3,6 +3,7 @@
 **Role**: Signal channel adapter — drives `signal-cli` in HTTP daemon mode (JSON-RPC + SSE) and implements the `Channel` contract. Entry point: `SignalChannel`; sidecar driver: `SignalCliManager`; sealed-sender normalization: `SignalSenderMap`.
 
 ## Shape
+- Scope signal-cli replay identity by the native timestamp, sender and group. Supply the returned send timestamp as the native receipt through `ChannelClaims.received`.
 - **Outbound**: queued turn → `SignalChannel.startTyping` / 10-second refresh / `stopTyping` → agent Markdown parsed into text + native style ranges → `SignalChannel.sendMessage` → `SignalCliManager` JSON-RPC → signal-cli daemon → Signal network.
 - **Inbound (push)**: Signal → signal-cli daemon → SSE on `/api/v1/events` → `SignalCliManager` events stream → `SignalChannel._handleEvent` → sealed-sender normalization via `SignalSenderMap.resolve` → `ChannelMessage` → `ChannelManager` (in core) → `ChannelTaskBridge`.
 - **Subprocess lifecycle**: `SignalCliManager.start()` spawns the daemon; generation-owned single-flight reconnect work opens and maintains the long-lived event stream.

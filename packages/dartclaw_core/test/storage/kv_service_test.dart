@@ -28,6 +28,13 @@ void main() {
       expect(await kv.get('missing'), isNull);
     });
 
+    test('getAll returns only the stored keys', () async {
+      await kv.set('a', '1');
+      await kv.set('b', '2');
+      expect(await kv.getAll(['a', 'missing']), {'a': '1'});
+      expect(await kv.getAll(const []), isEmpty);
+    });
+
     test('returns cached value without re-reading file', () async {
       await kv.set('key1', 'value1');
       expect(await kv.get('key1'), equals('value1'));

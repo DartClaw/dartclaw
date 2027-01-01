@@ -96,9 +96,9 @@ scan_storage
 
 # HTMX swaps preserve the document. Full navigations below deliberately do not.
 check "window.fixtureDocumentIdentity=crypto.randomUUID();window.fixtureOriginalIdentity=window.fixtureDocumentIdentity;htmx.ajax('GET','${ORDINARY_URL}',{target:'#main-content',swap:'outerHTML'});true"
-browser wait "[data-session-id='${ORDINARY_ID}']"
+browser wait "#main-content[data-session-id='${ORDINARY_ID}']"
 check "htmx.ajax('GET','${TEMP_URL}',{target:'#main-content',swap:'outerHTML'});true"
-browser wait "[data-session-id='${TEMPORARY_ID}']"
+browser wait "#main-content[data-session-id='${TEMPORARY_ID}']"
 check "(()=>{if(window.fixtureDocumentIdentity!==window.fixtureOriginalIdentity||document.querySelector('#message-input').value!=='${MARKER}'||!document.body.textContent.includes('temporary-file.txt'))throw Error('same-document draft did not survive');return true})()"
 scan_storage
 browser tab new --label second "$TEMP_URL"
@@ -127,6 +127,8 @@ browser fill '#message-input' "$MARKER"
 browser wait 700
 browser close
 browser --profile "$PROFILE" open "$TEMP_URL"
+# The profile restores the earlier tabs in front, and a hidden page never paints.
+browser tab t1
 browser wait '#message-input'
 check "(()=>{if(document.querySelector('#message-input').value)throw Error('draft survived browser restart');return true})()"
 scan_storage
@@ -155,7 +157,7 @@ ab "$WARNING_SESSION" eval "(()=>{if(document.querySelector('#message-input').va
 ab "$WARNING_SESSION" close
 
 dialog_checks() {
-  local opener="$1" dialog="$2"
+  local opener="$1" dialog="$2" focus_return="${3:-$1}"
   browser focus "$opener"
   browser press Enter
   browser wait "$dialog[open]"
@@ -167,7 +169,7 @@ dialog_checks() {
     done
   done
   browser press Escape
-  check "(()=>{if(document.querySelector('${dialog}').open||document.activeElement!==document.querySelector('${opener}'))throw Error('Escape/return focus failed');return true})()"
+  check "(()=>{if(document.querySelector('${dialog}').open||document.activeElement!==document.querySelector('${focus_return}'))throw Error('Escape/return focus failed');return true})()"
 }
 dialog_checks '[data-action="dc-chat#openTemporaryExport"]' '#temporary-export-dialog'
 dialog_checks '[data-action="dc-chat#openTemporaryEnd"]' '#temporary-end-dialog'
@@ -188,7 +190,7 @@ for width in 375 390 768 1440; do
     browser set viewport "$width" 900
     set_app_theme "$SESSION" "$theme"
     artifact="temporary-${width}-${theme}"
-    check "(()=>{const root=document.querySelector('#main-content');if(document.documentElement.scrollWidth>innerWidth+1)throw Error('horizontal overflow');for(const e of root.querySelectorAll('.conversation-retention-controls button')){const r=e.getBoundingClientRect();if(innerWidth<=768&&(r.width<44||r.height<44))throw Error('retention touch target below 44px');if(!e.textContent.trim()&&!e.getAttribute('aria-label'))throw Error('unlabelled control')}if(!matchMedia('(prefers-reduced-motion: reduce)').matches)throw Error('reduced motion inactive');return {width:innerWidth,theme:'${theme}'}})()"
+    check "(()=>{const root=document.querySelector('#main-content');if(document.documentElement.scrollWidth>innerWidth+1)throw Error('horizontal overflow');for(const e of root.querySelectorAll('.conversation-temporary-banner button')){const r=e.getBoundingClientRect();if(innerWidth<=768&&(r.width<44||r.height<44))throw Error('retention touch target below 44px');if(!e.textContent.trim()&&!e.getAttribute('aria-label'))throw Error('unlabelled control')}if(!matchMedia('(prefers-reduced-motion: reduce)').matches)throw Error('reduced motion inactive');return {width:innerWidth,theme:'${theme}'}})()"
     browser screenshot "${EVIDENCE_ROOT}/${artifact}.png"
     capture_accessibility "$SESSION" '#main-content' "${artifact}-a11y"
     assert_layout_canon "$SESSION" "$artifact"
@@ -213,9 +215,11 @@ scan_storage
 
 # Create/end flow gets its own conversation so the caller's provider lifetime row remains live.
 browser open "$ORDINARY_URL"
-browser wait '[data-action="dc-chat#openTemporaryCreate"]'
-dialog_checks '[data-action="dc-chat#openTemporaryCreate"]' '#temporary-create-dialog'
-browser click '[data-action="dc-chat#openTemporaryCreate"]'
+browser wait '[data-topbar-overflow]'
+browser click '[data-topbar-overflow]'
+dialog_checks '[data-chat-action="temporary-create"]' '#temporary-create-dialog' '[data-topbar-overflow]'
+browser click '[data-topbar-overflow]'
+browser click '[data-chat-action="temporary-create"]'
 browser click '[data-action="dc-chat#createTemporary"]'
 browser wait '[data-retention="process"]'
 check "window.fixtureEndId=document.querySelector('[data-retention=process]').dataset.sessionId;if(window.fixtureEndId==='${TEMPORARY_ID}')throw Error('create reused temporary authority');true"
@@ -225,12 +229,12 @@ check "(()=>{window.fixtureFetch=window.fetch;window.fetch=(url,options)=>String
 browser click '[data-action="dc-chat#openTemporaryEnd"]'
 browser wait '#temporary-end-dialog[open]'
 browser click '[data-action="dc-chat#endTemporary"]'
-check "(()=>{const text=document.querySelector('[data-temporary-state]').textContent;if(!text.includes('Ending'))throw Error('missing Ending');if([...document.querySelectorAll('.conversation-retention-controls button')].some(e=>!e.disabled))throw Error('Ending controls still active');window.fixtureEndResponse(new Response(JSON.stringify({error:{message:'termination unconfirmed'}}),{status:503,headers:{'content-type':'application/json'}}));return true})()"
+check "(()=>{const text=document.querySelector('[data-temporary-state]').textContent;if(!text.includes('Ending'))throw Error('missing Ending');if([...document.querySelectorAll('.conversation-temporary-banner button')].some(e=>!e.disabled))throw Error('Ending controls still active');window.fixtureEndResponse(new Response(JSON.stringify({error:{message:'termination unconfirmed'}}),{status:503,headers:{'content-type':'application/json'}}));return true})()"
 browser wait 100
 check "(()=>{if(!document.querySelector('[data-temporary-state]').textContent.includes('End failed'))throw Error('unconfirmed termination claimed success');window.fetch=window.fixtureFetch;return true})()"
 browser screenshot "${EVIDENCE_ROOT}/temporary-end-failed.png"
 browser click '[data-action="dc-chat#openTemporaryEnd"]'
 browser wait '#temporary-end-dialog[open]'
 browser click '[data-action="dc-chat#endTemporary"]'
-browser wait '[data-action="dc-chat#openTemporaryCreate"]'
+browser wait --fn "!document.querySelector('[data-retention=process]')&&document.querySelector('#temporary-create-dialog')"
 scan_storage

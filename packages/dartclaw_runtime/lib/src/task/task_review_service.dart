@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
 
+import '../project/project_auth_support.dart' show GitHubRepositoryRef;
 import 'channel_work_authority.dart';
 import 'execution_surface.dart';
 import 'host_worktree_git.dart';
@@ -270,6 +273,8 @@ class TaskReviewService {
         return ReviewNotFound(taskId);
       }
       oldStatus = task.status;
+      final effects = _tasks.effects;
+      await effects?.requireClear(taskId, accepting: targetStatus == TaskStatus.accepted);
       // Only the executor can accept directly from running under its automatic review policy.
       if (oldStatus != TaskStatus.review) {
         return ReviewInvalidTransition(
@@ -323,24 +328,60 @@ class TaskReviewService {
         }
       }
 
+      final transitionTime = DateTime.now();
+      final feedback = taskReviewFeedback(
+        task,
+        switch (targetStatus) {
+          TaskStatus.accepted => ReviewFeedbackResolution.accept,
+          TaskStatus.rejected => ReviewFeedbackResolution.reject,
+          _ => ReviewFeedbackResolution.pushBack,
+        },
+        text: trimmedComment ?? '',
+        resolver: resolver,
+        at: transitionTime,
+      );
+      if (effects != null && targetStatus == TaskStatus.accepted) await _tasks.requireExecutionAuthority(task);
       if (targetStatus == TaskStatus.accepted && task.worktreeJson != null && !task.isWorkflowOwnedGitTask) {
         final isProjectBacked = taskTargetsExternalProject(task);
 
         if (isProjectBacked) {
-          final earlyFailure = await _handleProjectAccept(task);
+          final earlyFailure = await _handleProjectAccept(task, feedback);
           if (earlyFailure != null) return earlyFailure;
           // null means push succeeded — continue to transition
         } else if (_mergeExecutor != null) {
           final worktreeInfo = WorktreeInfo.fromJson(task.worktreeJson!);
           final strategy = _mergeStrategy == 'merge' ? MergeStrategy.merge : MergeStrategy.squash;
-          final mergeResult = await _mergeExecutor.merge(
-            branch: worktreeInfo.branch,
-            baseRef: _baseRef,
-            taskId: taskId,
-            taskTitle: task.title,
-            strategy: strategy,
+          final projectDir = _mergeExecutor.projectDir;
+          // A worktree already removed by hand has nothing left to commit; its branch still merges.
+          if (projectDir != null && Directory(worktreeInfo.path).existsSync()) {
+            final commitFailure = await _commitWorktreeChanges(task, projectDir, worktreeInfo.path);
+            if (commitFailure != null) return commitFailure;
+          }
+          final revision = effects == null ? null : await _revision(projectDir!, worktreeInfo.path, 'HEAD');
+          final base = effects == null ? null : await _revision(projectDir!, worktreeInfo.path, _baseRef);
+          final claim = await effects?.claim(
+            task,
+            'merge',
+            'merge:$projectDir:$_baseRef',
+            intent: {'revision': revision, 'base': base, 'feedback': feedback.toJson()},
           );
+          final MergeResult mergeResult;
+          try {
+            mergeResult = await _mergeExecutor.merge(
+              branch: revision ?? worktreeInfo.branch,
+              expectedBaseSha: base,
+              baseRef: _baseRef,
+              taskId: taskId,
+              taskTitle: task.title,
+              strategy: strategy,
+            );
+          } on PreMergeInvariantException catch (error) {
+            if (claim != null) await effects!.release(claim);
+            _log.warning('Merge refused for task $taskId: ${error.detail}');
+            return ReviewActionFailed(error.detail);
+          }
           if (mergeResult case MergeConflict(:final conflictingFiles, :final details)) {
+            if (claim != null) await effects!.release(claim);
             await _persistConflictArtifact(taskId, mergeResult);
             return ReviewMergeConflict(
               taskId: taskId,
@@ -349,6 +390,7 @@ class TaskReviewService {
               details: details,
             );
           }
+          if (claim != null && mergeResult is MergeSuccess) await effects!.confirm(claim, mergeResult.commitSha);
           forceDeleteBranch = mergeResult is MergeSuccess && strategy == MergeStrategy.squash;
         } else {
           return const ReviewActionFailed(
@@ -357,8 +399,6 @@ class TaskReviewService {
         }
       }
 
-      final transitionTime = DateTime.now();
-
       final updated = await _tasks.transition(
         taskId,
         targetStatus,
@@ -366,17 +406,7 @@ class TaskReviewService {
         configJson: isPushBack ? {...task.configJson, 'pushBackComment': trimmedComment} : null,
         expectedVersion: task.version,
         trigger: trigger,
-        feedback: taskReviewFeedback(
-          task,
-          switch (targetStatus) {
-            TaskStatus.accepted => ReviewFeedbackResolution.accept,
-            TaskStatus.rejected => ReviewFeedbackResolution.reject,
-            _ => ReviewFeedbackResolution.pushBack,
-          },
-          text: trimmedComment ?? '',
-          resolver: resolver,
-          at: transitionTime,
-        ),
+        feedback: feedback,
       );
 
       if (isPushBack && updated.deliveryOrigin.chat != null) {
@@ -384,8 +414,7 @@ class TaskReviewService {
         unawaited(_completeChannelRevision(updated, trimmedComment!));
       }
 
-      // The worktree goes only after the transition commits: an accept whose transition fails keeps it, so a retry
-      // can push and merge it again.
+      // Cleanup must observe the committed task and its feedback, including after a lost writer.
       if ((targetStatus == TaskStatus.accepted || targetStatus == TaskStatus.rejected) &&
           task.worktreeJson != null &&
           !(targetStatus == TaskStatus.accepted && task.isWorkflowOwnedGitTask)) {
@@ -441,12 +470,17 @@ class TaskReviewService {
     }
   }
 
+  Future<String> _revision(String repo, String path, String ref) async {
+    final result = await _git(repo, path, ['rev-parse', '--verify', ref], action: 'identify reviewed revision');
+    if (result.exitCode != 0) throw StateError('Cannot identify the reviewed revision');
+    return _stdout(result).trim();
+  }
+
   /// Handles the accept flow for project-backed tasks (push to remote + optional PR).
   ///
   /// Returns null on success (caller continues to transition), or a [ReviewResult]
-  /// on failure (task stays in review). Repeating it after a failed transition
-  /// pushes the same branch again and reuses the stored pull request.
-  Future<ReviewResult?> _handleProjectAccept(Task task) async {
+  /// on failure (task stays in review).
+  Future<ReviewResult?> _handleProjectAccept(Task task, ReviewFeedback feedback) async {
     if (_remotePushService == null || _projectService == null) {
       return const ReviewActionFailed('Push infrastructure is not available.');
     }
@@ -468,11 +502,28 @@ class TaskReviewService {
       return prepareFailure;
     }
 
-    final pushResult = await _remotePushService.push(project: project, branch: branch);
+    final effects = _tasks.effects;
+    final revision = effects == null ? null : await _revision(project.localPath, worktreeInfo.path, 'HEAD');
+    final destination = effects == null ? null : await _remotePushService.workflowPushDestination(project);
+    final target = 'push:${destination == null ? '' : sha256.convert(utf8.encode(destination))}:$branch';
+    final needsPr = project.pr.strategy == PrStrategy.githubPr && _prCreator != null;
+    final intent = {'revision': revision, 'feedback': feedback.toJson(), 'needsPr': needsPr};
+    if (await effects?.hasPush(task, target, revision!) ?? false) {
+      return _handlePostPushArtifact(task.id, project, branch, task, intent);
+    }
+    if (effects != null) await _tasks.requireExecutionAuthority(task);
+    final claim = await effects?.claim(task, 'push', target, intent: intent);
+    final pushResult = await _remotePushService.push(
+      project: project,
+      branch: branch,
+      sourceRevision: revision,
+      expectedDestination: destination,
+    );
 
     switch (pushResult) {
       case PushSuccess():
-        return _handlePostPushArtifact(task.id, project, branch, task);
+        if (claim != null) await effects!.confirm(claim, revision!);
+        return _handlePostPushArtifact(task.id, project, branch, task, intent);
 
       case PushAuthFailure(:final details):
         await _persistPushErrorArtifact(task.id, 'Authentication failed: $details');
@@ -488,16 +539,17 @@ class TaskReviewService {
     }
   }
 
-  Future<ReviewResult?> _prepareProjectBranchForPush(Task task, Project project, WorktreeInfo worktreeInfo) async {
-    final worktreePath = worktreeInfo.path;
-    final projectDir = project.localPath;
+  /// Commits what the agent left uncommitted in the worktree, so the accept delivers everything the review diff showed.
+  ///
+  /// Returns null when the worktree is clean or its changes are committed.
+  Future<ReviewActionFailed?> _commitWorktreeChanges(Task task, String projectDir, String worktreePath) async {
     final statusResult = await _git(projectDir, worktreePath, [
       'status',
       '--porcelain',
       '--untracked-files=all',
     ], action: 'inspect worktree changes');
     if (statusResult.exitCode != 0) {
-      return const ReviewActionFailed('Failed to inspect the task worktree before publish.');
+      return const ReviewActionFailed('Failed to inspect the task worktree before delivery.');
     }
 
     final hasWorktreeChanges = _stdout(statusResult).trim().isNotEmpty;
@@ -505,7 +557,7 @@ class TaskReviewService {
       final addResult = await _git(projectDir, worktreePath, ['add', '-A'], action: 'stage worktree changes');
       if (addResult.exitCode != 0) {
         await _persistPushErrorArtifact(task.id, 'git add failed: ${_stderr(addResult)}');
-        return const ReviewActionFailed('Failed to stage worktree changes before publish.');
+        return const ReviewActionFailed('Failed to stage worktree changes before delivery.');
       }
 
       final commitResult = await _git(projectDir, worktreePath, [
@@ -515,9 +567,17 @@ class TaskReviewService {
       ], action: 'commit worktree changes');
       if (commitResult.exitCode != 0 && !_isNothingToCommit(commitResult)) {
         await _persistPushErrorArtifact(task.id, 'git commit failed: ${_stderr(commitResult)}');
-        return const ReviewActionFailed('Failed to commit worktree changes before publish.');
+        return const ReviewActionFailed('Failed to commit worktree changes before delivery.');
       }
     }
+    return null;
+  }
+
+  Future<ReviewResult?> _prepareProjectBranchForPush(Task task, Project project, WorktreeInfo worktreeInfo) async {
+    final worktreePath = worktreeInfo.path;
+    final projectDir = project.localPath;
+    final commitFailure = await _commitWorktreeChanges(task, projectDir, worktreePath);
+    if (commitFailure != null) return commitFailure;
 
     final baseRef = await executionSurfaceBaseRef(
       projectDir: projectDir,
@@ -568,7 +628,13 @@ class TaskReviewService {
   /// Stores a PR URL, branch name, or instruction artifact after a successful push.
   ///
   /// An artifact an earlier attempt stored is kept as is, so a retried accept requests no second pull request.
-  Future<ReviewResult?> _handlePostPushArtifact(String taskId, Project project, String branch, Task task) async {
+  Future<ReviewResult?> _handlePostPushArtifact(
+    String taskId,
+    Project project,
+    String branch,
+    Task task,
+    Map<String, Object?> intent,
+  ) async {
     final prCreator = _prCreator;
     final githubPr = project.pr.strategy == PrStrategy.githubPr && prCreator != null;
     final artifactName = githubPr ? 'Pull Request' : 'Branch';
@@ -576,18 +642,37 @@ class TaskReviewService {
     if (stored.any((artifact) => artifact.kind == ArtifactKind.pr && artifact.name == artifactName)) return null;
 
     if (githubPr) {
+      await _tasks.requireExecutionAuthority(task);
+      final repo = GitHubRepositoryRef.tryParse(project.remoteUrl);
+      if (_tasks.effects != null && repo == null) return const ReviewActionFailed('Unverified GitHub project');
+      final claim = await _tasks.effects?.claim(
+        task,
+        'pr',
+        'https://github.com/${repo!.owner}/${repo.name}/pull/:$branch:${project.defaultBranch}',
+        intent: intent,
+      );
+      String? created;
       final prResult = await prCreator.create(
         project: project,
         task: task,
         branch: branch,
+        onCreated: claim == null
+            ? null
+            : (url) async {
+                await _tasks.effects!.confirm(claim, url);
+                created = url;
+              },
         base: project.defaultBranch,
       );
       switch (prResult) {
         case PrCreated(:final url):
           await _persistPrArtifact(taskId, artifactName, ArtifactKind.pr, url, isFilePath: false);
           return null;
-
         case PrCreationFailed(:final error, :final details):
+          if (created case final url?) {
+            await _persistPrArtifact(taskId, artifactName, ArtifactKind.pr, url, isFilePath: false);
+            return null;
+          }
           final content = 'PR creation failed: $error\n$details';
           await _persistPrArtifact(taskId, 'PR Creation Error', ArtifactKind.pr, content, isFilePath: true);
           return ReviewActionFailed('Pull request creation failed: $error');
@@ -637,12 +722,7 @@ class TaskReviewService {
       status = TaskStatus.interrupted;
     }
     try {
-      await _tasks.transition(
-        task.id,
-        status,
-        expectedVersion: task.version,
-        configJson: {...task.configJson}..remove('pushBackComment'),
-      );
+      if ((await _tasks.get(task.id))?.version == task.version) await _tasks.finishRevision(task, status);
     } catch (error) {
       _log.warning('Could not settle push-back for task ${task.id} (${error.runtimeType})');
     }

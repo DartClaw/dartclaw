@@ -105,6 +105,7 @@ void main() {
   List<ScheduledJob> compose(List<Map<String, dynamic>> entries, {CredentialsConfig credentialConfig = credentials}) =>
       composeConfigJobs(
         SchedulingConfig(jobs: entries),
+        outstandingDefinitions: const {},
         taskService: TaskService(InMemoryTaskRepository()),
         credentials: credentialConfig,
         dataDir: dataDir.path,

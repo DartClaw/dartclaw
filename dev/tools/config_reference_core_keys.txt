@@ -45,7 +45,6 @@ guard_audit.max_retention_days  # Audit retention
 channels.google_chat.enabled  # Google Chat transport
 channels.google_chat.dm_access  # Google Chat direct-message access
 channels.google_chat.group_access  # Google Chat group access
-channels.google_chat.max_chunk_size  # Google Chat compatibility setting
 channels.signal.enabled  # Signal transport
 channels.signal.dm_access  # Signal direct-message access
 channels.whatsapp.enabled  # WhatsApp transport

@@ -1105,6 +1105,18 @@ agent:
       })()''');
       await page.evaluate("document.querySelector('.sidebar-nav-item[href=\"/settings\"]').click()");
       await page.waitFor("location.pathname === '/settings' && document.querySelector('#main-content')");
+
+      sseBroadcast.broadcast('announce', {
+        'jobId': 'digest <img src=x>',
+        'result': '<b>private result</b>',
+        'sessionId': session.id,
+      });
+      const announced = "document.querySelector('#toast-container .toast-info')";
+      await page.waitFor(announced, reason: 'An open page did not show the scheduled announcement');
+      expect(await page.evaluate("$announced.querySelector('span').textContent"), contains('digest <img src=x>'));
+      expect(await page.evaluate("$announced.querySelector('img, b') === null"), isTrue);
+      expect(await page.evaluate("$announced.textContent.includes('private result')"), isFalse);
+      expect(await page.evaluate("$announced.querySelector('a').getAttribute('href')"), '/sessions/${session.id}');
       await page.waitFor(
         "window.__navigationSseCloses.some((entry) => ['cleanup', 'removed', 'ended'].includes(entry.reason) && entry.url.includes('/api/sessions/${session.id}/stream'))",
         reason: 'Removing the active chat page did not close its hx-sse connection',
@@ -1298,6 +1310,26 @@ agent:
       await page.evaluate('document.fonts.ready');
       await Future<void>.delayed(const Duration(milliseconds: 400));
       await page.screenshot(File(p.join(artifactDir.path, 'htmx4-chat-mobile.png')));
+
+      const temporary = "document.querySelector('[data-chat-action=\"temporary-create\"]')";
+      await page.evaluate("document.querySelector('[data-topbar-overflow]').click()");
+      await page.evaluate('$temporary.focus()');
+      expect(await page.evaluate('document.activeElement === $temporary'), isTrue);
+      expect(
+        await page.evaluate("$temporary.querySelector('.palette-item-context').textContent"),
+        'Temporary conversations are unavailable on this host',
+      );
+      await page.evaluate('$temporary.click()');
+      expect(await page.evaluate("document.querySelector('dialog[open]') === null"), isTrue);
+      expect(await page.evaluate("document.querySelector('[data-topbar-menu]').hidden"), isFalse);
+      await page.screenshot(File(p.join(artifactDir.path, 'htmx4-temporary-unavailable-mobile.png')));
+      await page.evaluate("document.querySelector('[data-topbar-overflow]').click()");
+
+      await page.evaluate("document.querySelector('[data-topbar-overflow]').click()");
+      await page.evaluate("document.querySelector('[data-chat-action=\"export\"]').click()");
+      await page.waitFor("document.querySelector('#temporary-export-dialog').open");
+      await page.evaluate("document.querySelector('#temporary-export-dialog').close()");
+      expect(await page.evaluate("document.activeElement?.matches('[data-topbar-overflow]')"), isTrue);
 
       final resetPath = '/api/sessions/${session.id}/reset';
       final beforeCancel = page.requestCount(resetPath);

@@ -178,6 +178,7 @@ Map<String, dynamic> _projectToMap(Project project, {Project? defaultProject}) {
     'lastFetchAbsent': project.lastFetchAt == null,
     'lastFetchIso': project.lastFetchAt?.toIso8601String(),
     'isLocal': isLocal,
+    'hasRemote': project.remoteUrl.isNotEmpty,
     'configDefinedLabel': project.configDefined ? 'Config' : 'Runtime',
     'isEditable': isEditable,
     'hasError': project.status == ProjectStatus.error,

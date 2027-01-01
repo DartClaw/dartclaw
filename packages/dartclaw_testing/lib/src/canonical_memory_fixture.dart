@@ -23,10 +23,12 @@ Future<void> seedCanonicalMemory(
   String id() => '00000000-0000-4000-8000-${(++nextId).toString().padLeft(12, '0')}';
 
   try {
-    await corpus.updateFiles<int>(
-      paths: const [],
-      prepare: (_) => throw StateError('canonical fixture requires a canonical corpus'),
-      prepareCanonical: (current) {
+    final manifest = await corpus.manifest();
+    await corpus.changeSelected<void>(
+      expectedRevision: manifest.collectionRevision,
+      include: (_, _) => true,
+      validateSelection: true,
+      prepare: (current) {
         final indexEntries = <MemoryIndexEntry>[];
         final topicDocuments = <MemoryTopicDocument>[];
         for (final topic in topics.entries) {
@@ -84,9 +86,9 @@ Future<void> seedCanonicalMemory(
               ],
             ),
         ];
-        return MemoryCorpusMutation(
-          value: 0,
-          corpus: CanonicalMemoryCorpus(
+        return MemoryCorpusChange(
+          value: null,
+          replacement: CanonicalMemoryCorpus(
             index: MemoryIndexDocument(metadata: current.index.metadata, entries: indexEntries),
             topics: topicDocuments,
             archive: archived.isEmpty ? null : MemoryArchiveDocument(entries: archived),
@@ -96,7 +98,6 @@ Future<void> seedCanonicalMemory(
           ),
         );
       },
-      bootstrapCanonical: true,
     );
   } finally {
     await corpus.close();

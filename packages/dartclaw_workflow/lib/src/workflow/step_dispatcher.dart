@@ -170,22 +170,14 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
       effectivePromotion: effectivePromotion,
       effectiveOutputs: effectiveOutputs,
     );
-    final effectiveProjectId = mapCtx != null
-        ? _resolveProjectIdWithMap(
-            definition,
-            continuedRootStep ?? step,
-            context,
-            mapCtx,
-            resolved: resolved,
-            effectiveOutputs: effectiveOutputs,
-          )
-        : _resolveProjectId(
-            definition,
-            continuedRootStep ?? step,
-            context,
-            resolved: resolved,
-            effectiveOutputs: effectiveOutputs,
-          );
+    final effectiveProjectId = _resolveProjectId(
+      definition,
+      continuedRootStep ?? step,
+      context,
+      resolved: resolved,
+      mapContext: mapCtx,
+      effectiveOutputs: effectiveOutputs,
+    );
 
     if (mapCtx != null) {
       final displayScope = _mapItemDisplayScope(mapCtx);
@@ -592,13 +584,13 @@ extension WorkflowExecutorStepDispatcher on WorkflowExecutor {
     required Future<String?> Function() resolveWorkspaceRoot,
   }) => bash_step_runner.executeBashStep(
     run: run,
+    repository: _repository,
     step: step,
     context: context,
     dataDir: _dataDir,
     templateEngine: _templateEngine,
     hostEnvironment: _hostEnvironment,
     envAllowlist: _bashStepEnvAllowlist,
-    extraStripPatterns: _bashStepExtraStripPatterns,
     capabilities: _executionContext.platformCapabilities,
     executableLookup: _executionContext.executableLookupExecutor,
     processOwner: _executionContext.bashProcessOwner,

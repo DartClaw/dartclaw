@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 
 import 'container_integration_support.dart';
 
-/// Proves the credential-free sweep the container suites rely on can fail.
+/// Proves the credential-free sweep and state comparison the container suites rely on can fail.
 ///
 /// The suites it serves need Docker and are skipped by default, so a sweep that
 /// silently stopped detecting anything would go unnoticed for a whole release.
@@ -14,6 +14,20 @@ import 'container_integration_support.dart';
 /// plants each subscription credential shape on a surface those suites really
 /// read, and asserts the sweep rejects it by name.
 void main() {
+  test('Claude session key names compare across runs while unexpected files stay visible', () {
+    final id = 'a1' * 32;
+    final key = withoutRunIdentifiers('sessions/21.$id.key');
+    expect(key, withoutRunIdentifiers('sessions/42.${'b2' * 32}.key'));
+    for (final other in [
+      'other/21.$id.key',
+      'sessions/21.$id.json',
+      'sessions/21.${id}a.key',
+      'sessions/21.$id.key.bak',
+    ]) {
+      expect(withoutRunIdentifiers(other), isNot(key), reason: other);
+    }
+  });
+
   late Directory dataDir;
 
   setUp(() => dataDir = Directory.systemTemp.createTempSync('subscription_sentinel_'));

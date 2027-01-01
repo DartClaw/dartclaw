@@ -291,8 +291,46 @@ channels:
           .expectJsonObject('POST', '/api/channels/whatsapp/dm-pairing/confirm', json: {'code': pairing.code});
 
       expect(body['confirmed'], isTrue);
+      expect(body['development'], isFalse);
+      expect(body['notice'], allOf(contains('cannot chat'), contains('development: true')));
       expect(storedRows('dm_allowlist'), [boundRow, plainJid, '46700000004@s.whatsapp.net']);
       expect(waCtrl.isAllowed('46700000004@s.whatsapp.net'), isTrue);
+    });
+
+    // ADR-071: only the administrator's explicit choice grants development access.
+    test('confirming a pairing with development access stores the grant on the new row', () async {
+      final waCtrl = DmAccessController(mode: DmAccessMode.pairing);
+      final client = api(createRouter(waController: waCtrl));
+      const jid = '46700000004@s.whatsapp.net';
+      const route = '/api/channels/whatsapp/dm-pairing/confirm';
+      final code = waCtrl.createPairing(jid)!.code;
+
+      await client.expectResponse('POST', route, json: {'code': code, 'development': 'true'}, status: 400);
+      expect(waCtrl.pendingPairings, hasLength(1));
+
+      final body = await client.expectJsonObject('POST', route, json: {'code': code, 'development': true});
+      expect(body, {'confirmed': true, 'senderId': jid, 'development': true});
+      expect(storedRows('dm_allowlist'), [
+        boundRow,
+        plainJid,
+        {'id': jid, 'development': true},
+      ]);
+      expect(waCtrl.isAllowed(jid), isTrue);
+    });
+
+    test('a development grant is refused for a pairing whose sender already has a stored row', () async {
+      final waCtrl = DmAccessController(mode: DmAccessMode.pairing);
+      final client = api(createRouter(waController: waCtrl));
+      final code = waCtrl.createPairing(boundJid)!.code;
+
+      await client.expectResponse(
+        'POST',
+        '/api/channels/whatsapp/dm-pairing/confirm',
+        json: {'code': code, 'development': true},
+        status: 409,
+      );
+      expect(storedRows('dm_allowlist'), [boundRow, plainJid]);
+      expect(waCtrl.isAllowed(boundJid), isFalse);
     });
 
     test('the group list keeps its map row through a write and reads as ids', () async {

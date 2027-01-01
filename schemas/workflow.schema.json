@@ -215,8 +215,7 @@
             {
               "enum": [
                 "merge",
-                "none",
-                "rebase"
+                "none"
               ],
               "type": "string"
             }
@@ -420,7 +419,6 @@
                       "diff_summary",
                       "findings_count",
                       "gating_findings_count",
-                      "improvement_proposals",
                       "json",
                       "lines",
                       "narrative_text",
@@ -737,7 +735,6 @@
                 "diff_summary",
                 "findings_count",
                 "gating_findings_count",
-                "improvement_proposals",
                 "narrative_text",
                 "non_negative_integer",
                 "review_report_path",
@@ -1849,7 +1846,6 @@
                       "diff_summary",
                       "findings_count",
                       "gating_findings_count",
-                      "improvement_proposals",
                       "json",
                       "lines",
                       "narrative_text",

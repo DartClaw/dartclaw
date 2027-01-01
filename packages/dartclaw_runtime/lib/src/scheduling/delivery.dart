@@ -12,8 +12,20 @@ import '../memory/daily_log_record.dart';
 /// How a scheduled job's output is delivered after execution.
 enum DeliveryMode { announce, webhook, none }
 
+/// How a [DeliveryService.deliver] call ended.
+enum DeliveryOutcome {
+  /// Someone received the result, or the mode sends nothing.
+  delivered,
+
+  /// Nobody was there to receive it, and no send was attempted.
+  undelivered,
+
+  /// A send was attempted or cut short without proof that it arrived.
+  uncertain,
+}
+
 /// What one [DeliveryService.deliverMedia] call reached.
-typedef MediaDeliveryReport = ({int attempted, List<String> delivered});
+typedef MediaDeliveryReport = ({int attempted, List<String> delivered, Set<ChannelType> cannotSendFiles});
 
 /// One DM recipient of an announce or media send, with the channel sessions
 /// that resolved to it.
@@ -50,25 +62,30 @@ class DeliveryService {
        _resetSessionContinuity = resetSessionContinuity,
        _httpClientFactory = httpClientFactory ?? HttpClient.new;
 
-  Future<void> deliver({
+  bool get _mayDeliver => (_channelManager.writer ?? PostgresInterlock.current)?.canDispatch ?? true;
+
+  /// [sessionId] names the conversation holding the run, for the link an open web page shows.
+  Future<DeliveryOutcome> deliver({
     required DeliveryMode mode,
     required String jobId,
     required String result,
     String? webhookUrl,
+    String? sessionId,
   }) async {
+    if (!_mayDeliver) return .uncertain;
     switch (mode) {
       case DeliveryMode.none:
-        return;
+        return .delivered;
       case DeliveryMode.announce:
-        await _deliverAnnounce(jobId: jobId, result: result);
-        return;
+        return _deliverAnnounce(jobId: jobId, result: result, sessionId: sessionId);
       case DeliveryMode.webhook:
         if (webhookUrl == null || webhookUrl.isEmpty) {
           _log.severe('Job $jobId: webhook delivery configured but no webhook_url');
-          return;
+          return .uncertain;
         }
-        await _postWebhook(jobId: jobId, result: result, url: webhookUrl, httpClientFactory: _httpClientFactory);
-        return;
+        return await _postWebhook(jobId: jobId, result: result, url: webhookUrl, httpClientFactory: _httpClientFactory)
+            ? .delivered
+            : .uncertain;
     }
   }
 
@@ -78,20 +95,24 @@ class DeliveryService {
   /// recipient: a caller-supplied destination would turn a file send into an
   /// exfiltration primitive.
   ///
-  /// [attempted] counts the resolved DM targets and [delivered] names the ones
-  /// the file reached. The two are reported separately because "no owner is
-  /// reachable" and "every send failed" are different answers, and collapsing
-  /// them tells the caller a delivery failure was an absent recipient.
+  /// `attempted` counts the DM targets a send was made to, `delivered` names the
+  /// ones the file reached, and `cannotSendFiles` holds the channels skipped
+  /// because they do not declare [Channel.sendsFiles]. They are separate because
+  /// "no owner is reachable", "every send failed" and "the owner's channel
+  /// carries no files" are different answers for the caller.
   ///
   /// [mediaPath] is delivered as given — containment is the caller's to prove
   /// before calling, and this service never resolves or checks a path.
   Future<MediaDeliveryReport> deliverMedia({required String mediaPath, String caption = ''}) async {
+    const MediaDeliveryReport nothingSent = (attempted: 0, delivered: [], cannotSendFiles: {});
+    if (!_mayDeliver) return nothingSent;
     final sessions = await _listChannelSessions('attach_media');
-    if (sessions == null) return (attempted: 0, delivered: const <String>[]);
+    if (sessions == null) return nothingSent;
 
     final channelsByType = _channelsByType();
     final targets = _resolveDmTargets(sessions);
     final delivered = <String>[];
+    final cannotSendFiles = <ChannelType>{};
     var attempted = 0;
     for (final target in targets) {
       final channel = channelsByType[target.channelType];
@@ -99,6 +120,11 @@ class DeliveryService {
         _log.warning('attach_media: no registered channel found for ${target.channelType.name}');
         continue;
       }
+      if (!channel.sendsFiles) {
+        cannotSendFiles.add(target.channelType);
+        continue;
+      }
+      if (!_mayDeliver) break;
       attempted += 1;
       try {
         await channel.sendMessage(target.peerId, ChannelResponse(text: caption, mediaAttachments: [mediaPath]));
@@ -111,26 +137,20 @@ class DeliveryService {
         );
       }
     }
-    return (attempted: attempted, delivered: delivered);
+    return (attempted: attempted, delivered: delivered, cannotSendFiles: cannotSendFiles);
   }
 
-  Future<void> _deliverAnnounce({required String jobId, required String result}) async {
+  Future<DeliveryOutcome> _deliverAnnounce({required String jobId, required String result, String? sessionId}) async {
     _sseBroadcast.broadcast('announce', {
       'jobId': jobId,
       'result': result,
+      'sessionId': ?sessionId,
       'timestamp': DateTime.now().toUtc().toIso8601String(),
     });
+    // The broadcast dropped the clients that had gone.
+    final webClients = _sseBroadcast.clientCount;
 
-    final sessions = await _listChannelSessions(jobId);
-    if (sessions == null) {
-      return;
-    }
-
-    final targets = _resolveDmTargets(sessions);
-    if (targets.isEmpty) {
-      _log.info('Job $jobId: announce broadcast sent to SSE; no active DM targets found');
-      return;
-    }
+    final targets = _resolveDmTargets(await _listChannelSessions(jobId) ?? const []);
 
     final channelsByType = _channelsByType();
     final reachedSessionIds = <String>{};
@@ -148,6 +168,7 @@ class DeliveryService {
 
       try {
         for (final response in channel.formatResponse(result)) {
+          if (!_mayDeliver) return .uncertain;
           await channel.sendMessage(target.peerId, response);
         }
         delivered += 1;
@@ -162,14 +183,17 @@ class DeliveryService {
       }
     }
 
-    if (reachedSessionIds.isNotEmpty) {
+    if (_mayDeliver && reachedSessionIds.isNotEmpty) {
       await _recordAnnounce(jobId: jobId, result: result, sessionIds: reachedSessionIds);
     }
 
     _log.info(
-      'Job $jobId: announce broadcast sent to SSE and ${targets.length} DM target(s) '
+      'Job $jobId: announce sent to $webClients web client(s) and ${targets.length} DM target(s) '
       '(delivered=$delivered, missingChannels=$missingChannels, failed=$failed)',
     );
+    // A send that threw may still have arrived.
+    if (failed > 0) return .uncertain;
+    return webClients > 0 || delivered > 0 ? .delivered : .undelivered;
   }
 
   Future<List<Session>?> _listChannelSessions(String jobId) async {
@@ -224,6 +248,7 @@ class DeliveryService {
   Future<void> _recordAnnounce({required String jobId, required String result, required Set<String> sessionIds}) async {
     final messages = _messages;
     for (final sessionId in sessionIds) {
+      if (!_mayDeliver) return;
       if (messages != null) {
         try {
           await messages.insertMessage(
@@ -238,6 +263,7 @@ class DeliveryService {
         }
       }
       try {
+        if (!_mayDeliver) return;
         await _resetSessionContinuity?.call(sessionId);
       } on BusyTurnException {
         // The record stands; the next natural cold start replays it.
@@ -248,7 +274,7 @@ class DeliveryService {
     }
 
     final memoryFile = _memoryFile;
-    if (memoryFile == null) return;
+    if (memoryFile == null || !_mayDeliver) return;
     try {
       await memoryFile.appendDailyLog(
         buildDailyLogRecord(
@@ -304,7 +330,7 @@ class DeliveryService {
     }
   }
 
-  static Future<void> _postWebhook({
+  static Future<bool> _postWebhook({
     required String jobId,
     required String result,
     required String url,
@@ -322,11 +348,13 @@ class DeliveryService {
       );
       if (response.statusCode >= 200 && response.statusCode < 300) {
         _log.info('Job $jobId: webhook delivered to $url (${response.statusCode})');
+        return true;
       } else {
         _log.severe('Job $jobId: webhook to $url returned ${response.statusCode}');
       }
     } catch (error) {
       _log.severe('Job $jobId: webhook delivery to $url failed: $error');
     }
+    return false;
   }
 }

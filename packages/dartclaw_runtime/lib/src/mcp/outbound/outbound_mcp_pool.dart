@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, OutboundMcpGovernanceEvent;
 
 import 'http_mcp_transport.dart';
 import 'outbound_mcp_client.dart';
@@ -22,7 +21,6 @@ final class OutboundMcpPool {
   final OutboundMcpGuardHook? _guardHook;
   final OutboundMcpGuardDecisionHook? _guardDecisionHook;
   final GuardAuditLogger? _auditLogger;
-  final EventBus? _eventBus;
   final OutboundMcpObserver? _observer;
   final OutboundMcpTimerFactory _timerFactory;
   final OutboundMcpClock _clock;
@@ -41,7 +39,6 @@ final class OutboundMcpPool {
     OutboundMcpGuardHook? guardHook,
     OutboundMcpGuardDecisionHook? guardDecisionHook,
     GuardAuditLogger? auditLogger,
-    EventBus? eventBus,
     OutboundMcpObserver? observer,
     OutboundMcpTimerFactory? timerFactory,
     OutboundMcpClock? clock,
@@ -55,7 +52,6 @@ final class OutboundMcpPool {
        _guardHook = guardHook,
        _guardDecisionHook = guardDecisionHook,
        _auditLogger = auditLogger,
-       _eventBus = eventBus,
        _observer = observer,
        _timerFactory = timerFactory ?? Timer.new,
        _clock = clock ?? DateTime.now,
@@ -142,7 +138,7 @@ final class OutboundMcpPool {
         );
       }
       _touch(serverName, connection);
-      final result = await connection.client.callTool(toolName: toolName, arguments: arguments, caller: caller);
+      final result = await connection.client.callTool(toolName: toolName, arguments: arguments);
       if (result.isSuccess) {
         // Usage is charged before the verdict: the server served the call, and a
         // budget that only counts delivered content never bounds a blocked server.
@@ -282,53 +278,22 @@ final class OutboundMcpPool {
     if (state == null) return const OutboundMcpGuardDecision.allow();
     final now = _clock();
     if (!state.tryAdmitRate(request.serverName, now)) {
-      const reason = 'Egress denied: governance rate limit exceeded';
-      state.recordRejection(now);
-      _emitGovernanceCounters(request.serverName, state, now, rejectionReason: reason);
-      return const OutboundMcpGuardDecision.deny(reason);
+      return const OutboundMcpGuardDecision.deny('Egress denied: governance rate limit exceeded');
     }
     if (!state.checkTokenBudget(now)) {
-      const reason = 'Egress denied: governance token budget exceeded';
-      state.recordRejection(now);
-      _emitGovernanceCounters(request.serverName, state, now, rejectionReason: reason);
-      return const OutboundMcpGuardDecision.deny(reason);
+      return const OutboundMcpGuardDecision.deny('Egress denied: governance token budget exceeded');
     }
-    _emitGovernanceCounters(request.serverName, state, now);
     return const OutboundMcpGuardDecision.allow();
   }
 
   void _recordGovernanceUsage(String serverName, int outboundCallTokens) {
-    final state = _governanceState(serverName);
-    if (state == null) return;
-    final now = _clock();
-    state.recordTokens(outboundCallTokens, now);
-    _emitGovernanceCounters(serverName, state, now);
+    _governanceState(serverName)?.recordTokens(outboundCallTokens, _clock());
   }
 
   _ServerGovernanceState? _governanceState(String serverName) {
     final entry = _registry[serverName];
     if (entry == null) return null;
     return _governance.putIfAbsent(serverName, () => _ServerGovernanceState(entry));
-  }
-
-  void _emitGovernanceCounters(
-    String serverName,
-    _ServerGovernanceState state,
-    DateTime now, {
-    String? rejectionReason,
-  }) {
-    final eventBus = _eventBus;
-    if (eventBus == null) return;
-    eventBus.fire(
-      OutboundMcpGovernanceEvent(
-        serverName: serverName,
-        callsUsed: state.callsUsed(serverName, now),
-        tokensUsed: state.tokensUsed(now),
-        rejections: state.rejections(now),
-        rejectionReason: rejectionReason,
-        timestamp: now,
-      ),
-    );
   }
 
   List<OutboundMcpTool> _surfacedTools(String serverName, List<OutboundMcpTool> tools) {
@@ -488,7 +453,6 @@ final class _ServerGovernanceState {
   final McpServerEntry entry;
   final SlidingWindowRateLimiter _rateLimiter;
   final List<({DateTime timestamp, int tokens})> _tokenUsage = [];
-  final List<DateTime> _rejections = [];
 
   new(this.entry)
     : _rateLimiter = SlidingWindowRateLimiter(limit: entry.rateLimit.calls, window: entry.rateLimit.window);
@@ -509,21 +473,9 @@ final class _ServerGovernanceState {
     _tokenUsage.add((timestamp: now, tokens: tokens));
   }
 
-  void recordRejection(DateTime now) {
-    _evictRejections(now);
-    _rejections.add(now);
-  }
-
-  int callsUsed(String serverName, DateTime now) => _rateLimiter.currentCount(serverName, now: now);
-
   int tokensUsed(DateTime now) {
     _evictTokens(now);
     return _tokenUsage.fold<int>(0, (total, entry) => total + entry.tokens);
-  }
-
-  int rejections(DateTime now) {
-    _evictRejections(now);
-    return _rejections.length;
   }
 
   void _evictTokens(DateTime now) {
@@ -534,21 +486,6 @@ final class _ServerGovernanceState {
     final cutoff = now.subtract(entry.tokenBudget.window);
     _tokenUsage.removeWhere((entry) => entry.timestamp.isBefore(cutoff));
   }
-
-  void _evictRejections(DateTime now) {
-    final window = _rejectionWindow(entry);
-    final cutoff = now.subtract(window);
-    _rejections.removeWhere((timestamp) => timestamp.isBefore(cutoff));
-  }
-}
-
-Duration _rejectionWindow(McpServerEntry entry) {
-  final windows = <Duration>[
-    if (!entry.rateLimit.isDisabled) entry.rateLimit.window,
-    if (!entry.tokenBudget.isDisabled) entry.tokenBudget.window,
-  ];
-  if (windows.isEmpty) return Duration.zero;
-  return windows.reduce((a, b) => a >= b ? a : b);
 }
 
 Future<OutboundMcpTransport> _defaultTransportFactory(

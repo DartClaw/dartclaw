@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/kg_timeline_page.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
@@ -322,13 +323,7 @@ void main() {
 
   test('keeps Knowledge active in top-level navigation', () async {
     final registry = PageRegistry();
-    registerSystemDashboardPages(
-      registry,
-      showHealth: false,
-      showMemory: false,
-      showScheduling: false,
-      showTasks: false,
-    );
+    registerSystemDashboardPages(registry, showHealth: false, showMemory: false, showScheduling: false);
 
     final response = await _render(KgTimelinePage(kgGetter: () => kg), sessions, buildNavItems: registry.navItems);
     final html = await response.readAsString();

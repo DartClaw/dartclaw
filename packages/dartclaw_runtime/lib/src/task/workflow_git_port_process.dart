@@ -54,7 +54,7 @@ final class WorkflowGitPortProcess implements WorkflowGitPort {
     if (cached) {
       args.add('--cached');
     }
-    args.add('--name-only');
+    args.addAll(['--name-only', '-z']);
     if (diffFilter != null && diffFilter.trim().isNotEmpty) {
       args.add('--diff-filter=$diffFilter');
     }
@@ -62,7 +62,7 @@ final class WorkflowGitPortProcess implements WorkflowGitPort {
       args.add(against);
     }
     final result = await _expect(args, projectDir, worktreePath, 'Failed to list changed paths');
-    final paths = _lines(result.stdout).toSet();
+    final paths = _nulSeparated(result.stdout).toSet();
     if (!cached && (diffFilter == null || diffFilter.trim().isEmpty)) {
       paths.addAll(await untrackedFiles(worktreePath, projectDir: projectDir));
     }
@@ -107,17 +107,18 @@ final class WorkflowGitPortProcess implements WorkflowGitPort {
   }
 
   @override
-  Future<List<String>> untrackedFiles(String worktreePath, {required String projectDir}) async {
-    return (await status(worktreePath, projectDir: projectDir)).untracked;
-  }
-
-  @override
-  Future<List<String>> stashedPaths(String worktreePath, {required String projectDir, int index = 0}) async {
-    final result = await _git(['stash', 'show', '--name-only', 'stash@{$index}'], projectDir, worktreePath);
-    if (result.exitCode != 0) {
-      return const <String>[];
-    }
-    return _lines(result.stdout);
+  Future<List<String>> untrackedFiles(
+    String worktreePath, {
+    required String projectDir,
+    bool includeIgnored = false,
+  }) async {
+    final result = await _expect(
+      ['ls-files', '--others', '-z', if (!includeIgnored) '--exclude-standard'],
+      projectDir,
+      worktreePath,
+      'Failed to list untracked files',
+    );
+    return _nulSeparated(result.stdout);
   }
 
   @override
@@ -152,31 +153,6 @@ final class WorkflowGitPortProcess implements WorkflowGitPort {
   @override
   Future<void> checkout(String worktreePath, String ref, {required String projectDir}) async {
     await _expect(['checkout', ref], projectDir, worktreePath, 'Failed to checkout $ref');
-  }
-
-  @override
-  Future<bool> stashPush(String worktreePath, {required String projectDir, bool includeUntracked = true}) async {
-    return _withRepoLock(projectDir, () async {
-      final args = <String>['stash', 'push', if (includeUntracked) '--include-untracked'];
-      final result = await _expect(args, projectDir, worktreePath, 'Failed to stash local changes');
-      return !result.stdout.contains('No local changes to save');
-    });
-  }
-
-  @override
-  Future<void> stashPop(String worktreePath, {required String projectDir}) async {
-    await _withRepoLock(
-      projectDir,
-      () => _expect(['stash', 'pop'], projectDir, worktreePath, 'Failed to restore stash'),
-    );
-  }
-
-  @override
-  Future<void> stashDrop(String worktreePath, {required String projectDir, int index = 0}) async {
-    await _withRepoLock(
-      projectDir,
-      () => _expect(['stash', 'drop', 'stash@{$index}'], projectDir, worktreePath, 'Failed to drop stash entry'),
-    );
   }
 
   @override
@@ -246,6 +222,8 @@ final class WorkflowGitPortProcess implements WorkflowGitPort {
       stderr: result.stderr as String,
     );
   }
+
+  static List<String> _nulSeparated(String output) => output.split('\x00').where((path) => path.isNotEmpty).toList();
 
   static List<String> _lines(String output) =>
       output.split('\n').map((line) => line.trim()).where((line) => line.isNotEmpty).toList();

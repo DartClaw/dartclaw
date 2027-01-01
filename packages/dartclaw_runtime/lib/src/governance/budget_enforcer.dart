@@ -15,6 +15,7 @@ class BudgetStatus {
   final int percentage;
   final BudgetAction? action;
   final String? timezone;
+  final bool? tokenUsageComplete;
 
   const new({
     required this.enabled,
@@ -23,6 +24,7 @@ class BudgetStatus {
     this.percentage = 0,
     this.action,
     this.timezone,
+    this.tokenUsageComplete,
   });
 }
 
@@ -42,9 +44,6 @@ class BudgetStatus {
 /// Deliberately has no error handling: a storage failure must surface to the
 /// caller rather than silently allow an over-budget turn.
 class BudgetEnforcer {
-  /// Fraction of the daily budget at which the operator is warned.
-  static const _dailyWarningThreshold = 0.8;
-
   static const _engine = BudgetEngine();
 
   final UsageTracker _usageTracker;
@@ -67,7 +66,7 @@ class BudgetEnforcer {
   /// ([BudgetEvaluation.warningIsNew]); later ones on the same day do not.
   Future<BudgetEvaluation> check({DateTime? now}) {
     final scope = _scopeAt(now ?? DateTime.now());
-    return _usageTracker.withUsageLock(() => _engine.evaluate(scope));
+    return _usageTracker.budgetTransaction(() => _engine.evaluate(scope));
   }
 
   /// Returns current budget status for `/status` reporting.
@@ -87,6 +86,7 @@ class BudgetEnforcer {
       percentage: budgetPercentage(consumption.tokensUsed, budget),
       action: _config.action,
       timezone: _usageTracker.timezone,
+      tokenUsageComplete: scope.complete,
     );
   }
 
@@ -108,12 +108,13 @@ final class _DailyBudgetScope implements BudgetScope {
   final UsageTracker _usageTracker;
   final BudgetConfig _config;
   final DateTime _timestamp;
+  bool? complete;
 
   /// Resolved lazily so a disabled budget reads no usage aggregate.
   late final String _dateKey = _usageTracker.dailyKeyFor(_timestamp);
 
   @override
-  double get warningThreshold => BudgetEnforcer._dailyWarningThreshold;
+  double get warningThreshold => dailyWarningThreshold;
 
   @override
   bool get limitConsumesWarning => true;
@@ -131,6 +132,7 @@ final class _DailyBudgetScope implements BudgetScope {
   /// yields a reading, treating an absent summary as zero tokens.
   Future<BudgetConsumption> read() async {
     final summary = await _usageTracker.dailySummaryForDate(_dateKey);
+    complete = summary?['token_usage_complete'] as bool?;
     return BudgetConsumption(
       tokensUsed: _totalTokens(summary),
       warningPosted: summary?['budget_warning_posted_at'] is String,

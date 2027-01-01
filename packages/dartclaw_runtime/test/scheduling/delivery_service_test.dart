@@ -12,6 +12,8 @@ import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../turn_runner_test_support.dart' show dailyLogText;
+
 void main() {
   group('DeliveryService', () {
     late Directory tempDir;
@@ -28,13 +30,13 @@ void main() {
       Directory(workspaceDir).createSync(recursive: true);
       sessions = SessionService(baseDir: tempDir.path);
       messages = MessageService(baseDir: tempDir.path);
-      memoryFile = MemoryFileService(baseDir: workspaceDir);
+      memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
       sseBroadcast = SseBroadcast();
       continuityResets = [];
     });
 
     tearDown(() async {
-      await memoryFile.dispose();
+      await memoryFile.corpusService.close();
       await messages.dispose();
       await sseBroadcast.dispose();
       if (tempDir.existsSync()) {
@@ -82,6 +84,26 @@ void main() {
       expect(signal.sentMessages, hasLength(1));
       expect(signal.sentMessages.single.$1, signalPeer);
       expect(signal.sentMessages.single.$2.text, 'hello channels');
+    });
+
+    test('channel announcements and attachments require a verified serving writer', () async {
+      const peerId = 'signal/+46700000000';
+      final session = await _createChannelSession(sessions, SessionKey.dmPerContact(peerId: peerId));
+      final sink = FakeChannel(type: ChannelType.signal, ownedJids: {peerId});
+      final service = _makeService(
+        writer: PostgresInterlock(),
+        sessions: sessions,
+        sseBroadcast: sseBroadcast,
+        channels: [sink],
+        messages: messages,
+      );
+
+      await service.deliver(mode: DeliveryMode.announce, jobId: 'refused', result: 'quarantined');
+      final report = await service.deliverMedia(mediaPath: 'quarantined.png');
+
+      expect(sink.sentMessages, isEmpty);
+      expect(report.attempted, 0);
+      expect(await messages.getMessages(session.id), isEmpty);
     });
 
     test('announce applies channel formatting and delivers every chunk', () async {
@@ -214,6 +236,32 @@ void main() {
       await service.deliver(mode: DeliveryMode.announce, jobId: 'job-6', result: 'group only');
 
       expect(whatsapp.sentMessages, isEmpty);
+    });
+
+    test('an announcement counts as delivered only when a web client or a DM recipient got it', () async {
+      const reachable = 'signal/+46700000010';
+      Future<DeliveryOutcome> announce(List<Channel> channels) => _makeService(
+        sessions: sessions,
+        sseBroadcast: sseBroadcast,
+        channels: channels,
+      ).deliver(mode: DeliveryMode.announce, jobId: 'job', result: 'summary');
+
+      expect(await announce(const []), DeliveryOutcome.undelivered);
+      await _createChannelSession(
+        sessions,
+        SessionKey.dmPerChannelContact(channelType: ChannelType.signal.name, peerId: reachable),
+      );
+      // No send was attempted, so there is nothing for the operator to reconcile.
+      expect(await announce(const []), DeliveryOutcome.undelivered);
+      final signal = FakeChannel(type: ChannelType.signal, ownedJids: {reachable});
+      expect(await announce([signal]), DeliveryOutcome.delivered);
+      signal.throwOnSend = true;
+      expect(await announce([signal]), DeliveryOutcome.uncertain);
+
+      final page = sseBroadcast.subscribe();
+      expect(await announce(const []), DeliveryOutcome.delivered);
+      await page.stream.listen((_) {}).cancel();
+      expect(await announce(const []), DeliveryOutcome.undelivered);
     });
 
     test('webhook delivery unchanged', () async {
@@ -385,7 +433,7 @@ void main() {
       await service.deliver(mode: DeliveryMode.announce, jobId: 'job-sse-only', result: 'nobody reachable');
 
       expect(continuityResets, isEmpty);
-      expect(await _readDailyLog(workspaceDir), isNull);
+      expect(_readDailyLog(workspaceDir), isNull);
     });
 
     test('a busy session continuity reset leaves the record and the delivery standing', () async {
@@ -405,7 +453,7 @@ void main() {
 
       expect(signal.sentMessages, hasLength(1));
       expect(await messages.getMessages(session.id), hasLength(1));
-      expect(await _readDailyLog(workspaceDir), contains('Announce: job-busy'));
+      expect(_readDailyLog(workspaceDir), contains('Announce: job-busy'));
     });
 
     test('announce appends one redacted daily-log record per fire', () async {
@@ -435,7 +483,7 @@ void main() {
         result: 'summary with TOPSECRETVALUE inside',
       );
 
-      final log = await _readDailyLog(workspaceDir);
+      final log = _readDailyLog(workspaceDir);
       expect(log, isNotNull);
       expect(RegExp(r'^## \d{2}:\d{2} — "Announce: job-log"$', multiLine: true).allMatches(log!), hasLength(1));
       expect(log, contains('**User**: "(scheduled)"'));
@@ -467,7 +515,7 @@ void main() {
 
       expect(await messages.getMessages(session.id), isEmpty);
       expect(continuityResets, isEmpty);
-      expect(await _readDailyLog(workspaceDir), isNull);
+      expect(_readDailyLog(workspaceDir), isNull);
     });
   });
 }
@@ -494,6 +542,7 @@ class _SecondChunkFailureChannel extends FakeChannel {
 }
 
 DeliveryService _makeService({
+  PostgresInterlock? writer,
   required SessionService sessions,
   required SseBroadcast sseBroadcast,
   required List<Channel> channels,
@@ -504,6 +553,7 @@ DeliveryService _makeService({
   Future<void> Function(String sessionId)? resetSessionContinuity,
 }) {
   final manager = ChannelManager(
+    writer: writer,
     queue: MessageQueue(
       dispatcher: (
         sessionKey,
@@ -540,11 +590,10 @@ Future<Session> _createChannelSession(SessionService sessions, String channelKey
   return sessions.getOrCreateByKey(channelKey, type: SessionType.channel);
 }
 
-Future<String?> _readDailyLog(String workspaceDir) async {
-  final now = DateTime.now();
-  final date = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+String? _readDailyLog(String workspaceDir) {
+  final date = DateTime.now().toUtc().toIso8601String().substring(0, 10);
   final file = File(p.join(workspaceDir, 'memory', '$date.md'));
-  return file.existsSync() ? file.readAsString() : null;
+  return file.existsSync() ? dailyLogText(file) : null;
 }
 
 Future<String?> _nextSseFrame(StreamController<List<int>> controller) async {

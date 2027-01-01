@@ -24,7 +24,6 @@ String taskDetailPageTemplate({
   required List<NavItem> navItems,
   required Map<String, dynamic> task,
   required List<Map<String, dynamic>> artifacts,
-  List<Map<String, dynamic>>? bindings,
   Map<String, dynamic>? conflictData,
   Map<String, dynamic>? tokenSummary,
   Map<String, dynamic>? turnStatus,
@@ -51,11 +50,15 @@ String taskDetailPageTemplate({
   // Start button for a task nobody can start.
   final statusName = taskStatusKey(task['status']);
   final statusPresentation = taskStatusPresentation(task['status']);
-  final isDraft = statusName == 'draft';
+  // The statuses `TaskActionService.start` accepts, except a workflow step: its run replaces it with a task of its own.
+  final startLabel = switch (statusName) {
+    'draft' => 'Start Task',
+    'interrupted' || 'failed' when task['workflowRunId'] == null => 'Re-queue Task',
+    _ => null,
+  };
   final isQueued = statusName == 'queued';
   final isReview = statusName == 'review';
   final isRunning = statusName == 'running';
-  final isInterrupted = statusName == 'interrupted';
   final isCancellable = switch (statusName) {
     'draft' || 'queued' || 'running' || 'interrupted' => true,
     _ => false,
@@ -64,14 +67,6 @@ String taskDetailPageTemplate({
   final hasSession = task['sessionId'] != null && (task['sessionId'] as String).isNotEmpty;
   final pushBackCount = (task['pushBackCount'] as num?)?.toInt() ?? 0;
   final showPushBackWarning = pushBackCount >= 3;
-  final bindingItems = (bindings ?? const <Map<String, dynamic>>[])
-      .map(
-        (binding) => {
-          'channelLabel': _channelTypeLabel(binding['channelType']?.toString() ?? ''),
-          'threadId': _truncateBindingId(binding['threadId']?.toString() ?? ''),
-        },
-      )
-      .toList(growable: false);
   final executionSurfacePaths = (task['executionSurfacePaths'] as List?)?.cast<String>() ?? const <String>[];
   final conflictingFiles =
       (conflictData?['conflictingFiles'] as List?)?.map((entry) => entry.toString()).toList(growable: false) ??
@@ -155,7 +150,7 @@ String taskDetailPageTemplate({
     'topbar': topbar,
     // The topbar owns this page's <h1>, so the head carries a description line
     // rather than a second title (DESIGN.md § Layout → Page title and skip link).
-    'pageHeaderHtml': pageHeaderTemplate(subtitle: _detailSubtitle(task, statusPresentation.label)),
+    'pageHeaderHtml': pageHeaderTemplate(subtitle: statusPresentation.label),
     'noSessionEmptyStateHtml': emptyStateTemplate(title: noSessionTitle, body: noSessionText),
     'noArtifactsEmptyStateHtml': emptyStateTemplate(
       title: 'No artifacts yet',
@@ -172,14 +167,11 @@ String taskDetailPageTemplate({
     'provider': provider,
     'providerLabel': ProviderIdentity.displayName(provider),
     'hasProvider': provider.isNotEmpty,
-    'goalTitle': task['goalTitle']?.toString(),
     'description': task['description']?.toString() ?? '',
     'acceptanceCriteria': task['acceptanceCriteria']?.toString(),
     'pushBackCount': pushBackCount,
     'hasPushBacks': pushBackCount > 0,
     'showPushBackWarning': showPushBackWarning,
-    'hasBindings': bindingItems.isNotEmpty,
-    'bindings': bindingItems,
     'createdAtDisplay': formatRelativeTimeIso(task['createdAt']?.toString()),
     'createdAtIso': isoTitle(task['createdAt']?.toString()),
     'completedAtIso': isoTitle(task['completedAt']?.toString()),
@@ -190,11 +182,11 @@ String taskDetailPageTemplate({
     'startedAtIso': task['startedAt']?.toString(),
     'hasStartedAt': task['startedAt'] != null,
     'hasCompletedAt': task['completedAt'] != null,
-    'isDraft': isDraft,
+    'startLabel': startLabel,
+    'showStartBar': startLabel != null || statusName == 'interrupted',
     'isQueued': isQueued,
     'isReview': isReview,
     'isRunning': isRunning,
-    'isInterrupted': isInterrupted,
     'isCancellable': isCancellable,
     'hasSession': hasSession,
     'turnStatus': turnStatusView,
@@ -268,25 +260,4 @@ Map<String, dynamic>? _turnStatusView(Map<String, dynamic>? status, {String? fal
     'cancelHidden': canCancel ? null : true,
     'cancelDisabled': canCancel ? null : 'disabled',
   };
-}
-
-/// The page head's description line: the goal when present, otherwise status.
-String _detailSubtitle(Map<String, dynamic> task, String statusLabel) {
-  final goal = task['goalTitle']?.toString();
-  if (goal != null && goal.isNotEmpty) return 'Goal: $goal';
-  return statusLabel;
-}
-
-String _channelTypeLabel(String channelType) {
-  return switch (channelType) {
-    'googlechat' => 'Google Chat',
-    'whatsapp' => 'WhatsApp',
-    'signal' => 'Signal',
-    _ => titleCase(channelType),
-  };
-}
-
-String _truncateBindingId(String threadId) {
-  if (threadId.length <= 42) return threadId;
-  return '${threadId.substring(0, 39)}...';
 }

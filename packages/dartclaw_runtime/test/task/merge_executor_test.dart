@@ -45,27 +45,6 @@ void main() {
       expect(gitArgs, ['status --porcelain']);
     });
 
-    test('throws PreMergeInvariantException when untracked files overlap with stash', () async {
-      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
-
-      responses['status --porcelain'] = pr('?? foo.md\n');
-      responses['stash show --name-only stash@{0}'] = pr('foo.md\nbar.md\n');
-
-      await expectLater(
-        () => executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug'),
-        throwsA(
-          isA<PreMergeInvariantException>().having((error) => error.reason, 'reason', isA<UntrackedOverlap>()).having(
-            (error) => (error.reason as UntrackedOverlap).paths,
-            'paths',
-            ['foo.md'],
-          ),
-        ),
-      );
-
-      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
-      expect(gitArgs, ['status --porcelain', 'stash show --name-only stash@{0}']);
-    });
-
     test('throws PreMergeInvariantException when target branch SHA drifted', () async {
       executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
 
@@ -126,6 +105,7 @@ void main() {
       final label = switch (error.reason) {
         UncleanIndex() => 'unclean-index',
         UntrackedOverlap() => 'untracked-overlap',
+        RefusedByGit() => 'refused-by-git',
         TargetShaMismatch() => 'target-sha-mismatch',
       };
 
@@ -140,7 +120,6 @@ void main() {
       // rev-parse HEAD (record original)
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('');
@@ -151,15 +130,18 @@ void main() {
       final gitArgs = calls.map((c) => c.args.join(' ')).toList();
 
       // Verify the order of git commands
-      expect(gitArgs[0], 'status --porcelain'); // pre-merge invariant
-      expect(gitArgs[1], 'rev-parse HEAD'); // record original HEAD
-      expect(gitArgs[2], 'current-branch'); // record original branch
-      expect(gitArgs[3], 'stash --include-untracked'); // stash
-      expect(gitArgs[4], 'checkout main'); // checkout base ref
-      expect(gitArgs[5], 'merge --squash dartclaw/task-t1'); // squash merge
-      expect(gitArgs[6], 'commit -m task(t1): Fix bug'); // commit
-      expect(gitArgs[7], 'rev-parse HEAD'); // get commit SHA
-      expect(gitArgs[8], 'checkout main'); // restore original branch
+      expect(gitArgs, [
+        'status --porcelain', // pre-merge invariant
+        'rev-parse HEAD', // record original HEAD
+        'current-branch', // record original branch
+        'diff --name-only --diff-filter=d HEAD..main', // paths the checkout writes
+        'diff --name-only --diff-filter=d main...dartclaw/task-t1', // paths the merge writes
+        'checkout main', // checkout base ref
+        'merge --squash dartclaw/task-t1',
+        'commit -m task(t1): Fix bug',
+        'rev-parse HEAD', // get commit SHA
+        'checkout main', // restore original branch
+      ]);
     });
 
     test('squash merge returns MergeSuccess with commit SHA', () async {
@@ -168,7 +150,6 @@ void main() {
       responses['status --porcelain'] = pr('');
       responses['rev-parse HEAD'] = pr('abc123\n');
       responses['current-branch'] = pr('develop\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('');
@@ -193,7 +174,6 @@ void main() {
       responses['status --porcelain'] = pr('');
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --no-ff dartclaw/task-t1 -m task(t1): Fix bug'] = pr('');
       responses['checkout main'] = pr('');
@@ -218,7 +198,6 @@ void main() {
       responses['status --porcelain'] = pr('');
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr(
         'CONFLICT (content): Merge conflict in lib/main.dart\n',
@@ -248,7 +227,6 @@ void main() {
       responses['status --porcelain'] = pr('');
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('', exitCode: 1, stderr: 'conflict');
       responses['diff --name-only --diff-filter=U'] = pr('lib/a.dart\n');
@@ -268,7 +246,6 @@ void main() {
       responses['status --porcelain'] = pr('');
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --no-ff dartclaw/task-t1 -m task(t1): Fix bug'] = pr('', exitCode: 1, stderr: 'conflict');
       responses['diff --name-only --diff-filter=U'] = pr('lib/a.dart\n');
@@ -287,108 +264,11 @@ void main() {
       expect(gitArgs, contains('merge --abort'));
     });
 
-    test('uncommitted changes stashed before merge and restored after', () async {
-      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
-
-      responses['status --porcelain'] = pr('');
-      responses['rev-parse HEAD'] = pr('original-sha\n');
-      responses['current-branch'] = pr('develop\n');
-      responses['stash --include-untracked'] = pr('Saved working directory and index state\n');
-      responses['checkout main'] = pr('');
-      responses['merge --squash dartclaw/task-t1'] = pr('');
-      responses['commit -m task(t1): Fix bug'] = pr('');
-      responses['checkout develop'] = pr('');
-      responses['stash pop'] = pr('');
-
-      await executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug');
-
-      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
-
-      // Stash before merge
-      final stashIndex = gitArgs.indexOf('stash --include-untracked');
-      final mergeIndex = gitArgs.indexOf('merge --squash dartclaw/task-t1');
-      expect(stashIndex, lessThan(mergeIndex));
-
-      // Stash pop after checkout restore
-      expect(gitArgs.last, 'stash pop');
-    });
-
-    test('stash pop "already exists" overlap drops the stash entry', () async {
-      // Repro for the map/fan-in case: stashed untracked files collide with
-      // the merge-introduced files. `git stash pop` fails and leaves the stash
-      // in place unless we drop it.
-      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
-
-      responses['status --porcelain'] = pr('');
-      responses['rev-parse HEAD'] = pr('original-sha\n');
-      responses['current-branch'] = pr('integration\n');
-      responses['stash --include-untracked'] = pr('Saved working directory and index state\n');
-      responses['checkout main'] = pr('');
-      responses['merge --squash dartclaw/task-t1'] = pr('');
-      responses['commit -m task(t1): Fix bug'] = pr('');
-      responses['checkout integration'] = pr('');
-      responses['stash pop'] = pr(
-        '',
-        exitCode: 1,
-        stderr:
-            'notes/e2e-plan-a.md already exists, no checkout\n'
-            'notes/e2e-plan-b.md already exists, no checkout\n',
-      );
-      responses['stash drop'] = pr('Dropped refs/stash@{0}\n');
-
-      await executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug');
-
-      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
-      expect(gitArgs, contains('stash pop'));
-      expect(gitArgs, contains('stash drop'));
-      // Drop must follow pop, not precede it.
-      expect(gitArgs.indexOf('stash drop'), greaterThan(gitArgs.indexOf('stash pop')));
-    });
-
-    test('stash pop failure for unrelated reason keeps the stash entry', () async {
-      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
-
-      responses['status --porcelain'] = pr('');
-      responses['rev-parse HEAD'] = pr('original-sha\n');
-      responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('Saved working directory and index state\n');
-      responses['checkout main'] = pr('');
-      responses['merge --squash dartclaw/task-t1'] = pr('');
-      responses['commit -m task(t1): Fix bug'] = pr('');
-      responses['checkout main'] = pr('');
-      responses['stash pop'] = pr('', exitCode: 1, stderr: 'CONFLICT (content): Merge conflict in lib/main.dart\n');
-
-      await executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug');
-
-      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
-      expect(gitArgs, contains('stash pop'));
-      expect(gitArgs, isNot(contains('stash drop')));
-    });
-
-    test('no stash pop when there were no uncommitted changes', () async {
-      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
-
-      responses['status --porcelain'] = pr('');
-      responses['rev-parse HEAD'] = pr('original-sha\n');
-      responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
-      responses['checkout main'] = pr('');
-      responses['merge --squash dartclaw/task-t1'] = pr('');
-      responses['commit -m task(t1): Fix bug'] = pr('');
-      responses['checkout main'] = pr('');
-
-      await executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug');
-
-      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
-      expect(gitArgs, isNot(contains('stash pop')));
-    });
-
     test('original branch restored after successful merge', () async {
       executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
 
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('feature-x\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('');
@@ -407,7 +287,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('feature-y\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('', exitCode: 1, stderr: 'conflict');
       responses['diff --name-only --diff-filter=U'] = pr('a.dart\n');
@@ -433,7 +312,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('deadbeef123\n');
       responses['current-branch'] = pr('HEAD\n'); // detached
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('');
@@ -445,6 +323,31 @@ void main() {
       // When detached, restore by SHA
       final checkouts = gitArgs.where((a) => a.startsWith('checkout ')).toList();
       expect(checkouts.last, 'checkout deadbeef123');
+    });
+
+    test('a merge Git refuses without a content conflict is no conflict and resets nothing', () async {
+      executor = MergeExecutor(projectDir: '/project', gitPort: _ProcessRunnerGitPortForTest(mockRunner));
+
+      responses['rev-parse HEAD'] = pr('original-sha\n');
+      responses['current-branch'] = pr('feature-z\n');
+      responses['merge --squash dartclaw/task-t1'] = pr(
+        '',
+        exitCode: 1,
+        stderr: 'error: Your local changes to the following files would be overwritten by merge:\n\tlib/a.dart\n',
+      );
+
+      await expectLater(
+        executor.merge(branch: 'dartclaw/task-t1', baseRef: 'main', taskId: 't1', taskTitle: 'Fix bug'),
+        throwsA(
+          isA<PreMergeInvariantException>()
+              .having((error) => error.reason, 'reason', isA<RefusedByGit>())
+              .having((error) => error.detail, 'detail', contains('lib/a.dart')),
+        ),
+      );
+
+      final gitArgs = calls.map((c) => c.args.join(' ')).toList();
+      expect(gitArgs, isNot(contains('reset --hard HEAD')));
+      expect(gitArgs.last, 'checkout feature-z');
     });
 
     test('git failure on rev-parse throws WorktreeException', () async {
@@ -463,7 +366,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('original-sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('', exitCode: 1, stderr: 'error: pathspec not found');
 
       expect(
@@ -477,7 +379,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-abc'] = pr('');
       responses['commit -m task(abc): Add search feature'] = pr('');
@@ -502,7 +403,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('nothing to commit, working tree clean\n', exitCode: 1);
@@ -523,7 +423,6 @@ void main() {
 
       responses['rev-parse HEAD'] = pr('sha\n');
       responses['current-branch'] = pr('main\n');
-      responses['stash --include-untracked'] = pr('No local changes to save\n');
       responses['checkout main'] = pr('');
       responses['merge --squash dartclaw/task-t1'] = pr('');
       responses['commit -m task(t1): Fix bug'] = pr('');
@@ -621,16 +520,11 @@ final class _ProcessRunnerGitPortForTest implements WorkflowGitPort {
   }
 
   @override
-  Future<List<String>> untrackedFiles(String worktreePath, {required String projectDir}) async {
-    return (await status(worktreePath, projectDir: projectDir)).untracked;
-  }
-
-  @override
-  Future<List<String>> stashedPaths(String worktreePath, {required String projectDir, int index = 0}) async {
-    final result = await _git(['stash', 'show', '--name-only', 'stash@{$index}'], worktreePath);
-    if (result.exitCode != 0) return const <String>[];
-    return _lines(_stdout(result));
-  }
+  Future<List<String>> untrackedFiles(
+    String worktreePath, {
+    required String projectDir,
+    bool includeIgnored = false,
+  }) async => _lines(_stdout(await _expect(['ls-files', '--others'], worktreePath, 'Failed to list untracked files')));
 
   @override
   Future<void> add(String worktreePath, List<String> paths, {required String projectDir, bool all = false}) async {
@@ -663,23 +557,6 @@ final class _ProcessRunnerGitPortForTest implements WorkflowGitPort {
   @override
   Future<void> checkout(String worktreePath, String ref, {required String projectDir}) async {
     await _expect(['checkout', ref], worktreePath, 'Failed to checkout $ref');
-  }
-
-  @override
-  Future<bool> stashPush(String worktreePath, {required String projectDir, bool includeUntracked = true}) async {
-    final args = <String>['stash', if (includeUntracked) '--include-untracked'];
-    final result = await _expect(args, worktreePath, 'Failed to stash local changes');
-    return !_stdout(result).contains('No local changes to save');
-  }
-
-  @override
-  Future<void> stashPop(String worktreePath, {required String projectDir}) async {
-    await _expect(['stash', 'pop'], worktreePath, 'Failed to restore stash');
-  }
-
-  @override
-  Future<void> stashDrop(String worktreePath, {required String projectDir, int index = 0}) async {
-    await _expect(['stash', 'drop'], worktreePath, 'Failed to drop stash entry');
   }
 
   @override

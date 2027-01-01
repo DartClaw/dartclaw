@@ -16,8 +16,8 @@ class TasksListCommand extends ConnectedCommand {
 
   @override
   Future<void> run() => runConnected((apiClient) async {
+    final limit = parseLimitOption(this);
     final tasks = await apiClient.getList('/api/tasks', queryParameters: {'status': argResults!['status'] as String?});
-    final limit = int.tryParse((argResults!['limit'] as String?) ?? '');
     final visible = limit == null || limit >= tasks.length ? tasks : tasks.take(limit).toList(growable: false);
     if (argResults!['json'] as bool) {
       writePrettyJson(writeLine, visible);
@@ -27,8 +27,9 @@ class TasksListCommand extends ConnectedCommand {
       writeLine('No tasks found.');
       return;
     }
+    final idWidth = idColumnWidth(visible.map((task) => (task as Map)['id']), 8);
     writeLine(
-      '  ${'ID'.padRight(8)}  ${'TITLE'.padRight(28)}  ${'STATUS'.padRight(16)}  ${'EXECUTION'.padRight(24)}  PROJECT',
+      '  ${'ID'.padRight(idWidth)}  ${'TITLE'.padRight(28)}  ${'STATUS'.padRight(16)}  ${'EXECUTION'.padRight(24)}  PROJECT',
     );
     for (final raw in visible) {
       final task = Map<String, dynamic>.from(raw as Map);
@@ -38,7 +39,7 @@ class TasksListCommand extends ConnectedCommand {
       final workflowStep = task['workflowStepExecution'] is Map
           ? Map<String, dynamic>.from(task['workflowStepExecution'] as Map)
           : const <String, dynamic>{};
-      final id = truncate(task['id']?.toString() ?? '', 8).padRight(8);
+      final id = (task['id']?.toString() ?? '').padRight(idWidth);
       final title = truncate(task['title']?.toString() ?? '', 28).padRight(28);
       final status = (task['status']?.toString() ?? '').padRight(16);
       final provider = execution['provider']?.toString();

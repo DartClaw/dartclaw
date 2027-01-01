@@ -19,7 +19,7 @@ const executionSurfaceHoldKey = '_executionSurfaceHold';
 
 /// Whether [path], project-relative, is an execution-surface path: a file or directory that runs code or configures a
 /// tool on checkout, so the host holds a change to it for a person's review before merging or pushing.
-bool isExecutionSurfacePath(String path) {
+bool _isExecutionSurfacePath(String path) {
   final normalized = path.toLowerCase();
   return _files.contains(normalized) || _directories.any(normalized.startsWith);
 }
@@ -40,9 +40,9 @@ Future<List<String>> executionSurfacePaths({
   ).changes(baseRef: baseRef, branch: branch, worktreePath: worktreePath, fromMergeBase: fromMergeBase);
   return {
     for (final change in changes) ...[
-      if (isExecutionSurfacePath(change.path) || change.isSymlink) change.path,
+      if (_isExecutionSurfacePath(change.path) || change.isSymlink) change.path,
       if (change.status == DiffFileStatus.renamed)
-        if (change.oldPath case final path? when isExecutionSurfacePath(path)) path,
+        if (change.oldPath case final path? when _isExecutionSurfacePath(path)) path,
     ],
   }.toList()..sort();
 }

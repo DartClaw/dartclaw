@@ -15,9 +15,7 @@ export 'context_research_tool.dart'
         ContextResearchSynthesisRequest,
         ContextResearchCandidate,
         ContextResearchScope,
-        ContextResearchScopeResolver,
-        ContextResearchMetrics,
-        ContextResearchMetricsSink;
+        ContextResearchScopeResolver;
 export 'kg_tools.dart' show KgAddTool, KgQueryTool, KgTimelineTool, KgInvalidateTool, KgContradictionsTool;
 export 'mcp_router.dart' show mcpRoute;
 export 'mcp_server.dart' show McpProtocolHandler, mcpStewardPrincipal;
@@ -48,8 +46,7 @@ export 'schedule_tools.dart' show ScheduleListTool, ScheduleUpsertTool;
 export 'search_provider.dart' show SearchProvider, WebSearchResult;
 export 'sessions_send_tool.dart' show SessionsSendTool;
 export 'sessions_spawn_tool.dart' show SessionsSpawnTool;
-export 'task_tools.dart'
-    show ReviewListTool, TaskBindTool, TaskCreateTool, TaskListTool, TaskReviewTool, TaskUnbindTool, taskToolPrincipal;
+export 'task_tools.dart' show ReviewListTool, TaskCreateTool, TaskListTool, TaskReviewTool, taskToolPrincipal;
 export 'tavily_search_tool.dart' show TavilySearchProvider, TavilySearchTool;
 export 'tool_schema.dart' show toolError, toolJson, toolSchema, validateToolArguments;
 export 'web_fetch_tool.dart' show WebFetchTool;

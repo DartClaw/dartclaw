@@ -13,9 +13,6 @@ void main() {
       '/pause please',
       '/resume',
       '/resume now',
-      '/bind t-1',
-      '/unbind',
-      '/unbind t-1',
     ];
 
     for (final text in reserved) {
@@ -31,7 +28,8 @@ void main() {
       'task: fix login',
       'accept',
       '/stopwatch',
-      '/bind',
+      '/bind t-1',
+      '/unbind',
       '/status',
       // A prefix match here skips per-sender rate limiting and pause queueing
       // while nothing consumes the message.

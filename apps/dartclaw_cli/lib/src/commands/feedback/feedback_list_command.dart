@@ -58,18 +58,22 @@ class FeedbackListCommand extends ConnectedCommand {
       writeLine('No feedback found.');
       return;
     }
+    final [taskWidth, runWidth, stepWidth, projectWidth] = [
+      for (final (key, min) in const [('taskId', 8), ('runId', 8), ('stepId', 14), ('projectId', 12)])
+        idColumnWidth(rows.map((row) => row[key]), min),
+    ];
     writeLine(
       '  ${'CREATED'.padRight(19)}  ${'RESOLUTION'.padRight(17)}  ${'RESOLVER'.padRight(8)}  '
-      '${'SURFACE'.padRight(10)}  ${'TASK'.padRight(8)}  ${'RUN'.padRight(8)}  ${'STEP'.padRight(14)}  '
-      '${'PROJECT'.padRight(12)}  TEXT',
+      '${'SURFACE'.padRight(10)}  ${'TASK'.padRight(taskWidth)}  ${'RUN'.padRight(runWidth)}  ${'STEP'.padRight(stepWidth)}  '
+      '${'PROJECT'.padRight(projectWidth)}  TEXT',
     );
     String cell(Object? value, int width) => truncate(value?.toString() ?? '—', width).padRight(width);
     for (final row in rows) {
       final resolver = row['resolver'] is Map ? Map<String, dynamic>.from(row['resolver'] as Map) : const {};
       writeLine(
         '  ${formatDateTime(row['createdAt']).padRight(19)}  ${cell(row['resolution'], 17)}  '
-        '${cell(resolver['kind'], 8)}  ${cell(row['surface'], 10)}  ${cell(row['taskId'], 8)}  '
-        '${cell(row['runId'], 8)}  ${cell(row['stepId'], 14)}  ${cell(row['projectId'], 12)}  '
+        '${cell(resolver['kind'], 8)}  ${cell(row['surface'], 10)}  ${cell(row['taskId'], taskWidth)}  '
+        '${cell(row['runId'], runWidth)}  ${cell(row['stepId'], stepWidth)}  ${cell(row['projectId'], projectWidth)}  '
         '${(row['text']?.toString() ?? '').replaceAll('\n', ' ')}',
       );
     }

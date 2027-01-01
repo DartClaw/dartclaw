@@ -271,41 +271,6 @@ void main() {
     expect((log.stdout as String).trim(), 'initial');
   });
 
-  for (final (name, linkPath, linkTarget, writePath) in [
-    ('directory', '.agents/skills/shared', 'outside', '.agents/skills/shared/SKILL.md'),
-    ('leaf', '.agents/skills/own/SKILL.md', 'outside/SKILL.md', '.agents/skills/own/SKILL.md'),
-  ]) {
-    test('commitWorkflowFileOnBranch refuses a path through a committed $name symlink and writes nothing', () async {
-      final outside = Directory(p.join(tempDir.path, 'outside'))..createSync();
-      final outsideFile = File(p.join(outside.path, 'SKILL.md'));
-      if (name == 'leaf') outsideFile.writeAsStringSync('host skill\n');
-      final repo = await initGitRepo(prefix: 'workflow_file_commit_symlink_');
-      addTearDown(() => repo.deleteSync(recursive: true));
-      Link(p.join(repo.path, linkPath))
-        ..parent.createSync(recursive: true)
-        ..createSync(p.join(tempDir.path, linkTarget));
-      expect((await _git(repo.path, ['add', '--', linkPath])).exitCode, 0);
-      expect((await _git(repo.path, ['commit', '-m', 'link', '--no-gpg-sign'])).exitCode, 0);
-
-      await expectLater(
-        commitWorkflowFileOnBranch(
-          projectDir: repo.path,
-          branch: 'dartclaw/improve/p1',
-          baseRef: 'main',
-          path: writePath,
-          content: 'proposed\n',
-          commitMessage: 'proposal',
-        ),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains(writePath))),
-      );
-      if (name == 'leaf') {
-        expect(outsideFile.readAsStringSync(), 'host skill\n');
-      } else {
-        expect(outsideFile.existsSync(), isFalse);
-      }
-    });
-  }
-
   for (final onIntegration in [false, true]) {
     test('execution-surface promotion approves the reviewed tree (onIntegration=$onIntegration)', () async {
       final repo = await initGitRepo();
@@ -625,7 +590,9 @@ void main() {
     final repo = await initGitRepo();
     addTearDown(() => repo.deleteSync(recursive: true));
     await _addOriginWithMain(repo.path, p.join(tempDir.path, 'remote.git'));
-    expect((await _git(repo.path, ['branch', 'publish'])).exitCode, 0);
+    expect((await _git(repo.path, ['switch', '-c', 'publish'])).exitCode, 0);
+    expect((await _git(repo.path, ['commit', '--allow-empty', '-m', 'step work', '--no-gpg-sign'])).exitCode, 0);
+    expect((await _git(repo.path, ['switch', 'main'])).exitCode, 0);
     File(p.join(repo.path, '.envrc')).writeAsStringSync('unswept checkout changes');
     final result = await publishWorkflowBranchLocally(
       projectDir: repo.path,
@@ -822,6 +789,8 @@ void main() {
     const branch = 'dartclaw/workflow/run123/integration';
     expect((await _git(repoDir.path, ['checkout', '-b', branch])).exitCode, 0);
 
+    File(p.join(repoDir.path, 'notes.md')).writeAsStringSync('ready\n');
+
     final result = await publishWorkflowBranchLocally(
       projectDir: repoDir.path,
       branch: branch,
@@ -832,6 +801,39 @@ void main() {
 
     final remoteTracking = await _git(repoDir.path, ['rev-parse', '--verify', 'origin/$branch']);
     expect(remoteTracking.exitCode, 0);
+  });
+
+  test('a branch that changes nothing publishes nothing, and one committed or uncommitted change publishes', () async {
+    for (final change in ['none', 'uncommitted', 'committed']) {
+      final repo = await initGitRepo();
+      addTearDown(() => repo.deleteSync(recursive: true));
+      expect((await _git(repo.path, ['switch', '-c', 'publish'])).exitCode, 0);
+      if (change != 'none') File(p.join(repo.path, 'note')).writeAsStringSync('edited\n');
+      if (change == 'committed') {
+        expect((await _git(repo.path, ['add', 'note'])).exitCode, 0);
+        expect((await _git(repo.path, ['commit', '-m', 'note', '--no-gpg-sign'])).exitCode, 0);
+      }
+      var pushed = false;
+
+      final result = await publishWorkflowBranchWithRemotePush(
+        projectDir: repo.path,
+        branch: 'publish',
+        pullRequestBase: 'main',
+        fetchPullRequestBase: () => _fetchMain(repo.path),
+        pushBranch: (_) async {
+          pushed = true;
+          return const PushSuccess();
+        },
+      );
+
+      final unchanged = change == 'none';
+      expect(
+        result.status,
+        unchanged ? WorkflowPublishStatus.unchanged : WorkflowPublishStatus.success,
+        reason: '$change ${result.error}',
+      );
+      expect(pushed, !unchanged, reason: change);
+    }
   });
 
   test('publishWorkflowBranchWithRemotePush delegates push and refreshes the origin tracking ref', () async {

@@ -228,7 +228,10 @@ run_q4() {
   ab conversation-draft reload
   ab conversation-draft wait '#message-input'
   assert_eval conversation-draft "(() => { const c=window.dartclaw.stimulus.getControllerForElementAndIdentifier(document.querySelector('[data-controller~=dc-chat]'),'dc-chat'); if(document.querySelector('#message-input').value!=='Newer losing-tab edit remains recoverable') throw new Error('newer edit did not recover after reload'); if(c.attachments.some(a=>a.filename==='draft-attachment.txt')) throw new Error('removed losing-tab attachment recovered after reload'); return true })()"
-  curl -fsS -X POST "${BASE_URL}/api/sessions/${SESSION_ID}/turn/stop" >"${EVIDENCE_ROOT}/duplicate-stop.json"
+  local turn_id
+  turn_id="$(curl -fsS "${BASE_URL}/api/sessions/${SESSION_ID}/turn-status" | jq -er '.turn_id')"
+  curl -fsS -X POST -H 'content-type: application/json' -d '{"reason":"operator_cancel"}' \
+    "${BASE_URL}/api/sessions/${SESSION_ID}/turns/${turn_id}/cancel" >"${EVIDENCE_ROOT}/duplicate-stop.json"
 
   ab conversation-quota open "${SESSION_URL}"
   ab conversation-quota wait '#message-input'

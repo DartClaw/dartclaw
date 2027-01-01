@@ -17,7 +17,7 @@ Default port is `3338`. Auth token is stored in `dev/testing/profiles/visual/dat
 The `plain` profile is intentionally minimal, but that means some major pages are suppressed by feature-visibility rules. This profile turns on the surfaces needed for full web UI visual smoke coverage:
 
 - the rail's Work group: `Runs` (the runs list at `/runs` and its Metrics tab at `/runs/metrics`), `Workflows`
-  (definitions and launch forms), `Waiting on you` and `Improvements` (the improvement inbox at `/improvements`)
+  (definitions and launch forms) and `Waiting on you`
 - the System menu: `Health`, `Settings`, `Memory`, `Knowledge`, `Scheduling` and `Projects`
 - seeded chat/session routes and task and workflow run detail pages
 - channel UI surfaces in their unpaired/disconnected state (`/settings/channels/*`, `/whatsapp/pairing`, `/signal/pairing`)
@@ -25,7 +25,7 @@ The `plain` profile is intentionally minimal, but that means some major pages ar
 
 ## Seeded Coverage
 
-The launcher copies the committed fixtures to a writable data directory, installs
+The launcher initializes the installation, copies the committed fixtures to a writable data directory, installs
 `../shared-workflows/approval-demo.yaml` there as an instance custom workflow, then seeds PostgreSQL before starting
 the server. No built-in has an approval step, so the runs that show one use `approval-demo`.
 
@@ -45,16 +45,10 @@ the server. No built-in has an approval step, so the runs that show one use `app
   run rows linking to `/scheduling`
 - turns: one per seeded task except `Draft task review`, which reads `n/a (no turns)`; status events that give each
   task a start and each accepted task its acceptance, so durations show; no session cost, so USD reads `not reported`
-- improvement proposals for `visual-demo`: an open issue draft (AndThen skill `andthen:plan`), an open pull request
-  (PR #43), an approved pull request (PR #42 merged) and a rejected patch draft, each citing three seeded runs and
-  linking the completed `propose-improvements` proposer run; the inbox's approval rate reads 50%. The project has no
-  GitHub credential, so the inbox shows the "GitHub can't be reached" banner and PR #43's last known state
-- the proposer run's report under `contextJson._improvement` (`dartclaw workflow status <id> --json`): the two open
-  proposals raised and one pattern held back at 2 runs
 - Knowledge Hub results for `release` include four wiki pages with valid, absent and invalid `domains`,
   three labelled and unlabelled timeline facts, and two labelled and unlabelled third-party evidence records
   from one source. The Evidence layer also shows its search-only empty state without a query.
-- scheduled prompt jobs plus one scheduled task template so `Memory` and the New task action remain visible
+- scheduled prompt jobs plus one scheduled task template so `Memory` remains visible
 - one config-defined project (`visual-demo`) so `/projects` renders meaningful content
 - WhatsApp, Signal and Google Chat enabled in config so the sidebar, channel settings and pairing pages render in
   disconnected or unpaired states. WhatsApp and Signal use unused ports because their sidecar managers attach to

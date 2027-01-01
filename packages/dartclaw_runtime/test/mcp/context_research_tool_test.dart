@@ -39,7 +39,6 @@ void main() {
   late Directory workspace;
   late _RecordingSearchBackend memory;
   late MemoryCorpusService corpus;
-  late List<ContextResearchMetrics> metrics;
 
   setUp(() async {
     backend = await openPreparedTaskBackend();
@@ -48,7 +47,6 @@ void main() {
     Directory('${workspace.path}/wiki').createSync(recursive: true);
     memory = _RecordingSearchBackend();
     corpus = MemoryCorpusService(workspaceDir: workspace.path);
-    metrics = [];
   });
 
   tearDown(() async {
@@ -85,13 +83,12 @@ void main() {
       authority: authority,
       synthesizer: ContextResearchSynthesizer.fromText(synthesizer ?? _candidateSynthesizer),
       sourceLinker: sourceLinker,
-      metricsSink: (event) async => metrics.add(event),
       defaultTokenBudget: tokenBudget,
     );
   }
 
   _evidenceCases(() => workspace, () => kg);
-  _revalidationCases(() => workspace, () => kg, () => corpus, () => memory, () => metrics);
+  _revalidationCases(() => workspace, () => kg, () => corpus, () => memory);
 
   group('caller-scoped research', () {
     const eng = McpCallerContext(
@@ -285,7 +282,6 @@ void main() {
             synthesisToolless: true,
             scopeResolver: (_) async => const ContextResearchScope.sharedOnly(),
             authority: reads(allowlistRows: rows),
-            metricsSink: (event) async => metrics.add(event),
             sourceLinker: (_, _, _) {
               mints++;
               return null;
@@ -323,8 +319,6 @@ void main() {
           );
           expect(mints, 0);
           expect(calls, 1);
-          expect(metrics.single.inputTokens, greaterThan(0));
-          expect(metrics.single.sourcesCount, 2);
         });
       }
     });
@@ -956,7 +950,6 @@ void main() {
     expect(old(inputs.first).validity?.invalidatedAt, isNull);
     expect(old(inputs.last).validity?.invalidatedAt, startsWith('2026-06-01'));
     expect(result2.content, contains('Thursday'));
-    expect(metrics.last.cacheBypass, isTrue);
   });
 
   test('TI06 no sources found returns explicit non-fabricated packet', () async {
@@ -1007,8 +1000,9 @@ void main() {
 
     expect(statements, isNotEmpty);
     expect(statements.every((statement) => (statement['sourceRefs'] as List).isNotEmpty), isTrue);
-    expect((json['metrics'] as Map<String, dynamic>)['truncated'], isTrue);
-    expect(metrics.single.sourcesCount, greaterThan(1));
+    final metrics = json['metrics'] as Map<String, dynamic>;
+    expect(metrics['truncated'], isTrue);
+    expect(metrics['sourcesCount'], greaterThan(1));
   });
 
   test('CXR-04 single oversized statement returns a clear over-budget error', () async {
@@ -1031,7 +1025,6 @@ void main() {
 
     expect(result, isA<ToolResultError>());
     expect((result as ToolResultError).message, contains('exceeds token budget 64'));
-    expect(metrics.single.truncated, isTrue);
   });
 
   test('TI03 TI06 failed KG layer is reported while wiki and memory still synthesize', () async {
@@ -1208,7 +1201,7 @@ Future<void> _seedMemory(
   List<String> texts, {
   String principal = 'owner',
 }) async {
-  final files = MemoryFileService(baseDir: corpus.workspaceDir, corpusService: corpus);
+  final files = MemoryFileService(corpusService: corpus);
   for (final (index, text) in texts.indexed) {
     await files.appendDailyLog(
       text,
@@ -1312,6 +1305,10 @@ final class _ThrowingKg extends TemporalKnowledgeGraphService {
   new(super.backend);
 
   @override
-  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async =>
-      throw StateError('kg unavailable');
+  Future<List<KnowledgeFact>> researchFacts(
+    String question, {
+    required int limit,
+    DomainLabels? anyLabelOf,
+    DateTime? asOf,
+  }) async => throw StateError('kg unavailable');
 }

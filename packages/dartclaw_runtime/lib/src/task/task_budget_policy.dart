@@ -30,7 +30,7 @@ typedef BudgetFailureHandler = Future<void> Function(
   required bool retryable,
 });
 
-/// Applies task and goal token-budget policy before task turns execute.
+/// Applies the task token-budget policy before task turns execute.
 final class TaskBudgetPolicy {
   new({
     required TaskService tasks,
@@ -71,9 +71,9 @@ final class TaskBudgetPolicy {
   /// is logged and reported as [BudgetOutcome.under], so a broken store never
   /// stalls task execution. The wrapper stays here rather than in
   /// [BudgetEngine], which the daily guardrail shares and must not fail open.
-  Future<(BudgetOutcome, String?)> checkBudget(Task task, String sessionId, {Goal? goal}) async {
+  Future<(BudgetOutcome, String?)> checkBudget(Task task, String sessionId) async {
     try {
-      final scope = _TaskBudgetScope(policy: this, task: task, sessionId: sessionId, goal: goal);
+      final scope = _TaskBudgetScope(policy: this, task: task, sessionId: sessionId);
       final evaluation = await _engine.evaluate(scope);
       switch (evaluation.outcome) {
         case BudgetOutcome.exceeded:
@@ -92,14 +92,12 @@ final class TaskBudgetPolicy {
 
   /// Resolves [task]'s effective token budget through the canonical ladder:
   /// `task.maxTokens` -> `configJson['tokenBudget']` -> `configJson['budget']`
-  /// -> `goal.maxTokens` -> `TaskBudgetConfig.defaultMaxTokens`.
-  int? resolveTokenBudget(Task task, {Goal? goal}) {
+  /// -> `TaskBudgetConfig.defaultMaxTokens`.
+  int? resolveTokenBudget(Task task) {
     if (task.maxTokens != null && task.maxTokens! > 0) return task.maxTokens;
 
     final legacy = _legacyTokenBudgetFromConfig(task);
     if (legacy != null) return legacy;
-
-    if (goal?.maxTokens != null && goal!.maxTokens! > 0) return goal.maxTokens;
 
     return _budgetConfig?.defaultMaxTokens;
   }
@@ -196,16 +194,14 @@ final class TaskBudgetPolicy {
 
 /// One task's window over its cumulative session cost.
 final class _TaskBudgetScope implements BudgetScope {
-  new({required TaskBudgetPolicy policy, required Task task, required String sessionId, required Goal? goal})
+  new({required TaskBudgetPolicy policy, required Task task, required String sessionId})
     : _policy = policy,
       _task = task,
-      _sessionId = sessionId,
-      _goal = goal;
+      _sessionId = sessionId;
 
   final TaskBudgetPolicy _policy;
   final Task _task;
   final String _sessionId;
-  final Goal? _goal;
 
   /// Turns recorded by the reading taken in [readConsumption]; `0` until then.
   /// Only the budget artifact needs it, so it does not belong on the outcome.
@@ -220,7 +216,7 @@ final class _TaskBudgetScope implements BudgetScope {
   bool get limitConsumesWarning => false;
 
   @override
-  int? get limit => _policy.resolveTokenBudget(_task, goal: _goal);
+  int? get limit => _policy.resolveTokenBudget(_task);
 
   @override
   Future<BudgetConsumption?> readConsumption() async {

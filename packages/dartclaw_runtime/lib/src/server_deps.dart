@@ -22,6 +22,8 @@ class ServerCoreDeps {
   final DartclawConfig? config;
   final ConfigNotifier? configNotifier;
   final RestartService? restartService;
+  final PostgresInterlock? writer;
+  final WebhookDeliveryStore Function()? webhookDeliveries;
   final HealthService? healthService;
   final TokenService? tokenService;
   final SessionResetService? resetService;
@@ -64,6 +66,8 @@ class ServerCoreDeps {
     this.config,
     this.configNotifier,
     this.restartService,
+    this.writer,
+    this.webhookDeliveries,
     this.healthService,
     this.tokenService,
     this.resetService,
@@ -95,7 +99,6 @@ class ServerChannelDeps {
   final SlackChannel? slackChannel;
   final GoogleChatWebhookHandler? googleChatWebhookHandler;
   final GoogleChatSpaceEventsWiring? spaceEventsWiring;
-  final ThreadBindingStore? threadBindingStore;
 
   const new({
     this.channelManager,
@@ -104,13 +107,11 @@ class ServerChannelDeps {
     this.slackChannel,
     this.googleChatWebhookHandler,
     this.spaceEventsWiring,
-    this.threadBindingStore,
   });
 }
 
 class ServerTaskDeps {
   final ProjectService? projectService;
-  final GoalService? goalService;
   final TaskService? taskService;
   final TaskReviewService? taskReviewService;
   final WorktreeManager? worktreeManager;
@@ -126,8 +127,6 @@ class ServerTaskDeps {
   /// The run metrics report; set only where review feedback is stored.
   final RunMetricsQuery? runMetrics;
 
-  /// The improvement inbox; set only where proposals are stored.
-  final ImprovementInbox? improvementInbox;
   final TaskEventService? taskEventService;
   final TaskEventRecorder? taskEventRecorder;
   final TaskProgressTracker? progressTracker;
@@ -139,7 +138,6 @@ class ServerTaskDeps {
   /// server's own bus is the one in [ServerObservabilityDeps].
   new({
     this.projectService,
-    this.goalService,
     TaskService? taskService,
     this.taskReviewService,
     this.worktreeManager,
@@ -152,7 +150,6 @@ class ServerTaskDeps {
     this.reviewFeedbackRepository,
     this.promptJobRuns,
     this.runMetrics,
-    this.improvementInbox,
     TaskEventService? taskEventService,
     TaskEventRecorder? taskEventRecorder,
     TaskProgressTracker? progressTracker,
@@ -194,7 +191,6 @@ class ServerObservabilityDeps {
 
   /// Parked `schedule_upsert` writes the scheduling page settles.
   final PendingScheduleChangeStore? pendingScheduleChanges;
-  final WorkspaceGitSync? gitSync;
   final EventBusSseBridge? eventBusSseBridge;
 
   /// [eventBusSseBridge] is derived from [eventBus] and [sseBroadcast] when the
@@ -215,7 +211,6 @@ class ServerObservabilityDeps {
     this.scheduleService,
     this.schedulingJobsApplier,
     this.pendingScheduleChanges,
-    this.gitSync,
     EventBusSseBridge? eventBusSseBridge,
   }) : eventBus = eventBus,
        sseBroadcast = sseBroadcast,
@@ -271,13 +266,11 @@ class ServerWebDeps {
 SidebarFeatureVisibility computeServerSidebarVisibility({
   required DartclawConfig? config,
   required bool hasChannels,
-  required bool hasTaskService,
   required bool hasMemoryReviews,
   required List<Map<String, dynamic>> schedulingJobs,
 }) => computeSidebarFeatureVisibility(
   config: config,
   hasChannels: hasChannels,
-  hasTaskService: hasTaskService,
   hasMemoryReviews: hasMemoryReviews,
   schedulingJobs: schedulingJobs,
 );
@@ -293,13 +286,13 @@ void registerServerSystemPages(
   required WhatsAppChannel? whatsAppChannel,
   required SignalChannel? signalChannel,
   required GoogleChatWebhookHandler? googleChatWebhookHandler,
+  required SlackChannel? slackChannel,
   required GuardChain? guardChain,
   required ProviderStatusService? providerStatus,
   required ConfigWriter? configWriter,
   required WorkflowService? workflowService,
   required ProjectService? projectService,
   required PromptJobRunRepository? promptJobRuns,
-  required ImprovementInbox? improvementInbox,
   required DartclawConfig? config,
   required SidebarFeatureVisibility visibility,
 }) {
@@ -310,6 +303,7 @@ void registerServerSystemPages(
     whatsAppChannel: whatsAppChannel,
     signalChannel: signalChannel,
     googleChatChannel: googleChatWebhookHandler?.channel,
+    slackChannel: slackChannel,
     guardChain: guardChain,
     providerStatus: providerStatus,
     runtimeConfigGetter: () => server._core.runtimeConfig,
@@ -341,13 +335,11 @@ void registerServerSystemPages(
         : null,
     showMemory: visibility.showMemory,
     showScheduling: visibility.showScheduling,
-    showTasks: visibility.showTasks,
     hasTaskService: server._tasks.taskService != null,
     showWorkflows: workflowService != null,
     projectService: projectService,
     promptJobRuns: promptJobRuns,
     runMetrics: server._tasks.runMetrics,
-    improvementInbox: improvementInbox,
   );
 }
 

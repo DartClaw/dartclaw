@@ -1,8 +1,5 @@
-import 'package:dartclaw_acp/dartclaw_acp.dart';
-
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
@@ -57,19 +54,4 @@ final class FakeAcpProcess extends CapturingFakeProcess {
     }
     fail('Timed out waiting for ACP response $id. Sent: ${jsonEncode(capturedStdinJson)}');
   }
-}
-
-Iterable<AcpTargetOperationEvidence> guardMediatedTargetEvidence() {
-  return [
-    for (final operation in AcpTargetOperation.values)
-      AcpTargetOperationEvidence(
-        operation: operation,
-        status: AcpTargetEvidenceStatus.guardMediated,
-        rawMethod: operation.rawMethod,
-      ),
-  ];
-}
-
-Future<ProcessResult> presentAcpBinary(String executable, List<String> arguments) async {
-  return ProcessResult(1, 0, '$executable 1.0.0', '');
 }

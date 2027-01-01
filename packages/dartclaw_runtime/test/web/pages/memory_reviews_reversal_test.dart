@@ -20,7 +20,6 @@ void main() {
   test('reverses both applied entries only on explicit confirmation', _reversesBothEntries);
   test('reverses both applied entries only on explicit confirmation and preserves the connected published fact', () {
     return withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       await _reversesBothEntries(backend);
     });
   }, tags: 'integration');

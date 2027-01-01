@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 
 import '../runtime_config.dart';
@@ -25,6 +26,7 @@ class ConfigSerializer {
     ensureGitHubWebhookConfigRegistered();
 
     final googleChatConfig = resolveChannelConfig<GoogleChatConfig>(config, ChannelType.googlechat);
+    final slackConfig = resolveChannelConfig<SlackConfig>(config, ChannelType.slack);
     final signalConfig = resolveChannelConfig<SignalConfig>(config, ChannelType.signal);
     final whatsAppConfig = resolveChannelConfig<WhatsAppConfig>(config, ChannelType.whatsapp);
     GitHubWebhookConfig? githubConfig;
@@ -82,7 +84,6 @@ class ConfigSerializer {
           'mode': config.sessions.maintenanceConfig.mode.toYaml(),
           'pruneAfterDays': config.sessions.maintenanceConfig.pruneAfterDays,
           'maxSessions': config.sessions.maintenanceConfig.maxSessions,
-          'maxDiskMb': config.sessions.maintenanceConfig.maxDiskMb,
           'cronRetentionHours': config.sessions.maintenanceConfig.cronRetentionHours,
           'schedule': config.sessions.maintenanceConfig.schedule,
         },
@@ -129,10 +130,7 @@ class ConfigSerializer {
         },
       },
       'security': {
-        'bashStep': {
-          'envAllowlist': config.security.bashStep.envAllowlist,
-          'extraStripPatterns': config.security.bashStep.extraStripPatterns,
-        },
+        'bashStep': {'envAllowlist': config.security.bashStep.envAllowlist},
       },
       'memory': {
         'maxBytes': config.memory.maxBytes,
@@ -161,10 +159,6 @@ class ConfigSerializer {
           'intervalMinutes': config.knowledge.wikiLint.intervalMinutes,
           'deliveryMode': config.knowledge.wikiLint.deliveryMode,
         },
-      },
-      'usage': {
-        'budgetWarningTokens': config.usage.budgetWarningTokens,
-        'maxFileSizeBytes': config.usage.maxFileSizeBytes,
       },
       'workspace': {
         'gitSync': {
@@ -241,6 +235,15 @@ class ConfigSerializer {
           'groupAccess': googleChatConfig.groupAccess.name,
           'groupAllowlist': googleChatConfig.groupIds,
           'requireMention': googleChatConfig.requireMention,
+        },
+        'slack': {
+          'enabled': slackConfig.enabled,
+          'mode': slackConfig.mode,
+          'webhookPath': slackConfig.webhookPath,
+          'dmAccess': slackConfig.dmAccess.name,
+          'groupAccess': slackConfig.groupAccess.name,
+          'requireMention': slackConfig.requireMention,
+          'streaming': slackConfig.streaming,
         },
       },
       'gateway': {

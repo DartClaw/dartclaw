@@ -36,21 +36,20 @@ brings it back.
 ### Features
 
 **Work**
-- **Work group**: Below the search row, always expanded and never scrolled away, the rail's **Work** group holds **Runs**, **Workflows**, **Waiting on you** and, where the improvement workflow's proposals are stored, **Improvements**. An entry shows only where its feature is available: Runs and Waiting on you while tasks are shown or the workflow service exists, Workflows while the workflow service exists, and Improvements beside the workflow service on PostgreSQL storage. `/tasks` now opens the runs list; the **Workflows** page (`/workflows`) keeps the definitions and their launch forms, and the **New Task** dialog creates tasks only. Task and workflow run detail pages mark Runs and offer **Back to Runs**.
-- **Runs** (`/runs`): Tasks, workflow runs and scheduled prompt-job runs share one list. Each row shows its kind, title, status, origin badge (Slack, Google Chat, WhatsApp, Signal, Web, Schedule, MCP, CLI, API, GitHub, or Unknown for a record stored before origins), who started it, its start time and its duration, and opens its existing detail page: the task page, the run page or, for a scheduled run, Scheduling. Rows waiting on you sort first, the rest newest first, 25 to a page. The chips filter to **Running**, **Waiting on you**, **Failed** or **Completed**: queued tasks and pending runs list under **Running**, interrupted tasks and paused runs under **Waiting on you**, and a waiting row's status names how it waits (Review, Awaiting approval, Interrupted, Paused). Work in any other status (draft, rejected, cancelled) lists only under **All**. **Show background runs**, off by default, adds workflow child tasks and scheduled runs; a row waiting on you shows either way. A task's duration runs from its first move to running until it finished, reading "so far" until then. The list refreshes itself when a task or workflow run changes status, and offers **New task** where tasks are shown and **Run workflow** where workflows are.
+- **Work group**: Below the search row, always expanded and never scrolled away, the rail's **Work** group holds **Runs**, **Workflows** and **Waiting on you**. An entry shows only where its feature is available: Runs and Waiting on you while tasks are shown or the workflow service exists, and Workflows while the workflow service exists. `/tasks` now opens the runs list; the **Workflows** page (`/workflows`) keeps the definitions and their launch forms, and the **New Task** dialog creates tasks only. Task and workflow run detail pages mark Runs and offer **Back to Runs**.
+- **Runs** (`/runs`): Tasks, workflow runs and scheduled prompt-job runs share one list. Each row shows its kind, title, status, origin badge (Slack, Google Chat, WhatsApp, Signal, Web, Schedule, MCP, CLI, API, GitHub, or Unknown for a record stored before origins), who started it, its start time and its duration, and opens its existing detail page: the task page, the run page or, for a scheduled run, the conversation holding its result (Scheduling once that is gone). A scheduled result that reached no web page and no DM reads **not delivered**. Rows waiting on you sort first, the rest newest first, 25 to a page. The chips filter to **Running**, **Waiting on you**, **Failed** or **Completed**: queued tasks and pending runs list under **Running**, interrupted tasks and paused runs under **Waiting on you**, and a waiting row's status names how it waits (Review, Awaiting approval, Interrupted, Paused). Work in any other status (draft, rejected, cancelled) lists only under **All**. **Show background runs**, off by default, adds workflow child tasks and scheduled runs; a row waiting on you shows either way. A task's duration runs from its first move to running until it finished, reading "so far" until then. The list refreshes itself when a task or workflow run changes status, and offers **New task** where tasks are shown and **Run workflow** where workflows are.
 - **Metrics tab** (`/runs/metrics`): The Runs page carries a **List | Metrics** tab bar wherever the metrics are available (PostgreSQL storage, where review feedback is kept); both tabs keep the same **New task** and **Run workflow** actions, and the rail marks Runs on both
 - **Metrics filters**: Range chips (**Last 7 days**, **Last 30 days**, the default, **Last 90 days** and **Custom**), a project select and a kind select (tasks, workflow runs, scheduled runs). A custom range takes whole server-local days, both inclusive, and applies with **Apply**; an unparsable date, or a From after To, is refused with a warning naming the field. Each change updates the URL, so a filtered view can be bookmarked
 - **Metrics cards**: Human interventions, Start → accepted and Tokens each show the range's total, the per-run figure, the metric's definition and how many runs it left out and why; the Tokens card adds the in / out / cache split and the estimated USD
 - **Metrics table**: One row per top-level task, workflow run and scheduled run, newest first, 25 to a page, with a totals row over the whole range. A workflow run's child tasks are summed into its row. A missing input reads n/a with its reason (for example `n/a (in review)` or `n/a (no turns)`), and a row or total whose provider reported no cost reads "not reported", never `$0.00`
 - **Same figures in a terminal**: `dartclaw metrics` ([CLI reference](cli-reference.md#metrics)) and `GET /api/metrics/runs` return the same rows and totals; [Run outcome metrics](tasks.md#run-outcome-metrics) defines each metric
 - **Waiting on you**: Opens the runs list filtered to waiting and counts the tasks in review or interrupted (workflow child tasks included) plus the workflow runs awaiting approval or paused. The count is hidden at 0 and stays current while the page is open. It is not the conversations' **N chats waiting on you** row, which counts chats blocked on you.
-- **Improvements**: `/improvements` (PostgreSQL storage only, where proposals are kept) is the inbox for the proposals the [improvement workflow](workflows.md#improvement-proposals) raises, under **Needs review** and **Resolved** tabs, each newest first. A card shows the proposal's problem, fix, target (a project file or an AndThen skill), project, the run that raised it, and an evidence chip that opens the cited runs, each linked to its detail page or read as "deleted run". Opening either tab reads each open pull request proposal's state from GitHub with its project's `github-token` (one 5-second read per load, run concurrently): merged moves it to Resolved as approved, closed without merge as rejected, and a missing PR reads "PR not found" with a Dismiss button. When GitHub cannot be reached the page still renders, with a banner and the last refresh time, which stay after an action until the next load. A PR proposal has no approve control, because the merge or close on GitHub is the decision. An issue draft is resolved with **Mark as filed** (optionally with the issue's `https://` URL) and a patch draft with **Mark as applied**, either of which approves it; **Dismiss** rejects either after a confirmation in the row. A proposal whose run is still publishing it reads "Publishing…" and offers no action. One whose publishing ended without a pull request or draft reads "Not published", with the error its run reported, and can only be dismissed. The strip at the top reads the approval rate, approved ÷ resolved with both counts, and a dash while nothing is resolved.
 
 **Session Management**
 - **Create**: Click global **New chat** beside the rail's search row (in the topbar at narrow widths), or use `/new`, to open a general chat in the owner workspace. An untouched general draft is reused only for general creation. **New chat** under a named project creates or reuses a draft for that exact ready project. An untouched draft in another context is never reused. Blank destinations are labelled **Untitled draft**.
 - **Switch**: Agent stays pinned. General conversations appear under **Chats**; conversations explicitly associated with registered projects appear under **Projects**. Click a row to load its messages. Its title, time, state and any attention or failure reason remain visible; project association appears only for project chats. Hovering or focusing the row swaps the time for **Settle** and **Archive**.
 - **Triage**: The inbox keeps creation order stable while showing unread, running, waiting, done, failed and local-draft state. Settle completed and fully read conversations to move them into the paged Settled tail; Restore returns them to their original place. New work restores a settled conversation automatically.
-- **Filter, scope and group**: **View options** offers *Show* (All · Unread · Waiting on you · Running · Failed · Drafts on this device) and grouping where relevant. Project scopes and filters appear only when an explicit project is registered. These are per-device view state: they never change stored order or the conversation's next context.
+- **Filter, scope and group**: **View options** offers *Show* (All · Unread · Waiting on you · Running · Failed · Drafts on this device) and *Group by* status for general chats. Project scopes appear only when an explicit project is registered. These are per-device view state: they never change stored order or the conversation's next context.
 - **Bulk settle**: **Select conversations** in the same menu reveals a checkbox on every row and a bulk bar with the selection count, a clear action and **Settle**. Each member settles against the revision the row was rendered with, so the result reports per-conversation acceptance. Escape leaves select mode.
 - **Waiting count**: A **N chats waiting on you** row ("1 chat waiting on you" at one) appears above the list only while a conversation is blocked on you, and jumps to the next such conversation.
 - **Settle and archive**: Settling is reversible inbox organization; the conversation stays writable and searchable. Archiving is a read-only historical lifecycle used by reset and maintenance, remains searchable under the archived filter, and appears in the separate Archived subsection.
@@ -58,14 +57,14 @@ brings it back.
 - **Rename**: For non-workspace conversations, edit the title in the topbar, then press Enter or move focus away to save. The main workspace conversation keeps the fixed **Agent** identity and general context. Beside the title, a context crumb names a project only for a project chat, followed by provider and model; a badge reports its state.
 - **Delete**: Click the × button on an archived conversation. Active conversations carry settle and archive instead.
 - **Auto-title**: A new non-workspace conversation gets an immediate title from the first message. After the first assistant response, one schema-bound title request may replace that fallback. A manual or newer title always wins, and the workspace **Agent** is never auto-titled.
-- **Temporary conversations**: Start one from the topbar's overflow menu or the command palette. Creation requires the retention disclosure and is available only when the effective
+- **Temporary conversations**: Start one from the topbar's overflow menu. When this host cannot offer one, **New temporary chat** stays in the menu, disabled, with the reason under it. Creation requires the retention disclosure and is available only when the effective
   provider is a built-in Codex adapter whose exact workspace-container policy passes the launch inventory and whose
   Docker workspace profile is available. Release support also requires the shipped candidate to pass the documented
   real-provider EOF/SIGKILL qualification matrix. The opaque link works only in the current server process. Drafts survive
   in-page navigation but disappear on reload or close. A temporary conversation carries a one-line banner above the
   transcript with its own **Export** and **End** actions. **End temporary chat** waits for active work and its container
   to stop before revoking the link. Provider processing and deliberate workspace or external tool effects can persist.
-- **Export**: Reachable from the topbar's overflow menu, the command palette, or a temporary conversation's banner. An authenticated owner can confirm a Markdown download for an ordinary or temporary conversation. It
+- **Export**: Reachable from the topbar's overflow menu or a temporary conversation's banner. An authenticated owner can confirm a Markdown download for an ordinary or temporary conversation. It
   contains visible redacted messages, UTC timestamps, branch lineage, and an attachment availability manifest. It never
   embeds attachment bytes. The downloaded file is a deliberate durable copy.
 - **Archived sessions**: Expand **Archived (N)** at the bottom of the sidebar to read earlier conversations.
@@ -82,7 +81,7 @@ brings it back.
   remove saved entries in **Memory → Overview**.
 - **System pages**: Use the bottom-left **System** disclosure to open administration and runtime pages, including **Add project**. When one is active, its name remains visible in the collapsed trigger.
 - **Workflow tools**: Ask the agent to list or start a workflow, or to check, approve, send back for changes or cancel one; it calls `workflow_list`, `workflow_run`, `workflow_status`, `workflow_resume`, `workflow_request_changes` or `workflow_cancel`
-- **Session cost**: Available only when every recorded turn has provider-reported cost. Missing, partial, and older records without this evidence show cost as unavailable; an explicitly reported zero remains zero. Token counts remain available independently.
+- **Session cost**: The sum of the costs the provider reported, marked "partial" when some turns reported none. A reported zero shows as `$0.00`. Without any report, cost shows as unavailable. Token counts are shown either way.
 
 **Chat**
 - **Session summary**: In an active durable web conversation, open **Session summary** above the transcript. It
@@ -92,7 +91,8 @@ brings it back.
   Open an original to see its author and text. **Back to summary** returns focus to that citation. An eligible
   private memory change set opens separately with the current and proposed values. Inspecting it leaves memory
   unchanged. Empty findings and a failed review have different messages, and a failed review can be retried.
-  The selected provider must support a schema and deny work tools. Reset, archive or deletion retire the handoff.
+  The selected provider must support a schema and deny work tools. Reset, archive or deletion retire the handoff, except
+  that archiving keeps a memory change set still waiting for review under **Memory → Reviews**.
 - **Search and commands**: **Find in conversation** — from the topbar's overflow menu or the command palette — opens a
   slim bar above the transcript with a match count and previous/next controls. It searches indexed matches in the whole
   conversation, including history outside the loaded 200-message window, and the count reports only matches the bar can
@@ -137,8 +137,8 @@ brings it back.
 - **Tool calls**: A turn's tool calls collapse into one disclosure naming their count, tools and elapsed time. It stays
   open while any call is running, failed or blocked, and closes once every call in the run has succeeded. Opening it
   shows each call's retained arguments and result.
-- **Attachments**: Drag, paste, or select files. Uploaded files appear as removable chips before send and are submitted as structured message metadata. Text files are inlined into the turn (up to 20,000 characters). PNG, JPEG, GIF and WebP images up to 5 MiB also reach the model as image input on the Claude Code and Codex harnesses, so it can describe them; other files, larger images, earlier messages' images, and any image on an ACP harness stay named in the turn context.
-- **Context references**: Type `@` to resolve sessions, files, tools, and memory into explicit removable chips. A project reference is suggested only when the chat is in that explicit project.
+- **Attachments**: Drag, paste, or select files up to 10 MiB each. Uploaded files appear as removable chips before send and are submitted as structured message metadata. DartClaw inlines up to 20,000 characters of valid UTF-8 `text/*`, `application/json` or `application/xml` per file. PNG, JPEG, GIF and WebP images up to 5 MiB also reach the model as image input on the Claude Code and Codex harnesses, so it can describe them; other files, larger images, earlier messages' images, and any image on an ACP harness stay named in the turn context.
+- **Context references**: Type `@` to resolve sessions, files, tools, and memory into explicit removable chips. An `@word` you do not pick from the list is sent as plain text. A project reference is suggested only when the chat is in that explicit project.
 - **Effective context**: The context chip and the model pill open one popover each, anchored under the control that
   opens them. An eligible idle owner web chat can move between General chat and a ready named project. The move retains
   history and applies only to future turns. A stale revision, pending work, ineligible conversation or invalid destination
@@ -302,11 +302,10 @@ retryable when shutdown or cleanup cannot be confirmed.
 #### Export a conversation
 
 ```
-GET /api/sessions/:id/export
 POST /api/sessions/:id/export
 ```
 
-`GET` returns the export disclosure. `POST` requires
+Requires
 `{"confirmed":true,"durableCopyAccepted":true}` and streams a durable Markdown copy containing visible redacted
 messages, timestamps, roles, visible tool and approval details, branch lineage, and an attachment availability
 manifest. It contains no attachment bytes, hidden messages, or provider-native state.
@@ -350,7 +349,7 @@ Content-Type: application/json
 {"filename":"notes.md","mediaType":"text/markdown","size":8,"contentBase64":"IyBOb3Rlcwo="}
 ```
 
-Stores an attachment under the session and returns structured metadata for the composer chip. Size and payload limits are enforced before storage. Eligible images (PNG, JPEG, GIF, WebP, at most 5 MiB) attached to a sent message reach the Claude Code and Codex harnesses as image input; the stored message and transcript never hold the image bytes.
+Uploads a nonempty file of up to 10 MiB in a JSON body of up to 15 MiB and returns a draft handle scoped to the current session. For valid UTF-8 `text/*`, `application/json` and `application/xml`, the provider sees the first 20,000 characters. Active PNG, JPEG, GIF and WebP files up to 5 MiB reach the Claude Code and Codex harnesses as image input. ACP receives images by name. Other binary formats and larger images stay named. The manifest keeps the original size and digest.
 
 The composer reads the server limit from `GET /api/sessions/:id/attachments/limits`. An unclaimed draft attachment can be removed with `DELETE /api/sessions/:id/attachments/:attachment_id`; a handle owned by accepted work is retained.
 
@@ -372,7 +371,7 @@ Content-Type: application/json
 {"conversation_revision":4,"project_id":null,"directory":"/owner/workspace","provider":"claude","model":"sonnet","effort":"high","references":[]}
 ```
 
-The conversation snapshot includes `current_context`, `next_context`, and telemetry for that session's provider context.
+The conversation snapshot, in full or with `?view=current`, includes `current_context`, `next_context`, and telemetry for that session's provider context.
 The context display and warning use the same occupancy reading. A new context or a turn without a usable provider
 reading shows unavailable. A reading from a retired context appears stale. The 80% default warning and the
 20,000-token capture reserve leave the provider's compaction timing to the provider.
@@ -404,6 +403,7 @@ The web composer also sends stable `submission_id` and `revision_id` fields. Dar
 
 ```
 GET /api/sessions/:id/conversation-state
+GET /api/sessions/:id/conversation-state?view=current
 PATCH /api/sessions/:id/queue/:queue_id
 DELETE /api/sessions/:id/queue/:queue_id
 POST /api/sessions/:id/queue/release
@@ -415,9 +415,17 @@ POST /api/sessions/:id/attempts/:attempt_id/retry
 POST /api/sessions/:id/messages/:message_id/branch
 ```
 
-The snapshot is the authority for submission, attempt, and queue state. Each persisted mutation advances its `revision`; clients include that revision when editing, removing, or releasing a queue item. A stale mutation returns the current snapshot without changing accepted work. Queue editing preserves its accepted attachment handles. A message refused because `concurrency.max_parallel_turns` is full stays `queued` with the detail "Waiting for provider capacity" and starts on its own once a turn slot frees; a later message in the same conversation queues behind it. A message whose dispatch fails for another reason, such as an exhausted daily budget, becomes `held` with the reason as its detail. Release sends only the oldest held item, and only when no active dispatch blocks it. A submission left `uncertain` by a restart records a dispatch whose outcome was never observed: it is never replayed, it blocks neither release nor a new send, and it settles as `failed`, with the reason in its detail, once the session dispatches again. Steer performs confirmed stop followed by ordinary admission.
+The snapshot is the authority for submission, attempt, and queue state. Each persisted mutation advances its `revision`; clients include that revision when editing, removing, or releasing a queue item. A stale mutation returns the current snapshot without changing accepted work. Queue editing preserves its accepted attachment handles. A message refused because `concurrency.max_parallel_turns` is full stays `queued` with the detail "Waiting for provider capacity" and starts on its own once a turn slot frees; a later message in the same conversation queues behind it. A message whose dispatch fails for another reason, such as an exhausted daily budget, becomes `held` with the reason as its detail. Release sends only the oldest held item, and only when no active dispatch blocks it. A submission left `uncertain` by a restart records a dispatch whose outcome was never observed: it is never replayed, it blocks neither release nor a new send, and it settles as `failed`, with the reason in its detail, once the session dispatches again. On an installed server the provider may still have acted. An outstanding provider operation prevents retry of that attempt and deletion of the evidence. A recovery notice alone never repeats a request. Unrelated new sends can proceed. Steer performs confirmed stop followed by ordinary admission.
 
 Its `activity` projection reads the latest retained message identity and current turn status from the existing message and turn authorities. Channel and cron sessions set `ordinary_controls` to false: their existing admission and Stop behavior remains available, while browser Queue and Steer actions are not offered.
+
+The response without `view` carries the full history and grows with the conversation. `?view=current` returns only
+what is live, so its size does not depend on the history: submissions and queue items that are not `completed`,
+`failed`, `cancelled` or `removed`, and `records` limited to approvals awaiting a decision. Submissions whose
+`workState` is `uncertain` or whose `commitState` is `integrityFailed` stay in until they settle. It has the same
+`revision`, contexts, telemetry and turn status, and omits `branches`, `activity.message_id` and
+`activity.message_cursor`. The open chat page refreshes from this view. Any other `view` value returns 400
+`INVALID_INPUT`.
 
 History `count` is 1–200. Filtering by the conversation visibility snapshot happens before the storage reader fills the
 window. `before_cursor` pages backward; `around_message_id` returns a bounded deep-link window and an explicit target
@@ -555,6 +563,16 @@ Content-Type: application/json
 {"agent.model": "sonnet", "port": 3333}
 ```
 
+A field whose value is a map of named entries (`mcp_servers`, `providers`, `projects`) merges by entry name. An entry you
+send replaces that entry whole, `null` deletes it, and an entry you leave out stays:
+
+```json
+{"mcp_servers": {"docs": {"url": "https://docs.example.com/mcp", "network_class": "public"}, "old": null}}
+```
+
+A list replaces the whole list. An unknown key inside an entry is refused like an unknown field, except under
+`providers.<id>`.
+
 Validates and applies configuration changes. Fields requiring restart are flagged in the response metadata. Returns `400` with field-level errors on validation failure.
 Requires admin access. Non-admin or unauthenticated requests receive `403`.
 
@@ -599,23 +617,10 @@ Content-Type: application/json
 ```
 
 Pass `at` (an ISO-8601 instant in the future) instead of `schedule` for a one-time job; exactly one of the two is
-accepted, and a job written with `at` removes itself once it has fired. Create, update and delete responses carry no
+accepted, and a job written with `at` removes itself once it has fired. Create and delete responses carry no
 `pendingRestart` key: the write loads the job into the running scheduler before it answers. A job id the runtime owns
 itself (`heartbeat` and the other built-ins) is refused `409 CONFLICT`. `type` accepts `prompt` and `task` only; a
 `type: shell` entry is file-only, and a create naming an id such an entry already holds is refused as a conflict.
-
-#### Update job
-
-```
-PUT /api/scheduling/jobs/:name
-Content-Type: application/json
-
-{"schedule": "0 10 * * *", "prompt": "Updated prompt", "delivery": "none"}
-```
-
-An update or delete touching a `type: shell` entry is refused `400 INVALID_INPUT`, before any file change, with a
-reason beginning `Shell jobs are file-only: edit scheduling.jobs in dartclaw.yaml` and naming the entry. The kind exists only by editing the config
-file — see [Scheduling § Shell jobs](scheduling.md#shell-jobs).
 
 #### Delete job
 
@@ -623,7 +628,9 @@ file — see [Scheduling § Shell jobs](scheduling.md#shell-jobs).
 DELETE /api/scheduling/jobs/:name
 ```
 
-Refused `400 INVALID_INPUT` for a `type: shell` entry, as for an update.
+Deleting a `type: shell` entry is refused `400 INVALID_INPUT`, before any file change, with a
+reason beginning `Shell jobs are file-only: edit scheduling.jobs in dartclaw.yaml` and naming the entry. The kind exists only by editing the config
+file — see [Scheduling § Shell jobs](scheduling.md#shell-jobs).
 
 ### Memory
 
@@ -680,23 +687,6 @@ preparation. A missing or out-of-scope review returns `404`. An interrupted deci
 `outcomeUnknown`. A `saved` receipt carries its commit revision and effective change count. The separate
 `search_current` field reports projection status for the current corpus.
 
-#### Get memory status
-
-```
-GET /api/memory/status
-```
-
-Returns the operator projection: `collection`, `promptIndex`, `observations`, and `index` objects.
-Counts are nullable when evidence is unavailable. Observation `usageKind` is `exact`, `lowerBound`, or `unknown`, while
-its warning is `none`, `active`, or `unknown`. The warning is informational – status never deletes observations or blocks writes by aggregate
-usage alone.
-
-The `index` object includes `memoryUnembeddedCount` and `conversationUnembeddedCount`. With hybrid search, zero means
-the corpus is fully represented by usable vectors, a positive value is the number of current chunks still missing one,
-and `null` means the count could not be read. Both are `null` when hybrid search is inactive. `health`, `reason`, and
-`action` describe the lexical memory projection; follow the action and the stopped-runtime `dartclaw rebuild-index`
-path when it is degraded.
-
 #### Read memory file
 
 ```
@@ -704,14 +694,6 @@ GET /api/memory/files/:name
 ```
 
 Returns the raw text content of a memory file (`memory`, `errors`, `learnings`, `archive`).
-
-#### Trigger prune
-
-```
-POST /api/memory/prune
-```
-
-Runs the memory pruner immediately. Returns prune results (archived, deduped, remaining).
 
 ### Search
 
@@ -932,7 +914,7 @@ X-GitHub-Event: pull_request
 X-Hub-Signature-256: sha256=<digest>
 ```
 
-When enabled, a pull request event starts the workflow named by the first trigger it matches; see [GitHub pull-request webhook](workflows.md#github-pull-request-webhook). Signature validation uses HMAC-SHA256 and invalid signatures emit `FailedAuthEvent`.
+When enabled, a pull request event starts the workflow named by the first trigger it matches; see [GitHub pull-request webhook](workflows.md#github-pull-request-webhook). Signature validation uses HMAC-SHA256 and invalid signatures are recorded in the guard audit log as `FailedAuth`.
 
 ### Tasks
 
@@ -1030,10 +1012,14 @@ Returns pending pairing codes with remaining TTL.
 POST /api/channels/:type/dm-pairing/confirm
 Content-Type: application/json
 
-{"code": "ABC12345"}
+{"code": "ABC12345", "development": true}
 ```
 
 Approves a pending pairing, adding the sender to the DM allowlist. Persists to YAML before updating runtime state.
+`development` is an optional boolean. `true` stores and applies [development access](configuration.md#channel-development-access),
+so the contact can chat and start work on the host. When it is `false` or absent the response carries
+`"development": false` and a `notice`: the contact cannot chat until the row has the grant or a bound restricted agent.
+A grant answers `409` if the config file already holds a row for that sender; edit that row instead.
 
 #### Reject pairing
 
@@ -1043,14 +1029,6 @@ Content-Type: application/json
 
 {"code": "ABC12345"}
 ```
-
-#### Pairing counts (for badge display)
-
-```
-GET /api/channels/pairing-counts
-```
-
-Returns `{"whatsapp": 0, "signal": 1, "google_chat": 0, "slack": 0}`.
 
 ### System
 
@@ -1087,7 +1065,7 @@ Global SSE stream for system-level events (e.g., `server_restart`). Separate fro
 GET /api/tasks/events
 ```
 
-Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update` (a run status change, with `runId` and `newStatus`). The `connected`, `task_status_changed` and `workflow_sidebar_update` frames carry `waitingCount`, the rail's Waiting on you count; `GET /api/tasks/sidebar-state` returns the same count as `{"waitingCount": n}`. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
+Task/dashboard clients receive JSON Server-Sent Events. Existing event types include `connected`, `task_status_changed`, `runner_state`, `project_status`, `task_progress`, `task_event`, and `workflow_sidebar_update` (a run status change, with `runId` and `newStatus`). The `connected`, `task_status_changed` and `workflow_sidebar_update` frames carry `waitingCount`, the rail's Waiting on you count. Turn wait-state updates are delivered on the same stream as `turn_wait_state`, using the same authoritative `wait_reason` and `can_cancel` semantics as `GET /api/sessions/:id/turn-status`:
 
 `runner_state` reflects coordinator lease events and currently observed runners. Worker IDs are runtime identities, not
 static pool slots; configured/effective/active/queued/cached/quarantined counts come from the same lease snapshot.
@@ -1176,7 +1154,6 @@ is an ordinary `WARNING`, so a `logging.level` above that suppresses it along wi
 | `GET /scheduling` | Scheduling status, heartbeat, job management |
 | `GET /runs` | The runs list: tasks, workflow runs and scheduled runs, waiting-on-you rows first; accepts the filter chips and **Show background runs** as query parameters |
 | `GET /runs/metrics` | The runs list's Metrics tab: per-run interventions, time and tokens over a range (PostgreSQL storage only) |
-| `GET /improvements` | The improvement inbox: proposals under **Needs review** and **Resolved** (PostgreSQL storage only) |
 | `GET /tasks` | Redirects to `/runs` |
 | `GET /workflows` | Workflow definitions and their launch forms |
 | `GET /memory` | Owner Memory Overview and scoped Reviews (`?view=reviews`) for the selected private corpus |
@@ -1203,7 +1180,7 @@ Workflow discovery and execution endpoints:
 |--------|-------|-------------|
 | `POST` | `/api/workflows/run` | Start a workflow run from a named definition |
 | `POST` | `/api/workflows/run-form` | Start a workflow run from the `/workflows` HTMX form |
-| `GET` | `/api/workflows/runs` | List workflow runs (filterable by `status` and `definition`) |
+| `GET` | `/api/workflows/runs` | List run summaries, newest first. Filter by `status` and `definition`. Page with `limit` (1–500, default 100) and `offset` (default 0). Fetch the run ID for its saved definition, outputs and worktrees. |
 | `GET` | `/api/workflows/runs/<id>` | Get a single run with step/task detail, including the provider, model and effort recorded for each step |
 | `POST` | `/api/workflows/runs/<id>/pause` | Pause a running workflow |
 | `POST` | `/api/workflows/runs/<id>/resume` | Resume a paused workflow |
@@ -1273,7 +1250,7 @@ These tools let the agent start work and produce content on the owner's behalf, 
 | `workflow_request_changes` | `run_id`, `feedback` | Send a run waiting at an approval gate back to the gate's `revise` step with `feedback` (required, not blank); the step re-runs with it and the run returns to the gate. Only gates that name a `revise` step offer it, up to `maxRevisions` rounds; `workflow_status` shows the round and the limit. Same sender rule and audit as `workflow_resume`; the audit entry carries `revision n/max`, never the feedback. |
 | `schedule_upsert` | `id`, `type` (`prompt` or `task`), exactly one of `schedule` (cron) or `at` (ISO-8601 instant), `prompt` or `task`, optional `delivery`, `model`, `effort` | Create or replace a `scheduling.jobs` entry. Schedule validation and the config write go through the same seam the scheduling API uses, and that seam loads the job into the running scheduler before the tool answers — the result reports `loaded`, not a pending restart. Under `scheduling.mutation.approval: operator` the validated write is parked instead and the result is `{"id", "pending": true, "changeId"}` with no `loaded` key; an operator settles it on the Scheduling page. An `at` job runs once and then removes its own entry. A built-in job id is refused. A `type: shell` entry is file-only: `type` accepts only `prompt` and `task`, and an upsert naming an id a shell entry already holds is refused `invalid_request`. |
 | `schedule_list` | no arguments | List configured jobs with their cron expressions, whether the running server loaded them, and whether they are paused. Jobs the runtime registers itself are listed as built-in and cannot be edited through `schedule_upsert`; a configured entry the scheduler does not hold is one it could not compose, and the log says why. A `type: shell` row reports `editable: false` — the kind is file-only. |
-| `attach_media` | `path`, optional `caption` | Send a workspace file to the owner as a media attachment. The path must resolve — after symlink resolution — inside the workspace; anything that escapes it is refused and nothing is delivered. The call sends to the owner's active direct-message sessions and skips any DM row with `domains`. The recipient cannot be chosen in the call. |
+| `attach_media` | `path`, optional `caption` | Send a workspace file to the owner as a media attachment. The path must resolve — after symlink resolution — inside the workspace; anything that escapes it is refused and nothing is delivered. The call sends to the owner's active direct-message sessions and skips any DM row with `domains`. The recipient cannot be chosen in the call. Only WhatsApp can send files: an owner reachable only on Slack, Google Chat or Signal gives the error `channel_cannot_send_files`, and a successful result lists skipped channels in `cannot_send_files`. |
 | `wiki_write` | `slug`, `title`, `body`, `sources`, optional `confidence`, `domains` | Author a wiki page through the same entry point knowledge-inbox ingestion uses, so slug containment, frontmatter emission, provenance, the sources union and the shrink floor all apply. The slug must already be lowercase words joined by hyphens. Writing over a stored page replaces its body; a replacement materially shorter than what is stored is refused. Pass a list of labels to set `domains`, omit it to keep the stored value, or pass an empty list to clear it. A channel reader with `domains` is refused for every slug. |
 
 Every refusal the tool itself makes is a tool-level error (a JSON-RPC success carrying `isError: true`) naming the reason — an invalid cron expression, a path that escapes the workspace, a missing workflow variable. JSON-RPC error codes stay with the dispatch seam's authorization and schema layers: an argument the closed schema does not name is answered with `-32602` before the tool runs.

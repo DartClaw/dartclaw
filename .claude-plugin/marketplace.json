@@ -9,7 +9,7 @@
     {
       "name": "dartclaw",
       "source": "./plugin",
-      "version": "0.32.1",
+      "version": "0.33.0",
       "description": "The skills DartClaw's workflows run, at the version of the DartClaw binary that runs them",
       "license": "MIT",
       "category": "development",

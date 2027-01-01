@@ -123,7 +123,6 @@ void main() {
         port: 3000,
         harnessFactory: _harnessFactory(),
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         stderrLine: stderr.add,
         exitFn: (code) {
           exits.add(code);

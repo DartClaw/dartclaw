@@ -143,7 +143,9 @@ class TaskToolFilterGuard extends Guard {
     if (command is! String || command.trim().isEmpty) {
       return GuardVerdict.block('Shell command is not readable while this task is read-only');
     }
-    if (!_shellIsReadOnly(command)) {
+    // The read-only proof parses POSIX syntax; PowerShell quotes, escapes and
+    // expands differently, so no PowerShell command is proven by it.
+    if (context.rawProviderToolName == 'PowerShell' || !_shellIsReadOnly(command)) {
       return GuardVerdict.block(
         'Shell command is not allowed while this task is read-only: '
         'only commands proven read-only are permitted',

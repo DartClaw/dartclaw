@@ -136,7 +136,7 @@
     <text class="name" x="568" y="289">Loop chain</text>
     <text class="mono" x="568" y="307">checkLoopPreTurn</text>
     <text class="sub" x="568" y="323">records the turn chain</text>
-    <g class="d"><text class="p1" x="36" y="650"><tspan class="b">Loop chain</tspan> · turn-chain depth first, then token velocity; a human message resets the chain</text><text class="p2" x="36" y="670">Both mechanisms fire LoopDetectedEvent; under action abort they throw LoopDetectedException and the lock is released.</text></g>
+    <g class="d"><text class="p1" x="36" y="650"><tspan class="b">Loop chain</tspan> · turn-chain depth first, then token velocity; a human message or scheduled fire resets the chain</text><text class="p2" x="36" y="670">Both mechanisms fire LoopDetectedEvent; under action abort they throw LoopDetectedException and the lock is released.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#signals-by-control"><g class="n tint k-host" id="s4">
     <rect class="box" x="782" y="266" width="192" height="88" rx="9"/>

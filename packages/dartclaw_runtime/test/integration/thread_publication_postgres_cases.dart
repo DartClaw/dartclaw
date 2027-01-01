@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -14,8 +13,7 @@ void publicationPostgresCases() {
 
   test('recovers the exact thread publication after commit and repeat delivery', () async {
     await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      final fault = _CommitFault(backend)..after = true;
+      final fault = PublicationCommitFault(backend)..after = true;
       final fixture = _fixture(fault);
       await fixture.start();
       await fixture.exchange('$sourceDecision $privateDiscussion');
@@ -31,9 +29,8 @@ void publicationPostgresCases() {
       expect(fact.values.join(' '), isNot(contains(privateDiscussion)));
       await fixture.close();
 
-      final reopened = await _reopen(namespace);
+      final reopened = await reopenPostgresBackend(backend, namespace);
       try {
-        await PostgresSchemaGate.validateCurrent(reopened, databaseIdentity: reopened.databaseIdentity);
         fixture.graph = TemporalKnowledgeGraphService(reopened);
         fixture.transactions = PostgresPublicationGraphStore(reopened);
         await fixture.start();
@@ -73,8 +70,7 @@ void publicationPostgresCases() {
 
   test('rolls back a thread publication interrupted before the canonical commit', () async {
     await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      final fault = _CommitFault(backend)..before = true;
+      final fault = PublicationCommitFault(backend)..before = true;
       final fixture = _fixture(fault);
       await fixture.start();
       await fixture.exchange(sourceDecision);
@@ -83,7 +79,7 @@ void publicationPostgresCases() {
       expect(await backend.query('SELECT id FROM kg_facts'), isEmpty);
       await fixture.close();
 
-      final reopened = await _reopen(namespace);
+      final reopened = await reopenPostgresBackend(backend, namespace);
       try {
         fixture.graph = TemporalKnowledgeGraphService(reopened);
         fixture.transactions = PostgresPublicationGraphStore(reopened);
@@ -112,13 +108,12 @@ void publicationPostgresCases() {
 
   test('fences a thread publication when evidence or authority changes before commit', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      final fault = _CommitFault(backend);
+      final fault = PublicationCommitFault(backend);
       final fixture = _fixture(fault);
       await fixture.start();
       await fixture.exchange(sourceDecision);
       final stale = await fixture.preview();
-      final admission = fault.lookup = _Pause();
+      final admission = fault.lookup = PublicationPause();
       final waiting = fixture.click(stale, confirm, thread: fixture.thread);
       await admission.entered.future.timeout(const Duration(seconds: 3));
       try {
@@ -132,7 +127,7 @@ void publicationPostgresCases() {
 
       fixture.harness.fact = correctedDecision;
       final preview = await fixture.preview();
-      final boundary = fault.seal = _Pause();
+      final boundary = fault.seal = PublicationPause();
       final before = fixture.posts.length;
       final settling = fixture.click(preview, confirm, thread: fixture.thread);
       await boundary.entered.future.timeout(const Duration(seconds: 3));
@@ -152,25 +147,18 @@ ThreadPublicationFixture _fixture(DatabaseBackend backend) => ThreadPublicationF
   transactions: PostgresPublicationGraphStore(backend),
 );
 
-Future<PostgresBackend> _reopen(String namespace) => PostgresBackend.open(
-  dsn: Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!,
-  poolSize: 2,
-  namespace: namespace,
-  credentialRef: 'DARTCLAW_TEST_POSTGRES_URL',
-);
-
-final class _CommitFault implements DatabaseBackend {
+final class PublicationCommitFault implements DatabaseBackend {
   new(this._backend);
   final DatabaseBackend _backend;
   bool before = false;
   bool after = false;
-  _Pause? lookup;
-  _Pause? seal;
+  PublicationPause? lookup;
+  PublicationPause? seal;
 
   @override
   Future<T> transaction<T>(Future<T> Function(DatabaseBackend tx) body) async {
     final result = await _backend.transaction((tx) async {
-      final value = await body(_CommitFault(tx)..seal = seal);
+      final value = await body(PublicationCommitFault(tx)..seal = seal);
       if (before) throw StateError('interrupted before commit');
       return value;
     });
@@ -201,7 +189,7 @@ final class _CommitFault implements DatabaseBackend {
   Future<void> close() => _backend.close();
 }
 
-final class _Pause {
+final class PublicationPause {
   final entered = Completer<void>();
   final release = Completer<void>();
 

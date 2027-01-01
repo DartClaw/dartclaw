@@ -8,6 +8,7 @@ import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 
 import '../restart_service.dart';
+import '../runtime/channel_development_admission.dart';
 import 'allowlist_validator.dart';
 
 sealed class ChannelAccessResult {
@@ -116,10 +117,10 @@ final class ChannelAccessService {
       return ChannelAccessRefused(404, 'NOT_FOUND', 'Channel "$type" is not configured');
     }
     var stored = entry;
-    if (add && isDm) {
-      final validationError = validateAllowlistEntry(type, entry);
+    if (add) {
+      final validationError = isDm ? validateAllowlistEntry(type, entry) : validateGroupAllowlistEntry(type, entry);
       if (validationError != null) return ChannelAccessRefused(400, 'INVALID_INPUT', validationError);
-      stored = canonicalAllowlistEntry(type, entry);
+      if (isDm) stored = canonicalAllowlistEntry(type, entry);
     }
     final key = isDm ? 'dm_allowlist' : 'group_allowlist';
     // The stored rows are the write's source for both lists: a DM controller's
@@ -182,23 +183,50 @@ final class ChannelAccessService {
     });
   }
 
-  Future<ChannelAccessResult> confirmPairing(String type, Object? codeValue) async {
+  /// Approves a pending sender. Only [development] `true` stores the grant; without it the
+  /// result carries a `notice` naming what the contact still lacks.
+  Future<ChannelAccessResult> confirmPairing(String type, Object? codeValue, {required Object? development}) async {
     final controller = controllerFor(type);
     if (controller == null) return ChannelAccessRefused(404, 'NOT_FOUND', 'Channel "$type" is not configured');
     final code = codeValue;
     if (code is! String || code.isEmpty) return const ChannelAccessRefused(400, 'INVALID_INPUT', '"code" is required');
+    if (development is! bool?) {
+      return const ChannelAccessRefused(400, 'INVALID_INPUT', '"development" must be a boolean');
+    }
+    final grant = development ?? false;
     final pairing = controller.pendingPairings.where((value) => value.code == code).firstOrNull;
     if (pairing == null) {
       return const ChannelAccessRefused(404, 'NOT_FOUND', 'Pairing code not found or expired');
     }
     final rows = await writer.readChannelAllowlist(type, 'dm_allowlist');
-    final updated = _idsOf(rows).contains(pairing.jid) ? rows : [...rows, pairing.jid];
+    final stored = _idsOf(rows).contains(pairing.jid);
+    if (stored && grant) {
+      return ChannelAccessRefused(
+        409,
+        'CONFLICT',
+        '"${pairing.jid}" already has a row in channels.$type.dm_allowlist. Set development: true there and restart.',
+      );
+    }
+    final updated = stored
+        ? rows
+        : [
+            ...rows,
+            if (grant) {'id': pairing.jid, 'development': true} else pairing.jid,
+          ];
     final failure = await _write(() => writer.writeChannelAllowlist(type, 'dm_allowlist', updated));
     if (failure != null) return failure;
     if (!controller.confirmPairing(code)) {
       return const ChannelAccessRefused(404, 'NOT_FOUND', 'Pairing code not found or expired');
     }
-    return ChannelAccessApplied({'confirmed': true, 'senderId': pairing.jid});
+    if (GroupConfigResolver.normalizeConfigKey(type) case final ChannelType channelType when grant) {
+      channelManager?.grantDmDevelopment(channelType, pairing.jid);
+    }
+    return ChannelAccessApplied({
+      'confirmed': true,
+      'senderId': pairing.jid,
+      'development': grant,
+      if (!grant) 'notice': ChannelDevelopmentAdmission.approvedWithoutDevelopment,
+    });
   }
 
   ChannelAccessResult rejectPairing(String type, Object? codeValue) {

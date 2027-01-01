@@ -129,8 +129,8 @@ class NetworkGuardConfig {
 
 /// Domain allowlisting + exfiltration pattern detection guard.
 ///
-/// Only evaluates on `beforeToolCall` for canonical `shell` and `web_fetch`
-/// tools. `web_fetch` is already canonical and intentionally remains unchanged.
+/// Only evaluates on `beforeToolCall` for canonical `shell` (its command, or
+/// the address of a Claude `Monitor` WebSocket) and `web_fetch`.
 class NetworkGuard extends Guard {
   @override
   String get name => 'network';
@@ -155,6 +155,11 @@ class NetworkGuard extends Guard {
     final allowedDomains = agentDomains == null ? config.allowedDomains : {...config.allowedDomains, ...agentDomains};
 
     if (toolName == 'shell') {
+      // Claude's Monitor opens a WebSocket in place of running a command.
+      if (toolInput.containsKey('ws')) {
+        final verdict = _evaluateWebSocket(toolInput['ws'], allowedDomains, context.agentId);
+        if (verdict != null) return verdict;
+      }
       return _evaluateBash(toolInput['command'] as String? ?? '', allowedDomains, context.agentId);
     }
 
@@ -186,6 +191,14 @@ class NetworkGuard extends Guard {
   GuardVerdict _evaluateWebFetch(String url, Set<String> allowedDomains, String? agentId) {
     if (url.isEmpty) return GuardVerdict.pass();
     return _checkUrl(url, allowedDomains, agentId) ?? GuardVerdict.pass();
+  }
+
+  GuardVerdict? _evaluateWebSocket(Object? source, Set<String> allowedDomains, String? agentId) {
+    final url = source is Map ? source['url'] : null;
+    if (url is! String || (Uri.tryParse(url)?.host ?? '').isEmpty) {
+      return GuardVerdict.block('Network blocked: WebSocket address is not readable');
+    }
+    return _checkUrl(url, allowedDomains, agentId);
   }
 
   // -------------------------------------------------------------------------

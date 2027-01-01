@@ -1,5 +1,5 @@
 /* Shared grayscale wireframe styles for the Factory Loop "Work" screens:
-   work-navigation, runs-list, run-metrics, improvement-inbox, workflow-definition.
+   work-navigation, runs-list, run-metrics, workflow-definition.
    Structure and hierarchy only. Afterglow (dev/design-system/DESIGN.md)
    is the visual target; each .anno names the canon component a region maps to. */
 * { box-sizing: border-box; }

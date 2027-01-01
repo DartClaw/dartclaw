@@ -8,11 +8,11 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show FileExecutionStore, FileTaskRepository, Task, TaskRepository, formatLocalDateTime, humanizeSpan;
-import 'package:dartclaw_core/dartclaw_core.dart' show DatabaseTaskRepository, PostgresSchemaGate;
+    show FileExecutionStore, FileTaskRepository, Task, formatLocalDateTime, humanizeSpan;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show StandaloneExecutionLease;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
-        DatabaseWorkflowRunRepository,
+        FileWorkflowRunRepository,
         WorkflowDefinition,
         WorkflowExecutionSurfaceHold,
         WorkflowRun,
@@ -20,8 +20,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         workflowCanRetry,
         workflowContextValue,
         workflowStatusLabel;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show FileWorkflowRunRepository, WorkflowRunRepository;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show StandaloneExecutionLease;
 
 import '../config_loader.dart';
 import '../connected_command_support.dart' hide truncate;
@@ -30,10 +28,6 @@ import 'workflow_run_digest.dart' show recordedWorkLocation;
 
 /// Shows workflow run status from the server or the standalone file store.
 class WorkflowStatusCommand extends WorkflowConnectedCommand {
-  final DatabaseBackendFactory? _taskBackendFactory;
-  final bool _taskBackendIsPrepared;
-  final TaskRepository Function(DatabaseBackend)? _taskRepositoryFactory;
-  final WorkflowRunRepository Function(DatabaseBackend)? _workflowRunRepositoryFactory;
   final String? _currentDirectory;
   final Map<String, String>? _environment;
 
@@ -42,20 +36,12 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
   new({
     this.standaloneOnly = false,
     super.config,
-    DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
-    TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
-    WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
     String? currentDirectory,
     Map<String, String>? environment,
     super.connection,
     super.writeLine,
     super.exitFn,
-  }) : _taskBackendFactory = taskBackendFactory,
-       _taskBackendIsPrepared = taskBackendIsPrepared,
-       _taskRepositoryFactory = taskRepositoryFactory,
-       _workflowRunRepositoryFactory = workflowRunRepositoryFactory,
-       _currentDirectory = currentDirectory,
+  }) : _currentDirectory = currentDirectory,
        _environment = environment {
     argParser
       ..addFlag('json', negatable: false, help: 'Output as JSON')
@@ -106,11 +92,6 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       env: _environment,
     );
     final config = injectedConfig ?? loadCliConfig(configPath: configPath, env: _environment);
-    if (_taskBackendFactory != null) {
-      await _runWithInjectedBackend(runId, config);
-      return;
-    }
-
     final path = config.standaloneExecutionPath;
     if (!File(path).existsSync()) {
       writeLine('No standalone workflow data found at $path. Existing PostgreSQL runs are not imported.');
@@ -124,44 +105,22 @@ class WorkflowStatusCommand extends WorkflowConnectedCommand {
       exitFn(1);
     }
     try {
-      await _printStoredRun(runId, config, FileWorkflowRunRepository(store), FileTaskRepository(store));
+      await _printStoredRun(runId, config, store);
     } finally {
       await store.close();
     }
   }
 
-  Future<void> _runWithInjectedBackend(String runId, DartclawConfig config) async {
-    final backend = await _taskBackendFactory!(config.dartclawDbPath);
-    try {
-      if (!_taskBackendIsPrepared) {
-        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: 'configured PostgreSQL database');
-      }
-      await _printStoredRun(
-        runId,
-        config,
-        _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend),
-        _taskRepositoryFactory?.call(backend) ?? DatabaseTaskRepository(backend),
-      );
-    } finally {
-      await backend.close();
-    }
-  }
-
-  Future<void> _printStoredRun(
-    String runId,
-    DartclawConfig config,
-    WorkflowRunRepository runs,
-    TaskRepository tasks,
-  ) async {
+  Future<void> _printStoredRun(String runId, DartclawConfig config, FileExecutionStore store) async {
     // Read before the run: an owner that finishes in between must not make its run look orphaned.
     final owner = await StandaloneExecutionLease.probe(config.standaloneDir);
-    final run = await runs.getById(runId);
+    final run = await FileWorkflowRunRepository(store).getById(runId);
     if (run == null) {
       writeLine('Standalone workflow run not found: $runId');
       exitFn(1);
     }
 
-    final childTasks = (await tasks.list()).where((task) => task.workflowRunId == runId).toList()
+    final childTasks = (await FileTaskRepository(store).list()).where((task) => task.workflowRunId == runId).toList()
       ..sort((a, b) => (a.stepIndex ?? 0).compareTo(b.stepIndex ?? 0));
 
     if (argResults!['json'] as bool) {

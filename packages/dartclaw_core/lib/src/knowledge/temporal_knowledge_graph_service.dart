@@ -76,25 +76,36 @@ class TemporalKnowledgeGraphService {
     final instant = asOf == null || asOf.trim().isEmpty ? DateTime.timestamp() : parseAsOf(asOf);
     final (where, args) = _entityPredicateFilter(entity, predicate, anyLabelOf);
     final facts = await _selectFacts('WHERE ${where.join(' AND ')} ORDER BY valid_from DESC, id DESC', args);
-    return facts.where((fact) => _isValidAt(fact, instant, includeInvalidated: includeInvalidated)).toList();
+    return facts.where((fact) => isValidAt(fact, instant, includeInvalidated: includeInvalidated)).toList();
   }
 
   /// Matches entity names inside a question, admitting labels before ranking.
-  /// Currently effective facts fill [limit] first. Other versions use the remaining rows.
-  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async {
+  /// Facts effective at [asOf] (default now) fill [limit] first. History fills any remaining rows.
+  Future<List<KnowledgeFact>> researchFacts(
+    String question, {
+    required int limit,
+    DomainLabels? anyLabelOf,
+    DateTime? asOf,
+  }) async {
     if (limit < 1) return const [];
     final normalized = normalizeKnowledgeEntity(question);
     return _selectFacts(
       '''
       WHERE $_entityInQuestion
       ${anyLabelOf == null ? '' : 'AND ${PostgresDomainLabels.overlap('domains')}'}
-      ORDER BY (valid_from::timestamptz <= CURRENT_TIMESTAMP
-                AND (valid_to IS NULL OR valid_to::timestamptz >= CURRENT_TIMESTAMP)
-                AND (invalidated_at IS NULL OR invalidated_at::timestamptz > CURRENT_TIMESTAMP)) DESC,
+      ORDER BY (valid_from::timestamptz <= ?::timestamptz
+                AND (valid_to IS NULL OR valid_to::timestamptz >= ?::timestamptz)
+                AND (invalidated_at IS NULL OR invalidated_at::timestamptz > ?::timestamptz)) DESC,
                char_length(entity) DESC, valid_from::timestamptz DESC, id DESC
       LIMIT ?
       ''',
-      [normalized, normalized, if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf), limit],
+      [
+        normalized,
+        normalized,
+        if (anyLabelOf != null) PostgresDomainLabels.parameter(anyLabelOf),
+        ...List.filled(3, _isoUtc(asOf ?? DateTime.timestamp())),
+        limit,
+      ],
     );
   }
 
@@ -126,7 +137,7 @@ class TemporalKnowledgeGraphService {
     if (instant == null) {
       return facts;
     }
-    final filtered = facts.where((fact) => _isValidAt(fact, instant, includeInvalidated: false));
+    final filtered = facts.where((fact) => isValidAt(fact, instant, includeInvalidated: false));
     return limit == null ? filtered.toList() : filtered.take(limit).toList();
   }
 
@@ -252,7 +263,8 @@ class TemporalKnowledgeGraphService {
 
   static String _isoUtc(DateTime value) => value.toUtc().toIso8601String();
 
-  static bool _isValidAt(KnowledgeFact fact, DateTime instant, {required bool includeInvalidated}) {
+  /// Applies the same inclusive end and exclusive invalidation rules as a graph query.
+  static bool isValidAt(KnowledgeFact fact, DateTime instant, {bool includeInvalidated = false}) {
     final asOf = instant.toUtc();
     if (_parseIso(fact.validFrom, 'valid_from').isAfter(asOf)) {
       return false;

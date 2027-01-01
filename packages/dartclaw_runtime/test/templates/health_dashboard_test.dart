@@ -121,9 +121,9 @@ void main() {
     });
 
     test('info cards emit canon card anatomy with a footer status badge', () {
-      final html = _render();
+      final html = _render(pubsubHealth: {'status': 'healthy', 'enabled': true});
 
-      // The Worker card is the first infoCard; its anatomy must run
+      // The Pub/Sub card is the first infoCard; its anatomy must run
       // header -> body -> footer, with the badge in the footer.
       final header = html.indexOf('<div class="card-header">');
       final body = html.indexOf('<div class="card-body">', header);
@@ -221,11 +221,13 @@ void main() {
       expect(html, isNot(contains('ago')));
     });
 
-    test('renders Pub/Sub card alongside the service cards', () {
+    test('the Services section shows only cards the runtime reports on', () {
       final html = _render(pubsubHealth: {'status': 'healthy', 'enabled': true, 'active_subscriptions': 1});
 
-      expect(html, contains('Storage'));
+      expect(html, contains('>Services</h2>'));
       expect(html, contains('Pub/Sub'));
+      expect(html, isNot(contains('NDJSON')));
+      expect(_render(), isNot(contains('>Services</h2>')));
     });
   });
 
@@ -288,7 +290,7 @@ void main() {
 
   group('health dashboard composition', () {
     test('the KPI row is the first content under the topbar, ahead of the services grid', () {
-      final html = _render();
+      final html = _render(pubsubHealth: {'status': 'healthy', 'enabled': true});
 
       final inner = html.indexOf('class="content-inner content-inner--wide"');
       final metrics = html.indexOf('class="metrics-grid metrics-grid-3"', inner);
@@ -304,7 +306,7 @@ void main() {
     });
 
     test('page-section headings use the canonical title tier', () {
-      final html = _render();
+      final html = _render(pubsubHealth: {'status': 'healthy', 'enabled': true});
 
       expect(html, contains('<h2 class="section-title">Services</h2>'));
       expect(html, contains('<h2 class="section-title">Guard Activity</h2>'));

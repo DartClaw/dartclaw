@@ -38,7 +38,8 @@ void main() {
       ),
       SchemaIncompatibleException(
         storeName: safeIdentity,
-        foundEpoch: '2',
+        foundEpoch: '1',
+        expectedEpoch: 2,
         differences: const ['missing table tasks'],
         action: 'Back up then reset or recreate the database.',
       ),

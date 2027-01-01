@@ -46,10 +46,11 @@ extension SessionFindingsReversal on SessionFindings {
       final approval = selected.record['approval'];
       if (approval is! Map<String, dynamic>) return _unavailableReversal;
       final approvalWitness = _receiptWitness(approval);
-      if (!await selected.corpus.hasCommitWitness(selected.review.baseCollection, approvalWitness)) {
+      if (await _witnessed(selected, approval) != true) {
         return _unavailableReversal;
       }
       if (await _savedReversal(selected, decision: decision) case final saved?) return saved;
+      if (await messages.conversations?.pendingReview(selected.review.principal) != null) return _unknownReversal;
       final inverse = _inverseEntries(approval['inverse'], selected.review.principal);
       if (inverse == null || inverse.isEmpty) return _unavailableReversal;
       final base = await _inverseBase(selected, inverse);
@@ -92,7 +93,10 @@ extension SessionFindingsReversal on SessionFindings {
     final receipt = recorded['visible'];
     final recordedDecision = recorded['decision'];
     if (receipt is! Map<String, dynamic> || recordedDecision is! String) return _unknownReversal;
-    if (!await selected.corpus.hasCommitWitness(selected.review.baseCollection, _receiptWitness(recorded))) {
+    final outcome = await _witnessed(selected, recorded);
+    if (outcome == null) return _unknownReversal;
+    if (!outcome) {
+      if (messages.conversations != null) selected.record.remove('reversal');
       return null;
     }
     final searchCurrent = await _readReview(() async => await projectionCurrent?.call(selected.source.session));

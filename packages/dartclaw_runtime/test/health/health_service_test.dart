@@ -15,15 +15,12 @@ import 'package:test/test.dart';
 void main() {
   late Directory tempDir;
   late FakeAgentHarness harness;
-  late String sessionsDir;
   late String tasksDir;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('health_test_');
     harness = FakeAgentHarness(autoTransitionState: false);
-    sessionsDir = p.join(tempDir.path, 'sessions');
     tasksDir = p.join(tempDir.path, 'tasks');
-    Directory(sessionsDir).createSync(recursive: true);
   });
 
   tearDown(() {
@@ -34,7 +31,7 @@ void main() {
     test('returns healthy status when worker is idle', () async {
       final service = HealthService(
         worker: harness,
-        sessionsDir: sessionsDir,
+        tasksDir: tasksDir,
         startedAt: DateTime.now().subtract(const Duration(seconds: 60)),
       );
 
@@ -49,7 +46,7 @@ void main() {
 
     test('returns unhealthy when worker is stopped', () async {
       harness.setState(WorkerState.stopped);
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
 
       final status = await service.getStatus();
       expect(status['status'], 'unhealthy');
@@ -57,7 +54,7 @@ void main() {
 
     test('returns degraded when worker is crashed', () async {
       harness.setState(WorkerState.crashed);
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
 
       final status = await service.getStatus();
       expect(status['status'], 'degraded');
@@ -65,7 +62,7 @@ void main() {
 
     group('Slack transport state', () {
       HealthService serviceWith(SlackHealthReporter? reporter) =>
-          HealthService(worker: harness, sessionsDir: sessionsDir)..slackReporter = reporter;
+          HealthService(worker: harness, tasksDir: tasksDir)..slackReporter = reporter;
 
       test('has no slack key while Slack is not enabled', () async {
         expect(await serviceWith(null).getStatus(), isNot(contains('slack')));
@@ -91,13 +88,8 @@ void main() {
       });
     });
 
-    test('counts session directories', () async {
-      Directory('$sessionsDir/session-1').createSync();
-      Directory('$sessionsDir/session-2').createSync();
-      // File should not be counted
-      File('$sessionsDir/not-a-session.json').writeAsStringSync('{}');
-
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+    test('counts sessions through the serving authority', () async {
+      final service = HealthService(worker: harness, tasksDir: tasksDir, countSessions: () async => 2);
 
       final status = await service.getStatus();
       expect(status['session_count'], 2);
@@ -111,7 +103,7 @@ void main() {
       File(p.join(taskTwoArtifacts.path, 'data.json')).writeAsStringSync('1234567');
       File(p.join(tasksDir, 'task-1', 'outside.txt')).writeAsStringSync('ignored');
 
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
       final status = await service.getStatus();
 
       expect(status['artifact_disk_bytes'], 12);
@@ -121,7 +113,7 @@ void main() {
       final taskArtifacts = Directory(p.join(tasksDir, 'task-1', 'artifacts'))..createSync(recursive: true);
       File(p.join(taskArtifacts.path, 'report.txt')).writeAsStringSync('hello');
 
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
 
       final firstStatus = await service.getStatus();
       File(p.join(taskArtifacts.path, 'later.txt')).writeAsStringSync('1234567');
@@ -132,7 +124,7 @@ void main() {
     });
 
     test('version is present', () async {
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
 
       final status = await service.getStatus();
       expect(status['version'], isA<String>());
@@ -167,7 +159,7 @@ void main() {
 
   group('healthHandler', () {
     test('GET /health returns JSON 200 with expected fields', () async {
-      final service = HealthService(worker: harness, sessionsDir: sessionsDir);
+      final service = HealthService(worker: harness, tasksDir: tasksDir);
 
       final handler = healthHandler(service);
       final request = Request('GET', Uri.parse('http://localhost/health'));

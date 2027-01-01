@@ -36,20 +36,18 @@ export 'src/channel_type.dart' show ChannelType;
 export 'src/container_config.dart' show ContainerConfig;
 export 'src/container_registries.dart'
     show RegistryJsonRewrite, RegistryRecord, RegistryUpstream, builtInRegistryRecords, parseRegistryRecords;
-export 'src/execution_policy.dart' show ExecutionMode, ExecutionPolicy;
+export 'src/execution_policy.dart' show ExecutionMode, ExecutionPolicy, containerSecurityProfiles;
 export 'src/session_key.dart' show SessionKey;
 export 'src/session_scope_config.dart' show SessionScopeConfig, ChannelScopeConfig, DmScope, GroupScope;
 export 'src/task_legacy_compatibility.dart'
     show
         MissingWorktreeDeclarationException,
         RetiredTaskTypeException,
-        containerSecurityProfiles,
         retiredCodingTaskType,
         retiredCodingWorktreeMessage,
         retiredTaskCategoryRefusal,
         retiredResearchTaskType,
-        retiredResearchTaskTypeMessage,
-        taskTypeStoragePlaceholder;
+        retiredResearchTaskTypeMessage;
 export 'src/workflow_step_execution.dart' show WorkflowStepExecution;
 export 'src/workflow_step_execution_repository.dart' show WorkflowStepExecutionRepository;
 
@@ -135,7 +133,6 @@ export 'src/credentials_config.dart' show CredentialEntry, CredentialExpiry, Cre
 export 'src/dartclaw_config.dart' show ConfigPathSweep, DartclawConfig;
 export 'src/domain_labels.dart' show DomainLabels;
 export 'src/duration_parser.dart' show tryParseDuration;
-export 'src/features_config.dart' show FeaturesConfig, ThreadBindingFeatureConfig;
 export 'src/gateway_config.dart' show GatewayConfig, McpClientConfig, ReloadConfig;
 export 'src/harness_config.dart' show HarnessConfig;
 export 'src/github_config.dart'
@@ -201,7 +198,6 @@ export 'src/server_config.dart' show ServerConfig;
 export 'src/session_config.dart' show SessionConfig;
 export 'src/session_maintenance_config.dart' show SessionMaintenanceConfig, MaintenanceMode;
 export 'src/task_config.dart' show TaskBudgetConfig, TaskConfig;
-export 'src/usage_config.dart' show UsageConfig;
 export 'src/workflow_config.dart'
     show
         WorkflowApprovalPolicy,

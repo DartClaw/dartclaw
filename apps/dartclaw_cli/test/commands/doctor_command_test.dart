@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../helpers/fake_exit.dart';
+import '../helpers/fake_installation_opener.dart';
 
 const _evidenceSlackConfig = r'''
 credentials:
@@ -29,12 +30,6 @@ channels:
     group_allowlist:
       - {id: C0ENG, agent: eng-helper, domains: [eng]}
 ''';
-
-Future<List<DiagnosticRow>> _databaseReady(
-  DartclawConfig _, {
-  required bool bootstrap,
-  required Map<String, String> environment,
-}) async => const [];
 
 void main() {
   late Directory root;
@@ -61,7 +56,7 @@ void main() {
   }
 
   void layout() {
-    for (final name in ['workspace', 'sessions', 'logs']) {
+    for (final name in ['workspace', 'logs']) {
       Directory(p.join(dataDir, name)).createSync(recursive: true);
     }
   }
@@ -69,14 +64,14 @@ void main() {
   Future<int> run(
     List<String> args, {
     bool realCredentials = false,
-    DatabaseReadinessCheck? databaseReadiness,
+    FakeInstallationOpener? openInstallation,
     bool containerAvailable = false,
   }) async {
     final runner = DartclawRunner()
       ..addCommand(
         DoctorCommand(
           setupChecks: SetupChecks(
-            databaseReadiness: databaseReadiness ?? _databaseReady,
+            openInstallation: openInstallation ?? FakeInstallationOpener(),
             probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: '2.1.80'),
             portFree: (_, _) async => true,
             providerVerified: realCredentials ? null : (_, _, _, {required hostExecution}) async => null,
@@ -136,7 +131,7 @@ void main() {
     expect(rows.where((r) => r['id'] == 'config.valid').any((r) => r['status'] == 'fail'), isTrue);
     expect(
       Directory(dataDir).listSync().map((entry) => p.basename(entry.path)),
-      unorderedEquals(['workspace', 'sessions', 'logs']),
+      unorderedEquals(['workspace', 'logs']),
     );
     expect(config.readAsBytesSync(), bytes);
   });
@@ -308,9 +303,7 @@ harness:
     agents:
       acp-worker:
         binary: unavailable-acp
-        topology: direct
-        model_provider: anthropic
-        verification: a0_1_goose_direct
+        runs_unguarded_on_host: true
 channels:
   slack:
     enabled: true
@@ -359,11 +352,11 @@ channels:
 ''');
       const expected = [
         r'Channel exposure: channels.signal.group_allowlist row "grp\none" has no bound agent. '
-            'Chat is refused without a restricted container agent.',
+            'Chat is refused without development: true or a restricted container agent.',
         'Channel exposure: channels.signal.group_allowlist row "grp one" has no bound agent. '
-            'Chat is refused without a restricted container agent.',
+            'Chat is refused without development: true or a restricted container agent.',
         r'Channel exposure: channels.signal.group_allowlist row "grp\u0085two" has no bound agent. '
-            'Chat is refused without a restricted container agent.',
+            'Chat is refused without development: true or a restricted container agent.',
       ];
 
       expect(await run([]), 0);
@@ -393,7 +386,8 @@ channels:
     group_access: allowlist
     group_allowlist:
       - {id: grp-eng, agent: eng-helper, domains: [eng]}
-    dm_allowlist: ["+46700000001"]
+    dm_allowlist:
+      - {id: "+46700000001", agent: eng-helper, domains: [eng]}
 ''');
 
       expect(await run([], containerAvailable: true), 0, reason: lines.join('\n'));
@@ -405,27 +399,24 @@ channels:
       expect(exposureRows(), isEmpty);
     });
 
-    test('a refused harness declaration skips exposure evaluation with its error', () async {
+    test('doctor fails for an agent that serve refuses, with no channel enabled', () async {
       layout();
       writeConfig('''
-channels:
-  signal:
-    enabled: true
-    group_allowlist: [grp-team]
 harness:
   acp:
     agents:
-      relay-agent:
+      unacknowledged-agent:
         binary: unavailable-acp
-        topology: relay
-        container_isolation_required: true
-        container_profile: workspace
 ''');
-      expect(await run(['--json']), 0, reason: lines.join('\n'));
-      final row = exposureRows().single;
-      expect(row['status'], 'skip');
-      expect(row['summary'], contains('relay-agent'));
-      expect(row['summary'], contains('container_isolation_required'));
+      expect(await run(['--json']), 1, reason: lines.join('\n'));
+      final row = (json()['checks'] as List<dynamic>).cast<Map<String, dynamic>>().singleWhere(
+        (row) => row['id'] == 'harness.registration',
+      );
+      expect(row['status'], 'fail');
+      expect(
+        (row['detail'] as List<dynamic>).single,
+        allOf(contains('unacknowledged-agent'), contains('runs_unguarded_on_host: true')),
+      );
     });
   });
 
@@ -457,7 +448,7 @@ harness:
     expect(rows.singleWhere((r) => r['id'] == 'data_dir.layout')['fixed'], isTrue);
     expect(
       Directory(dataDir).listSync().map((e) => p.basename(e.path)),
-      unorderedEquals(['credentials', 'workspace', 'sessions', 'logs']),
+      unorderedEquals(['credentials', 'workspace', 'logs']),
     );
     expect(Directory(credentialsDir).listSync().map((e) => p.basename(e.path)), ['named']);
     expect(lines.single, allOf(isNot(contains('YAML-SECRET')), isNot(contains('STORED-SECRET'))));
@@ -481,13 +472,13 @@ harness:
   test('DR04 a path collision cannot be reported as fixed', () async {
     writeConfig();
     Directory(dataDir).createSync();
-    File(p.join(dataDir, 'sessions')).writeAsStringSync('keep');
+    File(p.join(dataDir, 'logs')).writeAsStringSync('keep');
     expect(await run(['--fix', '--json']), 1);
     final rows = (json()['checks'] as List).cast<Map<String, dynamic>>();
     final row = rows.singleWhere((r) => r['id'] == 'data_dir.layout');
     expect(row['status'], 'fail');
     expect(row.containsKey('fixed'), isFalse);
-    expect(File(p.join(dataDir, 'sessions')).readAsStringSync(), 'keep');
+    expect(File(p.join(dataDir, 'logs')).readAsStringSync(), 'keep');
   });
 
   test('S04 --fix never writes when the loader rejected the config', () async {
@@ -498,22 +489,13 @@ harness:
     expect(config.readAsBytesSync(), before);
   });
 
-  test('--fix reruns PostgreSQL readiness with empty-schema bootstrap enabled', () async {
+  test('--fix initializes the installation once and then inspects it', () async {
     writeConfig();
     layout();
-    final bootstrapRequests = <bool>[];
+    final opener = FakeInstallationOpener();
 
-    expect(
-      await run(
-        ['--fix'],
-        databaseReadiness: (_, {required bootstrap, required environment}) async {
-          bootstrapRequests.add(bootstrap);
-          return const [];
-        },
-      ),
-      0,
-    );
-
-    expect(bootstrapRequests, [false, true]);
+    expect(await run(['--fix'], openInstallation: opener), 0);
+    expect(opener.initializations, [true]);
+    expect(opener.inspections, 1);
   });
 }

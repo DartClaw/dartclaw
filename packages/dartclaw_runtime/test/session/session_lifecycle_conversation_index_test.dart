@@ -24,7 +24,6 @@ void main() {
       config: config,
       eventBus: EventBus(),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       exitFn: (code) => throw StateError('unexpected exit $code'),
@@ -42,23 +41,16 @@ void main() {
 
   test('keeps internal origin excluded after archive and rebuild', () async {
     final priorChat = await storage.sessions.getOrCreateByKey(
-      SessionKey.groupShared(channelType: 'slack', groupId: 'legacy-group'),
+      SessionKey.groupShared(channelType: 'slack', groupId: 'prior-group'),
       type: SessionType.channel,
     );
     final unknown = await storage.sessions.createSession(type: SessionType.archive);
-    final legacyResumed = await storage.sessions.createSession(
-      channelKey: SessionKey.logicalAgentSession(agentId: 'research', conversationId: 'legacy-resumed'),
-    );
-    final legacyResumedFile = File(p.join(config.sessionsDir, legacyResumed.id, 'meta.json'));
-    final legacyResumedMetadata = jsonDecode(legacyResumedFile.readAsStringSync()) as Map<String, dynamic>;
-    legacyResumedMetadata.remove('originType');
-    legacyResumedFile.writeAsStringSync(jsonEncode(legacyResumedMetadata));
     final internal = [
       for (final type in [SessionType.logicalAgent, SessionType.cron, SessionType.task])
         await storage.sessions.createSession(type: type),
     ];
     final originals = <String, Message>{};
-    for (final session in [priorChat, unknown, legacyResumed, ...internal]) {
+    for (final session in [priorChat, unknown, ...internal]) {
       originals[session.id] = await storage.messages.insertMessage(
         sessionId: session.id,
         role: 'assistant',
@@ -67,10 +59,6 @@ void main() {
     }
     await storage.sessions.updateSessionType(priorChat.id, SessionType.archive);
     for (final session in [priorChat, unknown, ...internal]) {
-      final legacyFile = File(p.join(config.sessionsDir, session.id, 'meta.json'));
-      final legacy = jsonDecode(legacyFile.readAsStringSync()) as Map<String, dynamic>;
-      legacy.remove('originType');
-      legacyFile.writeAsStringSync(jsonEncode(legacy));
       _ageSession(config.sessionsDir, session.id);
     }
 
@@ -84,7 +72,6 @@ void main() {
       ),
       activeChannelKeys: const {},
       activeJobIds: const {},
-      sessionsDir: config.sessionsDir,
     );
     final report = await maintenance.run();
     expect(report.actions.map((action) => action.sessionId), unorderedEquals([internal[0].id, internal[1].id]));
@@ -98,7 +85,7 @@ void main() {
       messages: storage.messages,
     ).rebuild(storage.conversationIndex);
     await _expectIds(storage, 'originneedle', expected);
-    for (final session in [unknown, legacyResumed, ...internal]) {
+    for (final session in [unknown, ...internal]) {
       expect((await storage.messages.getMessages(session.id)).single.id, originals[session.id]!.id);
     }
     await storage.sessions.updateSessionType(internal.first.id, SessionType.user);
@@ -151,12 +138,10 @@ void main() {
         mode: MaintenanceMode.enforce,
         pruneAfterDays: 30,
         maxSessions: 0,
-        maxDiskMb: 0,
         cronRetentionHours: 0,
       ),
       activeChannelKeys: const {},
       activeJobIds: const {},
-      sessionsDir: config.sessionsDir,
     );
 
     final report = await maintenance.run();

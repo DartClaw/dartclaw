@@ -96,27 +96,19 @@ class RunOrigin {
   ///
   /// A null [json] reads as [unknown]. A non-null value that is not a map of the known shape, or names an unlisted
   /// surface, throws a [FormatException] rather than inventing provenance.
-  /// [allowLegacyTaskOrigin] accepts the old task shape with a channel type, recipient and session key but no surface.
-  factory fromJson(Object? json, {bool allowLegacyTaskOrigin = false}) {
+  factory fromJson(Object? json) {
     if (json == null) return unknown;
     if (json is! Map) throw FormatException('Run origin must be a JSON object, got ${json.runtimeType}');
-    final legacy = allowLegacyTaskOrigin && !json.containsKey('surface');
-    final surface = json[legacy ? 'channelType' : 'surface'];
-    if (surface is! String ||
-        (!legacy && !_nonChannelSurfaces.contains(surface) && !_channelSurfaces.contains(surface))) {
+    final surface = json['surface'];
+    if (surface is! String || (!_nonChannelSurfaces.contains(surface) && !_channelSurfaces.contains(surface))) {
       throw FormatException('Unknown run origin surface: $surface');
-    }
-    final recipientId = _optionalString(json, 'recipientId');
-    final sessionKey = _optionalString(json, 'sessionKey');
-    if (legacy && (recipientId == null || sessionKey == null)) {
-      throw const FormatException('Legacy task origin requires a recipient and session key');
     }
     return RunOrigin(
       surface: surface,
       channelType: _optionalString(json, 'channelType'),
-      recipientId: recipientId,
+      recipientId: _optionalString(json, 'recipientId'),
       threadId: _optionalString(json, 'threadId'),
-      sessionKey: sessionKey,
+      sessionKey: _optionalString(json, 'sessionKey'),
       senderId: _optionalString(json, 'senderId'),
       starter: _optionalString(json, 'starter'),
       requestId: _optionalString(json, 'requestId'),

@@ -17,6 +17,7 @@ import 'turn_completion.dart';
 
 part 'session_findings_publication.dart';
 part 'session_findings_contract.dart';
+part 'session_findings_postgres.dart';
 part 'session_findings_review.dart';
 part 'session_findings_reversal.dart';
 
@@ -71,14 +72,15 @@ final class SessionFindings {
       final scopeKey = source.scope ?? 'personal';
       final cursor = (previous['cursors'] as Map?)?[scopeKey] as int? ?? 0;
       final requested = scheduled ? cursor : after;
-      var rangeBased = scheduled;
+      var rangeBased = scheduled || messages.conversations != null;
       var originals = await _originals(
         source,
-        after: scheduled ? cursor : null,
+        after: rangeBased ? requested ?? 0 : null,
+        recent: rangeBased && requested == null,
         through: through,
         stillReading: stillRunning,
       );
-      if (!scheduled && !originals.completeAfter) {
+      if (!rangeBased && !originals.completeAfter) {
         try {
           originals = await _originals(
             source,
@@ -202,17 +204,20 @@ final class SessionFindings {
             reviewId = matching?['id'] as String?;
             if (reviewId != null) {
               final priorPosition = matching!['reviewed_position'] as int;
-              final proof = await _originals(source, after: matching['position'] as int?, through: priorPosition);
+              final opened = await _read(source, selectedId: reviewId);
+              final existing = _storedReview(opened, reviewId);
+              if (existing == null || opened['generation'] != store['generation']) return null;
+              final proof = await _originals(source, after: existing['position'] as int?, through: priorPosition);
               // A new requested review may refresh a stale preview. A review that settled while this
               // request was running keeps one identity for overlapping evidence.
               final refresh = !scheduled && priorPosition < last && _section(previous, 'reviews').containsKey(reviewId);
-              if (refresh || !_covers((matching['versions'] as Map).cast<String, String>(), proof)) {
+              if (refresh || !_covers((existing['versions'] as Map).cast<String, String>(), proof)) {
                 final decision = await _approvalReceipt((
                   source: source,
                   corpus: corpus!,
                   store: store,
-                  record: matching,
-                  review: PrivateFindingsReview.fromJson(matching),
+                  record: existing,
+                  review: PrivateFindingsReview.fromJson(existing),
                 ));
                 if (decision == null) {
                   reviews.remove(reviewId);
@@ -237,6 +242,7 @@ final class SessionFindings {
                   changes: values.changes,
                 ).toJson(),
                 'evidence': evidence.set,
+                if (messages.conversations != null) 'member_digests': evidence.members.toList(),
                 'created_at': DateTime.now().toUtc().toIso8601String(),
                 'summary_id': id,
                 'included_ids': comparison.entries.map((entry) => entry.id).toList(),
@@ -272,6 +278,7 @@ final class SessionFindings {
         summaries[id] = {
           'created_at': DateTime.now().toUtc().toIso8601String(),
           'scope': scopeKey,
+          if (comparison != null) 'base_collection': comparison.index.metadata.collectionId,
           'versions': versions,
           'summary': summary.toJson(),
           'position': ?rangeStart,
@@ -314,6 +321,11 @@ final class SessionFindings {
 
   /// Recent senders are route candidates. The current channel owner must authorize them before a scan.
   Future<Iterable<String>> recentSenders(String id, {required bool Function() stillReading}) async {
+    const capacity = 12;
+    if (messages.conversations case final store?) {
+      if (!stillReading()) return const [];
+      return store.recentSenders(id, (await sessions.getConversationState(id)).lifetime, capacity);
+    }
     final senders = <String>{};
     await for (final message in messages.scanMessages(id, maxBytes: findingsTranscriptScanBytes)) {
       if (!stillReading()) break;
@@ -321,7 +333,7 @@ final class SessionFindings {
       if (message.role == 'user' && sender is String) {
         senders.remove(sender);
         senders.add(sender);
-        if (senders.length > 12) senders.remove(senders.first);
+        if (senders.length > capacity) senders.remove(senders.first);
       }
     }
     return senders.toList().reversed;
@@ -403,9 +415,10 @@ final class SessionFindings {
     final review = selected.review;
     if (messageId != null && !review.changes.any((change) => change.sources.contains(messageId))) return null;
     final originals = await _reviewOriginals(selected);
-    final latest = await _source(id, null);
+    final latest = await _reviewSource(id);
     if (originals == null ||
-        jsonEncode(_storedReview(await _read(selected.source), reviewId)) != jsonEncode(selected.record) ||
+        jsonEncode(_storedReview(await _read(selected.source, selectedId: reviewId), reviewId)) !=
+            jsonEncode(selected.record) ||
         !_sameReviewDestination(selected, latest)) {
       return null;
     }
@@ -429,8 +442,13 @@ final class SessionFindings {
   ) async {
     final source = await _source(id, provenance);
     if (source == null) return null;
-    final record = _section(await _read(source), 'summaries')[summaryId] as Map<String, dynamic>?;
+    final record =
+        _section(await _read(source, selectedId: summaryId), 'summaries')[summaryId] as Map<String, dynamic>?;
     if (record == null || record['scope'] != (source.scope ?? 'personal')) return null;
+    if (messages.conversations != null && source.principal != null) {
+      final collection = record['base_collection'];
+      if (collection is! String || corpusFor(source.session)?.matchesReviewCollection(collection) != true) return null;
+    }
     final originals = await _originals(
       source,
       after: record['position'] as int?,
@@ -443,9 +461,16 @@ final class SessionFindings {
     return (source, record, originals);
   }
 
-  Future<_Source?> _source(String id, TurnProvenance? provenance) async {
+  /// A memory proposal outlives archiving, so its review opens an archived source. Nothing else does.
+  Future<_Source?> _reviewSource(String id) => _source(id, null, archived: true);
+
+  static bool _isArchived(_Source source) => source.session.type == SessionType.archive;
+
+  Future<_Source?> _source(String id, TurnProvenance? provenance, {bool archived = false}) async {
     final session = await sessions.getSession(id);
-    if (session == null || !session.hasSearchableOrigin || session.type == SessionType.archive) return null;
+    if (session == null || !session.hasSearchableOrigin || session.type == SessionType.archive && !archived) {
+      return null;
+    }
     final state = await sessions.getConversationState(id);
     if (state.clearing) return null;
     final audience = ConversationMemoryAudience.resolve(session, provenance);
@@ -467,11 +492,12 @@ final class SessionFindings {
     int? through,
     bool Function()? stillReading,
   }) async {
-    final current = await _source(source.session.id, provenance);
+    final archived = _isArchived(source);
+    final current = await _source(source.session.id, provenance, archived: archived);
     if (current == null || !_sameSource(source, current, context: context)) return null;
     final originals = await _originals(current, after: after, through: through, stillReading: stillReading);
     return _covers(versions, originals) &&
-            _sameSource(source, await _source(source.session.id, provenance), context: context)
+            _sameSource(source, await _source(source.session.id, provenance, archived: archived), context: context)
         ? originals
         : null;
   }
@@ -508,8 +534,22 @@ final class SessionFindings {
           stillReading: stillReading,
         );
 
-  Future<Map<String, dynamic>> _read(_Source source) async =>
-      await sessions.readConversationArtifact(source.session.id, source.state.lifetime, _kind) ?? {};
+  Future<Map<String, dynamic>> _read(_Source source, {String? selectedId}) async {
+    final id = source.session.id;
+    final lifetime = source.state.lifetime;
+    if (messages.conversations case final store?) {
+      return await store.artifact<Map<String, dynamic>>(
+            id,
+            lifetime,
+            _kind.name,
+            (data) async => data[_kind.name] as Map<String, dynamic>,
+            selectedId: selectedId,
+            archived: _isArchived(source),
+          ) ??
+          {};
+    }
+    return await sessions.readConversationArtifact(id, lifetime, _kind) ?? {};
+  }
 
   static Map<String, dynamic> _section(Map<String, dynamic> store, String name) =>
       Map.of(store[name] as Map<String, dynamic>? ?? const {});

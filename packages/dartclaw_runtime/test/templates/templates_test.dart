@@ -62,7 +62,6 @@ void main() {
       expect(html, contains('class="well well-content channel-sub-card"'));
       expect(RegExp('class="well well-content channel-sub-card').allMatches(html), hasLength(4));
       expect(html, isNot(contains('class="well channel-sub-card"')));
-      expect(html, contains('id="channel-restart-banner" class="banner banner-warning" hidden'));
       expect(html, contains('class="identicon" aria-hidden="true" data-identicon-id="whatsapp"'));
     });
 

@@ -23,21 +23,21 @@ export 'src/storage/index_rebuild_target.dart'
     show IndexRebuildTarget, TransactionalRebuildTarget, IndexReconcileTransition;
 export 'src/storage/database_agent_execution_repository.dart' show DatabaseAgentExecutionRepository;
 export 'src/storage/database_execution_repository_transactor.dart' show DatabaseExecutionRepositoryTransactor;
-export 'src/storage/postgres_backend_factory.dart' show postgresBackendFactory;
+export 'src/storage/postgres_conversations.dart'
+    show ConversationAdmissionRecord, ConversationSettlementRecord, PostgresConversations, ProviderOperation;
+export 'src/storage/postgres_attachments.dart' show PostgresAttachments;
 export 'src/storage/postgres_backend.dart' show PostgresBackend, PostgresInterlock, PostgresStorageMessages;
 export 'src/storage/postgres_connection_posture.dart' show PostgresConnectionPosture, evaluatePostgresConnectionPosture;
-export 'src/storage/postgres_schema_gate.dart' show PostgresSchemaGate;
+export 'src/storage/postgres_schema_gate.dart' show PostgresInstallation, PostgresSchemaGate;
 export 'src/storage/postgres_provisioner.dart'
     show PostgresAdminConnection, PostgresProvisioner, PostgresProvisioning, postgresAdminUrlEnvVar;
 export 'src/storage/postgres_dispatch_policy.dart'
     show PostgresDispatchAttempt, PostgresDispatchPolicy, PostgresServerFailure;
 export 'src/storage/schema_identity.dart' show SchemaColumn, SchemaIdentity, SchemaIndex, SchemaTable;
-export 'src/storage/database_goal_repository.dart' show DatabaseGoalRepository;
 export 'src/storage/database_task_repository.dart' show DatabaseTaskRepository;
 export 'src/storage/database_workflow_step_execution_repository.dart' show DatabaseWorkflowStepExecutionRepository;
 export 'src/storage/file_execution_store.dart' show FileExecutionStore;
 export 'src/storage/file_task_repository.dart' show FileTaskRepository;
-export 'src/storage/file_goal_repository.dart' show FileGoalRepository;
 export 'src/storage/file_agent_execution_repository.dart' show FileAgentExecutionRepository;
 export 'src/storage/file_workflow_step_execution_repository.dart' show FileWorkflowStepExecutionRepository;
 export 'src/storage/turn_state_store.dart' show TurnStateStore, openTurnStateStore;
@@ -47,25 +47,16 @@ export 'src/storage/review_feedback_repository.dart' show ReviewFeedbackFilter, 
 export 'src/storage/prompt_job_run.dart'
     show PromptJobRun, PromptJobRunDetails, PromptJobOutcome, PromptJobRunFilter, PromptJobRunStatus;
 export 'src/storage/prompt_job_run_repository.dart' show PromptJobRunRepository;
-export 'src/improvement/improvement_proposal.dart'
-    show
-        CitedRun,
-        CitedRunKind,
-        HeldBackPattern,
-        ImprovementProposal,
-        ImprovementProposalKind,
-        ImprovementProposalState,
-        ImprovementSignal,
-        ImprovementSignalKind,
-        ProposalTarget,
-        ProposalTargetKind,
-        SignalSupply,
-        normalizePattern;
-export 'src/storage/improvement_proposal_repository.dart' show ImprovementProposalRepository;
 export 'src/storage/task_event_service.dart' show TaskEventService;
 export 'src/storage/turn_trace_service.dart' show TaskSessionTokens, TurnTraceService, TraceQueryResult;
 export 'src/storage/session_service.dart'
-    show ChannelDmRoute, ConversationArtifact, ConversationRevisionMismatch, SessionService, SessionServiceObserver;
+    show
+        ChannelDmRoute,
+        CronRetention,
+        ConversationArtifact,
+        ConversationRevisionMismatch,
+        SessionService,
+        SessionServiceObserver;
 export 'src/storage/uuid_validation.dart' show isValidUuid;
 export 'src/storage/message_service.dart' show MessageService, MessageServiceObserver, MessageIdentityConflict;
 export 'src/storage/conversation_state.dart'
@@ -80,9 +71,13 @@ export 'src/storage/conversation_state.dart'
         ConversationAttachmentManifest,
         ConversationSubmissionClaim,
         ConversationState,
+        ConversationInboxSummary,
+        ConversationAttentionView,
+        ConversationSubmissionOutcome,
         EffectiveConversationContext,
         SessionContextTelemetry,
         ContextMeasurementAvailability;
+export 'src/storage/schedule_fires.dart' show ScheduleFires, ScheduleFire;
 export 'src/storage/kv_service.dart' show KvService;
 export 'src/storage/atomic_write.dart'
     show
@@ -110,6 +105,17 @@ export 'src/search/wiki_search_source.dart' show WikiSearchSource, WikiSearchSca
 export 'src/search/composed_search_backend.dart' show ComposedSearchBackend, SearchIndexHealthProbe;
 
 // Knowledge persistence
+export 'src/knowledge/knowledge_imports.dart' show KnowledgeImports, ImportStatus, ImportObservation;
+export 'src/knowledge/wiki_page_store.dart'
+    show
+        WikiMergeMode,
+        WikiPageMerge,
+        WikiPageMergeRefused,
+        WikiPageOutcome,
+        WikiPageStore,
+        WikiPageUnreadable,
+        WikiPageWrite,
+        normalizeWhitespace;
 export 'src/knowledge/evidence_drop.dart' show EvidenceDrop;
 export 'src/knowledge/evidence_locator.dart' show EvidenceLocator;
 export 'src/knowledge/evidence_record.dart' show EvidenceRecord, EvidenceRecordInput;
@@ -144,6 +150,7 @@ export 'src/bridge/bridge_events.dart'
         CompactionCompletedBridgeEvent;
 
 // Channel interfaces
+export 'src/channel/channel_claims.dart' show ChannelClaims, ChannelDispatch, RepeatedIngress;
 export 'src/channel/channel.dart'
     show Channel, ChannelAttachment, ChannelMessage, ChannelResponse, sourceMessageIdMetadataKey, threadIdMetadataKey;
 export 'src/channel/channel_feedback.dart'
@@ -175,7 +182,8 @@ export 'src/channel/turn_progress_event.dart'
         StatusTickProgressEvent,
         TurnStallProgressEvent;
 export 'src/channel/message_deduplicator.dart' show MessageDeduplicator;
-export 'src/channel/thread_binding.dart' show ThreadBinding, ThreadBindingKind, ThreadBindingStore;
+export 'src/channel/run_thread_binding.dart' show RunThreadBinding, RunThreadBindingStore;
+export 'src/channel/thread_participation.dart' show ThreadParticipation;
 export 'src/channel/channel_run_approval.dart'
     show
         ChannelRunApprovalAction,
@@ -196,7 +204,6 @@ export 'src/channel/channel_run_approval.dart'
         runRequestChangesSubmitActionId;
 export 'src/channel/threaded_notifications.dart'
     show ChannelNotification, ChannelNotificationAction, ChannelNotificationKind, ThreadedNotifications, ThreadedPost;
-export 'src/channel/thread_binding_lifecycle_manager.dart' show ThreadBindingLifecycleManager;
 export 'src/channel/sidecar_process_manager.dart' show SidecarProcessManager;
 
 // Shared channel DM access
@@ -300,8 +307,6 @@ export 'src/harness/tool_result.dart' show ToolResult, ToolResultError, ToolResu
 
 export 'src/memory/memory_file_service.dart' show MemoryFileService;
 export 'src/memory/memory_resource_limits.dart' show MemoryResourceLimits, MemoryResourceLimitException;
-export 'src/memory/memory_entry.dart' show MemoryEntry;
-export 'src/memory/memory_entry_parser.dart' show parseMemoryEntries;
 export 'src/memory/canonical_memory.dart'
     show
         canonicalMemoryFormatVersion,
@@ -338,8 +343,6 @@ export 'src/memory/memory_corpus_service.dart'
         MemoryCorpusManifest,
         MemoryCorpusStatusSnapshot,
         MemoryCorpusChange,
-        MemoryCorpusFileMutation,
-        MemoryCorpusMutation,
         MemoryCorpusSimulatedCrash,
         MemoryCorpusService;
 
@@ -364,12 +367,10 @@ export 'src/agents/logical_agent_session_service.dart'
 export 'src/agents/tool_policy_cascade.dart' show ToolPolicyCascade, ToolPolicyGuard;
 
 // Tasks
-export 'src/task/goal.dart' show Goal;
-export 'src/task/goal_repository.dart' show GoalRepository;
 export 'src/task/review_feedback.dart'
     show ReviewFeedback, ReviewFeedbackResolution, ReviewResolver, ReviewResolverKind, systemReviewResolver;
 export 'src/task/run_origin.dart' show RunOrigin;
-export 'src/task/task.dart' show Task, TaskLegacyRefusal;
+export 'src/task/task.dart' show Task;
 export 'src/task/task_artifact.dart' show ArtifactKind, TaskArtifact;
 export 'src/task/task_event.dart' show TaskEvent, TaskEventKind;
 export 'src/task/task_repository.dart' show TaskRepository;
@@ -410,14 +411,10 @@ export 'src/events/dartclaw_event.dart'
         SessionLifecycleEvent,
         SessionCreatedEvent,
         SessionEndedEvent,
-        AgentExecutionEvent,
-        AgentExecutionStatusChangedEvent,
         TaskLifecycleEvent,
         TaskStatusChangedEvent,
         TaskReviewReadyEvent,
         ContainerLifecycleEvent,
-        ContainerStartedEvent,
-        ContainerStoppedEvent,
         ContainerCrashedEvent,
         ContentClassifierFailureEvent,
         CredentialHealthChangedEvent,
@@ -426,8 +423,6 @@ export 'src/events/dartclaw_event.dart'
         RunnerStateChangedEvent,
         LoopDetectedEvent,
         EmergencyStopEvent,
-        OutboundMcpGovernanceEvent,
-        ContextResearchMetricsEvent,
         ProjectLifecycleEvent,
         ProjectStatusChangedEvent,
         TurnWaitStateChangedEvent,
@@ -438,22 +433,17 @@ export 'src/events/dartclaw_event.dart'
         LoopIterationCompletedEvent,
         MapIterationCompletedEvent,
         MapStepCompletedEvent,
-        WorkflowSerializationEnactedEvent,
-        StepSkippedEvent,
         ParallelGroupCompletedEvent,
         WorkflowApprovalRequestedEvent,
         WorkflowApprovalResolvedEvent,
         WorkflowBudgetWarningEvent,
         WorkflowLifecycleEvent,
-        WorkflowCliStallEvent,
         WorkflowCliTurnProgressEvent,
         WorkflowRunStatusChangedEvent,
         WorkflowStepCompletedEvent,
         CompactionLifecycleEvent,
         CompactionStartingEvent,
         CompactionCompletedEvent,
-        CompactionCaptureEvent,
-        CompactionCaptureStatus,
         ScheduledJobFailedEvent;
 
 export 'src/worker/worker_state.dart' show WorkerState;

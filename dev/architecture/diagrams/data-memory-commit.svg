@@ -130,7 +130,7 @@
     <text class="mono" x="260" y="175">.dartclaw-memory-</text>
     <text class="mono" x="260" y="191">transaction.json</text>
     <text class="sub" x="260" y="207">revisions, proof digest</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">journal</tspan> · written atomically only after every stage and backup file exists: collectionId, base and target revision and fingerprint, entries</text><text class="p2" x="36" y="722">It can carry an approval or reversal digest. Protected values and receipts stay in session storage.</text></g>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">journal</tspan> · written atomically only after every stage and backup file exists: collectionId, base and target revision and fingerprint, entries</text><text class="p2" x="36" y="722">It can carry an approval or reversal digest. PostgreSQL holds protected values in review_operations.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n solid k-host" id="replace">
     <rect class="box" x="412" y="134" width="176" height="96" rx="9"/>
@@ -148,7 +148,7 @@
     <text class="mono" x="640" y="175">.dartclaw-memory-</text>
     <text class="mono" x="640" y="191">corpus.json</text>
     <text class="sub" x="640" y="207">digests, decision proof</text>
-    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">manifest</tspan> · the manifest is rewritten after the members: revision, fingerprint, member digests and record ids</text><text class="p2" x="36" y="722">The manifest retains decision proof. Markdown can rebuild member metadata. Only the digest proves a decision.</text></g>
+    <g class="d"><text class="p1" x="36" y="702"><tspan class="b">manifest</tspan> · the manifest is rewritten after the members: revision, fingerprint, member digests and record ids</text><text class="p2" x="36" y="722">The manifest retains decision proof. Markdown can rebuild member metadata. A verified rollback has its own witness.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n tint k-host" id="cleanup">
     <rect class="box" x="792" y="134" width="176" height="96" rx="9"/>

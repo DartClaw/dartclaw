@@ -44,13 +44,13 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
   @override
   Future<bool> verify(String? authHeader) async {
     if (authHeader == null || !authHeader.startsWith('Bearer ')) {
-      _log.warning('JWT verification failed: missing or invalid Authorization header');
+      _log.fine('JWT verification failed: missing or invalid Authorization header');
       return false;
     }
 
     final token = authHeader.substring('Bearer '.length).trim();
     if (token.isEmpty) {
-      _log.warning('JWT verification failed: empty bearer token');
+      _log.fine('JWT verification failed: empty bearer token');
       return false;
     }
 
@@ -58,7 +58,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
       final decoded = JWT.decode(token);
       final kid = decoded.header?['kid'];
       if (kid is! String || kid.isEmpty) {
-        _log.warning('JWT verification failed: missing key id');
+        _log.fine('JWT verification failed: missing key id');
         return false;
       }
 
@@ -71,7 +71,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
       final certs = await _fetchCerts(isOidc: isOidc);
       final key = certs[kid];
       if (key == null) {
-        _log.warning('JWT verification failed: unknown key id "$kid"');
+        _log.fine('JWT verification failed: unknown key id "$kid"');
         return false;
       }
 
@@ -85,7 +85,7 @@ class GoogleChatJwtVerifier implements core.GoogleJwtVerifier {
       _verifyModeSpecificClaims(verified.payload);
       return true;
     } catch (error) {
-      _log.warning('JWT verification failed: $error');
+      _log.fine('JWT verification failed: $error');
       return false;
     }
   }

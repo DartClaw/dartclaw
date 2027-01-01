@@ -10,8 +10,6 @@ import 'package:dartclaw_runtime/src/config/config_load.dart';
 import 'package:dartclaw_runtime/src/conversation/turn_completion.dart';
 import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/governance/pause_controller.dart';
-import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
-import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
 import 'package:dartclaw_runtime/src/runtime/feedback_observer_factory.dart';
@@ -31,7 +29,6 @@ import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
-import '../mcp/mcp_test_support.dart';
 import 'channel_wiring_test_support.dart';
 
 void main() {
@@ -583,9 +580,6 @@ void main() {
 data_dir: ${tempDir.path}
 container:
   enabled: true
-features:
-  thread_binding:
-    enabled: true
 channels:
   debounce_window_ms: 0
   signal:
@@ -755,9 +749,9 @@ agent:
     });
 
     const thread = '1732190400.000100';
-    const boundTaskId = 'bound-task';
+    const taskId = 'release-task';
     const reader = AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG');
-    final boundReply = ChannelMessage(
+    final threadReply = ChannelMessage(
       channelType: ChannelType.slack,
       senderJid: 'U0ANA',
       groupJid: 'C0ENG',
@@ -765,29 +759,8 @@ agent:
       metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
     );
 
-    Future<void> reloadLegacyBinding(String taskSessionId) async {
-      final now = DateTime.utc(2025).toIso8601String();
-      await File(p.join(tempDir.path, 'thread-bindings.json')).writeAsString(
-        jsonEncode([
-          {
-            'channelType': 'slack',
-            'threadId': 'C0ENG:$thread',
-            'taskId': boundTaskId,
-            'sessionKey': taskSessionId,
-            'createdAt': now,
-            'lastActivity': now,
-          },
-        ]),
-      );
-      await channels.taskThreadBindingStore!.load();
-    }
-
-    for (final (caseName, inReview, legacyBinding) in [
-      ('a reloaded binding to a task in review', true, true),
-      ('an explicit binding to a task in review', true, false),
-      ('an explicit binding to a queued task', false, false),
-    ]) {
-      test('$caseName keeps Slack thread history and reader', () async {
+    for (final (caseName, inReview) in [('a task in review', true), ('a queued task', false)]) {
+      test('a reply in the thread $caseName came from keeps Slack thread history and reader', () async {
         final manager = channels.channelManager!;
         final (:api, :primary, :provider, :turnManager, :exchange) = slackBindingTurnFixture(
           storage: storage,
@@ -795,18 +768,15 @@ agent:
           workspaceDir: p.join(tempDir.path, 'workspace'),
           policyResolver: policyResolver,
         );
-        final channelKey = manager.deriveSessionKey(boundReply);
+        final channelKey = manager.deriveSessionKey(threadReply);
         channelTurns = turnManager;
         addTearDown(channelTurns.executions.dispose);
 
         final taskSession = inReview
-            ? await storage.sessions.getOrCreateByKey(
-                SessionKey.taskSession(taskId: boundTaskId),
-                type: SessionType.task,
-              )
+            ? await storage.sessions.getOrCreateByKey(SessionKey.taskSession(taskId: taskId), type: SessionType.task)
             : null;
         await storage.taskService.create(
-          id: boundTaskId,
+          id: taskId,
           title: 'Release notes',
           description: 'Check the release notes.',
           sessionId: taskSession?.id,
@@ -816,46 +786,26 @@ agent:
             channelType: 'slack',
             sessionKey: channelKey,
             recipientId: 'C0ENG',
+            threadId: 'C0ENG:$thread',
             admittingRow: reader,
           ),
         );
         if (taskSession != null) {
-          await storage.taskService.transition(boundTaskId, TaskStatus.running);
-          await storage.taskService.transition(boundTaskId, TaskStatus.review);
+          await storage.taskService.transition(taskId, TaskStatus.running);
+          await storage.taskService.transition(taskId, TaskStatus.review);
           await storage.messages.insertMessage(
             sessionId: taskSession.id,
             role: 'assistant',
             content: 'Private task output',
           );
         }
-        if (legacyBinding) {
-          await reloadLegacyBinding(taskSession!.id);
-        } else {
-          final handler = McpProtocolHandler()
-            ..registerTool(
-              TaskBindTool(
-                tasks: storage.taskService,
-                bindings: channels.taskThreadBindingStore,
-                channels: manager,
-                isAdmin: (_) => true,
-              ),
-            );
-          final bound = toolResult(
-            await callTool(
-              handler,
-              'task_bind',
-              arguments: {'task_id': boundTaskId, 'channel_type': 'slack', 'thread_id': 'C0ENG:$thread'},
-            ),
-          );
-          expect(resultPayload(bound)['created'], isTrue);
-        }
         final earlier = await exchange(
           ChannelMessage(
             channelType: ChannelType.slack,
-            senderJid: boundReply.senderJid,
-            groupJid: boundReply.groupJid,
+            senderJid: threadReply.senderJid,
+            groupJid: threadReply.groupJid,
             text: 'Earlier channel discussion',
-            metadata: boundReply.metadata,
+            metadata: threadReply.metadata,
           ),
         );
         final channelSession = (await storage.sessions.getByKey(channelKey))!;
@@ -866,9 +816,8 @@ agent:
           (originals.first.id, earlier.turnId, TurnStatus.completed),
         );
         expect(completion.channelReplayScope, isA<String>());
-        final before = channels.taskThreadBindingStore!.lookupByThread('slack', 'C0ENG:$thread')!.lastActivity;
 
-        final turn = await exchange(boundReply);
+        final turn = await exchange(threadReply);
 
         expect(api.posts.last.text, 'reply');
         expect(api.posts.last.threadTs, thread);
@@ -888,7 +837,7 @@ agent:
         expect(provider.lastMessages!.map((entry) => entry['content']), [
           allOf(contains('U0ANA'), endsWith('\nEarlier channel discussion')),
           'reply',
-          allOf(contains(boundReply.text), contains(boundTaskId)),
+          allOf(contains('U0ANA'), endsWith('\n${threadReply.text}')),
         ]);
         expect(
           provider.lastMessages!.map((entry) => entry['content']).join('\n'),
@@ -897,46 +846,19 @@ agent:
         expect((await storage.messages.getMessages(channelSession.id)).map((item) => item.content), [
           'Earlier channel discussion',
           'reply',
-          boundReply.text,
+          threadReply.text,
           'reply',
         ]);
-        final task = await storage.taskService.get(boundTaskId);
+        final task = await storage.taskService.get(taskId);
         expect(task?.sessionId, taskSession?.id);
         expect(task?.status, inReview ? TaskStatus.review : TaskStatus.queued);
         if (taskSession != null) {
           expect((await storage.messages.getMessages(taskSession.id)).single.content, 'Private task output');
         }
-        final binding = channels.taskThreadBindingStore!.lookupByThread('slack', 'C0ENG:$thread');
-        expect(binding?.lastActivity.isBefore(before), isFalse);
-
-        if (legacyBinding) {
-          await channels.taskThreadBindingStore!.delete('slack', 'C0ENG:$thread');
-          final unbound = await exchange(
-            ChannelMessage(
-              channelType: ChannelType.slack,
-              senderJid: 'U0ANA',
-              groupJid: 'C0ENG',
-              text: 'One more thing',
-              metadata: const {'spaceName': 'C0ENG', threadIdMetadataKey: thread},
-            ),
-          );
-          expect(unbound.sessionId, channelSession.id);
-          expect(unbound.provenance?.admittingRow, reader);
-          expect(api.posts.last.threadTs, thread);
-          expect(provider.lastMessages!.map((entry) => entry['content']), [
-            endsWith('\nEarlier channel discussion'),
-            'reply',
-            endsWith('\n${boundReply.text}'),
-            'reply',
-            endsWith('\nOne more thing'),
-          ]);
-          final input = provider.lastMessages!.map((entry) => entry['content']).join('\n');
-          expect(input, allOf(isNot(contains(boundTaskId)), isNot(contains('Private task output'))));
-        }
       });
     }
 
-    test('keeps old space history and resolves only the current native thread binding', () async {
+    test('keeps old space history apart from each native thread', () async {
       const space = 'spaces/legacy';
       const one = '$space/threads/one';
       const two = '$space/threads/two';
@@ -955,27 +877,6 @@ agent:
         dmRoute: null,
       );
       await storage.messages.insertMessage(sessionId: old.id, role: 'user', content: 'Old space transcript');
-      final task = await storage.sessions.getOrCreateByKey(
-        SessionKey.taskSession(taskId: 'original'),
-        type: SessionType.task,
-      );
-      await storage.messages.insertMessage(sessionId: task.id, role: 'assistant', content: 'Private task transcript');
-
-      final when = DateTime.utc(2025).toIso8601String();
-      await File(p.join(tempDir.path, 'thread-bindings.json')).writeAsString(
-        jsonEncode([
-          {
-            'channelType': 'googlechat',
-            'threadId': one,
-            'taskId': 'original',
-            'sessionKey': task.id,
-            'createdAt': when,
-            'lastActivity': when,
-          },
-        ]),
-      );
-      final store = channels.taskThreadBindingStore!;
-      await store.load();
       Future<String> reply(String text, String thread, {String recipient = space}) async {
         final count = turns.reserved.length;
         manager.handleInboundMessage(
@@ -995,30 +896,14 @@ agent:
         return turns.turnEntries.last.last['content'] as String;
       }
 
-      final first = await reply('bound request', one);
-      expect(first, contains('original'));
-      expect('original'.allMatches(first), hasLength(1));
+      expect(await reply('first request', one), 'first request');
       expect(
         turns.reserved.last.provenance?.admittingRow,
         const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.group, space),
       );
       expect(turns.reserved.last.agentName, 'ana');
-      final sibling = await reply('sibling request', two);
-      expect(sibling, 'sibling request');
-      await store.create(
-        ThreadBinding.task(
-          channelType: 'googlechat',
-          threadId: one,
-          taskId: 'replacement',
-          createdAt: DateTime.utc(2025),
-          lastActivity: DateTime.utc(2025),
-        ),
-      );
-      final updated = await reply('updated request', one);
-      expect('replacement'.allMatches(updated), hasLength(1));
-      expect(updated, isNot(contains('original')));
-      expect(updated, isNot(contains('Private task transcript')));
-      expect(updated, isNot(contains('Old space transcript')));
+      expect(await reply('sibling request', two), 'sibling request');
+      expect(await reply('second request', one), 'second request');
       final mismatched = await reply('different destination', one, recipient: 'spaces/elsewhere');
       expect(mismatched, 'different destination');
       expect((await storage.messages.getMessages(old.id)).single.content, 'Old space transcript');
@@ -1026,20 +911,10 @@ agent:
       expect(turns.reserved.take(3).map((turn) => turn.sessionId).toSet(), hasLength(2));
     });
 
-    test('resuming a Google Chat space uses the current binding of each queued thread', () async {
+    test('resuming a Google Chat space answers each queued thread in its own session', () async {
       final manager = channels.channelManager!;
       manager.registerChannel(
         GoogleChatChannel(config: const GoogleChatConfig(enabled: true), restClient: FakeGoogleChatRestClient()),
-      );
-      final store = channels.taskThreadBindingStore!;
-      Future<void> bind(String thread, String task) => store.create(
-        ThreadBinding.task(
-          channelType: 'googlechat',
-          threadId: 'spaces/team/threads/$thread',
-          taskId: task,
-          createdAt: DateTime.utc(2025),
-          lastActivity: DateTime.utc(2025),
-        ),
       );
       ChannelMessage input(String text, [String? thread]) => ChannelMessage(
         channelType: ChannelType.googlechat,
@@ -1048,14 +923,11 @@ agent:
         text: text,
         metadata: {'spaceName': 'spaces/team', if (thread != null) threadIdMetadataKey: 'spaces/team/threads/$thread'},
       );
-      await bind('one', 'original-task');
-      await bind('two', 'second-task');
       final pause = channels.pauseController!..pause('admin');
       manager.handleInboundMessage(input('Message in one', 'one'));
       manager.handleInboundMessage(input('Message in two', 'two'));
       expect(pause.queueDepth, 2);
       expect(turns.started, isEmpty);
-      await bind('one', 'replacement-task');
 
       manager.handleInboundMessage(input('/resume'));
       final deadline = DateTime.now().add(const Duration(seconds: 2));
@@ -1068,23 +940,13 @@ agent:
 
       expect(pause.isPaused, isFalse);
       expect(turns.started.map((turn) => turn.sessionId).toSet(), hasLength(2));
-      final activeContextByThread = {
-        for (final (index, turn) in turns.started.indexed)
-          turn.provenance?.threadId: turns.turnEntries[index].last['content'] as String,
-      };
-      expect(activeContextByThread, {
-        'spaces/team/threads/one': allOf(
-          contains('Message in one'),
-          contains('replacement-task'),
-          isNot(contains('original-task')),
-          isNot(contains('Message in two')),
-        ),
-        'spaces/team/threads/two': allOf(
-          contains('Message in two'),
-          contains('second-task'),
-          isNot(contains('Message in one')),
-        ),
-      });
+      expect(
+        {
+          for (final (index, turn) in turns.started.indexed)
+            turn.provenance?.threadId: turns.turnEntries[index].last['content'],
+        },
+        {'spaces/team/threads/one': 'Message in one', 'spaces/team/threads/two': 'Message in two'},
+      );
     });
   });
 

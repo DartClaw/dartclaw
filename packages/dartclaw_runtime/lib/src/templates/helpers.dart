@@ -70,9 +70,9 @@ String formatDayMonthYear(DateTime dateTime, {bool withYear = true}) {
 ///
 /// Pair every rendering with `title="<ISO>"` (see [isoTitle]) so the exact
 /// instant stays available without putting it on screen.
-String formatRelativeTime(DateTime dateTime) {
+String formatRelativeTime(DateTime dateTime, {DateTime? now}) {
   final local = dateTime.toLocal();
-  final now = DateTime.now();
+  now ??= DateTime.now();
   final diff = now.difference(local);
   if (diff.inDays > 30) return formatShortDate(local, now: now);
   if (diff.inDays > 0) return '${diff.inDays}d ago';

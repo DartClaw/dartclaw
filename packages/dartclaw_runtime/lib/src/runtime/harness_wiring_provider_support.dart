@@ -40,16 +40,10 @@ String? _credentialRefusalFor(
   );
 }
 
-/// The configured provider entries, with the registrar-owned validation options
-/// an operator must not be able to forge stripped out.
-///
-/// A registrar layers its own entries — validation options included — over this
-/// through `HarnessRegistration.providerEntries`; what an operator wrote under
-/// `providers.<id>.options` never counts as a registrar's verdict.
+/// The configured provider entries, plus one for `agent.provider` when it has none.
 Map<String, ProviderEntry> _effectiveWorkerProviderEntries(DartclawConfig config) {
   final entries = <String, ProviderEntry>{
-    for (final entry in ProviderIdentity.normalizeKeys(config.providers.entries).entries)
-      entry.key: entry.value.copyWith(options: _withoutRegistrarValidationOptions(entry.value.options)),
+    for (final entry in ProviderIdentity.normalizeKeys(config.providers.entries).entries) entry.key: entry.value,
   };
   entries.putIfAbsent(
     ProviderIdentity.normalize(config.agent.provider),
@@ -58,15 +52,6 @@ Map<String, ProviderEntry> _effectiveWorkerProviderEntries(DartclawConfig config
     ),
   );
   return entries;
-}
-
-Map<String, dynamic> _withoutRegistrarValidationOptions(Map<String, dynamic> options) {
-  final sanitized = Map<String, dynamic>.from(options);
-  sanitized.remove('registration_validation_result');
-  sanitized.remove('registration_validation_owned');
-  sanitized.remove('security_classification');
-  sanitized.remove('validation_evidence');
-  return sanitized;
 }
 
 Map<String, ProviderEntry> _effectiveValidationProviderEntries(

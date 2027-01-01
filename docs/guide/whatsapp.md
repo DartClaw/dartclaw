@@ -45,6 +45,7 @@ channels:
     dm_allowlist: []            # JIDs for allowlist mode
     group_allowlist: []         # group JIDs for allowlist mode
     max_chunk_size: 4000
+    response_prefix: '*{agent.identity.name}*'  # line above each reply; '' sends none
 ```
 
 DartClaw passes the webhook URL via the `--webhook` CLI flag when spawning GOWA (`--webhook=http://localhost:<port>/webhook/whatsapp`), so GOWA knows where to POST inbound messages.
@@ -61,10 +62,14 @@ Open the pairing page at `http://localhost:3333/whatsapp/pairing`. Scan the QR c
 
 | Mode | Behavior |
 |------|----------|
-| `pairing` | New users must present a pairing code (generated in web UI). Up to 3 pending codes. |
-| `allowlist` | Only pre-approved JIDs can DM the agent. |
-| `open` | Anyone can DM the agent. |
+| `pairing` | A new sender's first DM waits for approval at `/settings/channels/whatsapp`. Up to 3 pending requests. |
+| `allowlist` | Only JIDs in `dm_allowlist` are admitted. |
+| `open` | Anyone is admitted, but an unlisted sender can never chat. |
 | `disabled` | DMs ignored. |
+
+Admission alone does not let anyone chat. A contact or group also needs [development access or a bound restricted agent](configuration.md#channel-development-access) on its allowlist row; without it every message is answered with a refusal.
+
+Approving a pairing asks whether to grant development access: chatting and starting work on the host. Granting it works at once. Without it, and without a bound restricted agent, the approved contact cannot chat.
 
 ### Contact Identifiers
 
@@ -89,14 +94,14 @@ channels:
         model: haiku             # per-group model override
         effort: low
         project: proj-workshop-a # tasks from this group go to this project
-      - "120363099999999999@g.us" # plain string — same as before
+      - "120363099999999999@g.us" # plain string: admitted, but cannot chat
 ```
 
 See the [crowd coding recipe](recipes/08-crowd-coding.md#per-group-configuration) for full details.
 
 `dm_allowlist` takes the same structured entries as `group_allowlist`, and both accept `agent: <name>`, which binds that
 conversation to the `agent.agents.<name>` definition: its own tools, model, effort and `prompt`, on the owner's one
-workspace. Entries without `agent` keep talking to the primary agent.
+workspace. Entries without `agent` use the primary agent and need `development: true` to chat.
 
 ```yaml
 channels:
@@ -104,7 +109,8 @@ channels:
     dm_allowlist:
       - id: "46701234567@s.whatsapp.net"
         agent: ana                # this contact talks to the `ana` persona
-      - "46709876543@s.whatsapp.net"              # plain string — the primary agent, as before
+      - id: "46709876543@s.whatsapp.net"
+        development: true         # this contact talks to the primary agent
     group_allowlist:
       - id: "120363041234567890@g.us"
         agent: ana
@@ -146,7 +152,7 @@ In groups, the agent only responds when mentioned (default `mention` mode). Conf
 - **Formatting**: Standard Markdown headings, emphasis, strikethrough, code, links, lists, quotes, and tables are converted to WhatsApp-native chat markup
 - **Text chunking**: Long responses split at ~4000 chars with `(n/total)` prefixes
 - **Media**: The agent sends an existing workspace image or file by calling `attach_media`
-- **Response prefix**: Messages prefixed with model name and agent identity
+- **Response prefix**: Each reply starts with the instance name (`name`) in bold, so you can tell it from your own messages in the same account. Set `response_prefix` to change it, or to `''` to send none
 
 ## Ban Risk
 
@@ -172,6 +178,7 @@ If `whatsapp` is not on PATH and `gowa_executable` is not an absolute path:
 | GOWA won't start | Check `whatsapp --help`, verify port 3000 is free |
 | QR code not loading | Check GOWA health: `curl http://localhost:3000/app/status` |
 | Messages not delivered | Check DM access mode, verify pairing is complete |
+| Every message is answered with "Channel chat requires development: true…" | The allowlist row grants neither development access nor a restricted agent; see [DM Access Control](#3-dm-access-control) |
 | Agent not responding in groups | Verify mention patterns match your @mention format |
 | Webhook not receiving messages | DartClaw passes webhook URL via `--webhook` CLI flag; check logs for GOWA startup command |
 | GOWA crashes repeatedly | Check logs for restart attempts; max 5 retries with exponential backoff |
@@ -200,11 +207,11 @@ These tests verify the full WhatsApp integration. Tests requiring a phone are ma
 2. Verify: GOWA webhook fires (logs: `POST /webhook/whatsapp`)
 3. Verify: WhatsApp shows typing while the agent processes the message
 4. Ask for a response with a heading, bold text, a code span, and a table
-5. Verify: typing clears and the response arrives with native formatting, no Markdown table separator row, and prefix `*Claude* -- _DartClaw_`
+5. Verify: typing clears and the response arrives with native formatting, no Markdown table separator row, and the instance name (**DartClaw** by default) above it
 
 ### T04: Group Mention Gating (requires phone)
 
-1. Add bot to a group, set `group_access: open` in config
+1. Add bot to a group, set `group_access: allowlist` and list the group with `development: true`
 2. Send message **without** mentioning bot — verify: no response
 3. Send message @mentioning bot — verify: group typing appears, clears, and the bot responds
 4. Reply to bot message — verify: bot responds
@@ -213,10 +220,10 @@ These tests verify the full WhatsApp integration. Tests requiring a phone are ma
 
 | Mode | Test | Expected |
 |------|------|----------|
-| `open` | Any phone DMs bot | Bot responds |
+| `open` | Unlisted phone DMs bot | Bot refuses and names the missing grant |
 | `disabled` | Any phone DMs bot | No response |
 | `allowlist` | Unlisted phone DMs | No response |
-| `allowlist` | Listed phone DMs | Bot responds |
+| `allowlist` | Phone listed with `development: true` DMs | Bot responds |
 
 ### T06: Text Chunking (requires phone)
 

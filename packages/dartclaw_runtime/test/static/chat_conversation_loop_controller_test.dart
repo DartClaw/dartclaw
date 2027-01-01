@@ -207,7 +207,8 @@ delete globalThis.matchMedia;
 
 let authoritativeCanCancel = false;
 let authoritativeRevision = 20;
-globalThis.fetch = async () => ({
+const stateRequests = [];
+globalThis.fetch = async (url) => stateRequests.push(url) && ({
   ok: true,
   status: 200,
   json: async () => ({
@@ -224,6 +225,7 @@ controller.reconcileContext = () => {};
 controller.handleVisibleReadBoundary = () => {};
 controller.conversationRevision = 0;
 await controller.refreshConversationState();
+assert(stateRequests.join() === '/api/sessions/session-1/conversation-state?view=current', 'refresh fetched the whole history');
 assert(controller.streaming && send.dataset.icon === 'stop' && send.disabled, 'running claim overrode authoritative non-cancellable state');
 authoritativeCanCancel = true;
 authoritativeRevision += 1;

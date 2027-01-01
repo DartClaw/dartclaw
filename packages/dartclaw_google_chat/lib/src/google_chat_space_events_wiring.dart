@@ -93,9 +93,10 @@ class GoogleChatSpaceEventsWiring {
 
   Future<bool> _dispatchMessages(List<ChannelMessage> messages, String pubsubMessageId) async {
     for (final channelMessage in messages) {
-      if (!_admitted(channelMessage)) {
+      if (!await _admitted(channelMessage)) {
         continue;
       }
+      // Only after admission: a mention the gate cannot recognize here still arrives on the webhook.
       final messageName = channelMessage.metadata['messageName'] as String?;
       if (messageName != null && messageName.isNotEmpty) {
         if (!_deduplicator.tryProcess(messageName)) {
@@ -111,16 +112,15 @@ class GoogleChatSpaceEventsWiring {
     return true;
   }
 
-  /// Runs the shared inbound gate with mention gating switched off: Space Events
-  /// subscriptions exist to deliver traffic that never mentions the bot.
+  /// Runs the channel's inbound gate.
   ///
   /// A refused message is dropped, never nacked, and no pairing is started: a
   /// pairing code has no reply path here, and subscriptions cover named spaces.
-  bool _admitted(ChannelMessage message) {
-    final decision = ChannelInboundGate.evaluate(
+  Future<bool> _admitted(ChannelMessage message) async {
+    final decision = await _channel.threads.evaluate(
       message,
       dmAccess: _channel.dmAccess,
-      mentionGating: null,
+      mentionGating: _channel.mentionGating,
       groupAccess: _channel.config.groupAccess,
       groupAllowlist: _channel.config.groupIds,
     );
@@ -138,6 +138,7 @@ class GoogleChatSpaceEventsWiring {
         _log.fine('Dropping Space Events message from unlisted space ${message.groupJid}');
         return false;
       case ChannelInboundDecision.mentionRequired:
+        _log.fine('Dropping Space Events message without a bot mention from ${message.groupJid}');
         return false;
     }
   }

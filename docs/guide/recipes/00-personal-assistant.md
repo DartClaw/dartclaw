@@ -24,9 +24,9 @@ Each is documented in detail in its own guide; this one shows how they work toge
 
 Plus:
 - **Interactive research** -- ask questions anytime via web UI or channel; the agent searches the web and builds on previous research
-- **Persistent memory** -- everything the agent learns is saved and searchable
+- **Persistent memory** -- what the jobs and your web conversations save is searchable later
 - **Git-backed workspace** -- automatic versioning of memory, learnings, and behavior files (a separate git-sync job, every 30 minutes by default)
-- **Channel access** -- reach your assistant from WhatsApp, Signal, Google Chat, or Slack (optional)
+- **Channel access** -- chat and receive briefings on WhatsApp, Signal, Google Chat, or Slack (optional; channel conversations cannot read or save memory)
 
 ## A Day in the Life
 
@@ -38,7 +38,7 @@ Here is how the assistant works across a typical 24-hour period:
 
 **7:00 AM -- Morning Briefing.** The agent reads your USER.md (timezone, location, interests), searches canonical memory for reminders and pending action items, searches the web for weather and news, and delivers a concise briefing via `announce` to your phone (WhatsApp/Signal/Google Chat) or web UI.
 
-**8:30 AM -- You message from your phone.** "What did we decide about the database migration?" The agent searches memory, finds the relevant journal entry from last Tuesday, and responds with context.
+**8:30 AM -- You ask in the web UI.** "What did we decide about the database migration?" The agent searches memory, finds the relevant journal entry from last Tuesday, and responds with context.
 
 **12:00 PM -- Knowledge Inbox.** The agent scans your tracked topics (defined in SOUL.md), searches the web for new developments, evaluates against existing memory to avoid duplicates, and saves genuinely new findings.
 
@@ -184,15 +184,18 @@ guards:
 # channels:
 #   whatsapp:
 #     enabled: true
-#     dm_access: pairing
+#     dm_access: pairing             # approve yourself with development access to chat
 #   signal:
 #     enabled: true
 #     phone_number: "+1234567890"
 #     dm_access: allowlist
+#     dm_allowlist:
+#       - id: "+1987654321"          # your own number
+#         development: true          # lets you chat and start work on the host
 #   google_chat:
 #     enabled: true
 #     service_account: ${GOOGLE_CHAT_SERVICE_ACCOUNT}
-#     dm_access: allowlist
+#     dm_access: pairing
 ```
 
 ## Behavior Files
@@ -249,9 +252,6 @@ You are a personal AI assistant and knowledge companion.
 # Goals & Focus Areas
 - [Current project or focus -- e.g., "Building a home lab"]
 - [Learning goal -- e.g., "Getting better at Dart async patterns"]
-
-# Contact Directory (if using WhatsApp/Signal CRM)
-- [Name] ([phone]): [role/context]
 ```
 
 ### HEARTBEAT.md
@@ -322,7 +322,7 @@ Comment out any `jobs:` entry you don't need. Each pillar is independent.
 
 ### Add a messaging channel
 
-Uncomment the `channels:` section and configure WhatsApp, Signal, or Google Chat. The morning briefing will deliver to connected channels via `announce`. See:
+Uncomment the `channels:` section and configure WhatsApp, Signal, or Google Chat. To chat there, your allowlist row needs [development access](../configuration.md#channel-development-access); pairing approval asks for it. Once you have an active DM conversation, the morning briefing is delivered to it via `announce`. Channel conversations cannot read or save memory, so ask about past notes and decisions in the web UI. See:
 - [WhatsApp setup](../whatsapp.md)
 - [Signal setup](../signal.md)
 - [Google Chat setup](../google-chat.md)
@@ -343,10 +343,6 @@ work use `task_list`, `review_list`, and `task_review`. See [Tasks](../tasks.md#
 
 Each job accepts per-job `model:` and `effort:` overrides that take precedence over the global `agent.model`. Set `model: haiku` on a job to run it cheaply while interactive chat keeps the more capable global model. See [Agents](../agents.md) for the full model hierarchy.
 
-### Add a contact/CRM tracker
-
-Add the [Contact/CRM Tracker](05-contact-crm-tracker.md) pattern alongside this config. It uses WhatsApp DM messages to extract and track contacts, action items, and follow-ups.
-
 ## Going Deeper
 
 ### Individual recipe guides
@@ -359,7 +355,6 @@ Each pillar is documented in full detail in its own guide -- configuration optio
 | [Daily Memory Journal](02-daily-memory-journal.md) | Observation capture and git sync setup |
 | [Scheduled Task Queue](03-scheduled-task-queue.md) | Multiple job orchestration, concurrency limits, webhook delivery, task system |
 | [Knowledge Inbox](04-knowledge-inbox.md) | Topic tracking, content-guard filtering, duplicate detection |
-| [Contact/CRM Tracker](05-contact-crm-tracker.md) | WhatsApp CRM, allowlist management, action item tracking |
 | [Research Assistant](06-research-assistant.md) | Interactive research and explicit hybrid search |
 | [Nightly Reflection](07-nightly-reflection.md) | Error analysis, learning patterns, model override |
 

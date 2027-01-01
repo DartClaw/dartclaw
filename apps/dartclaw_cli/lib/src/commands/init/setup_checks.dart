@@ -8,15 +8,13 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         HarnessRegistration,
         LoginStoreCollisionError,
         NamedCredentialStore,
-        PostgresBackend,
-        PostgresSchemaGate,
-        SubscriptionCredentialStore,
-        postgresBackendFactory;
+        SubscriptionCredentialStore;
 import 'package:yaml/yaml.dart';
 import 'package:path/path.dart' as p;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         ContainerManager,
+        InstallationOpener,
         RunCommand,
         anyChannelEnabled,
         channelExposureWarnings,
@@ -26,7 +24,6 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart'
         formatUptime,
         primaryRunsInContainer,
         resolveChannelConfig,
-        resolveDatabaseDsn,
         resolveProviderTarget;
 import 'package:dartclaw_slack/dartclaw_slack.dart' show SlackConfig, SlackWebApiClient;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show selectBashShell;
@@ -39,11 +36,6 @@ import 'slack_checks.dart';
 
 typedef _ProviderTarget = ({String providerId, String providerBinary});
 typedef _LocalVerificationCheck = ({List<DiagnosticRow> rows, List<_ProviderTarget> providerTargets});
-typedef DatabaseReadinessCheck = Future<List<DiagnosticRow>> Function(
-  DartclawConfig config, {
-  required bool bootstrap,
-  required Map<String, String> environment,
-});
 
 /// Outcome of probing a provider binary with `--version`.
 ///
@@ -149,9 +141,8 @@ class SetupVerificationResult {
   final VerificationOutcome outcome;
   final LocalVerificationResult local;
   final NetworkVerificationResult? network;
-  final bool databaseBootstrapPending;
 
-  const new({required this.outcome, required this.local, this.network, this.databaseBootstrapPending = false});
+  const new({required this.outcome, required this.local, this.network});
 
   bool get success => outcome == VerificationOutcome.success;
   bool get configuredButUnverified => outcome == VerificationOutcome.configuredButUnverified;
@@ -175,7 +166,7 @@ class _ServePlacement {
   /// The placement `serve` gives each provider under [config].
   new of(DartclawConfig config)
     : defaultProviderId = ProviderIdentity.normalize(config.agent.provider),
-      hostExecution = ((providerId) => !primaryRunsInContainer(config, providerId));
+      hostExecution = ((_) => !primaryRunsInContainer(config));
 
   /// Normalized id of `agent.provider`, the provider whose gap `serve` refuses on.
   final String defaultProviderId;
@@ -202,7 +193,7 @@ class SetupChecks {
   final ProviderCredentialCheck? _providerVerified;
   final RunCommand _runCommand;
   final Future<Map<String, dynamic>?> Function(DartclawConfig config, String? serverOverride)? _serverHealth;
-  final DatabaseReadinessCheck _databaseReadiness;
+  final InstallationOpener openInstallation;
   final SlackClientFactory _slackClientFactory;
   final List<HarnessRegistrar> _harnessRegistrars;
 
@@ -215,7 +206,7 @@ class SetupChecks {
     ProviderCredentialCheck? providerVerified,
     RunCommand? runCommand,
     Future<Map<String, dynamic>?> Function(DartclawConfig config, String? serverOverride)? serverHealth,
-    DatabaseReadinessCheck? databaseReadiness,
+    this.openInstallation = const InstallationOpener(),
     SlackClientFactory? slackClientFactory,
     List<HarnessRegistrar> harnessRegistrars = cliHarnessRegistrars,
   }) : _probeBinary = probeBinary ?? _defaultProbeBinary,
@@ -226,7 +217,6 @@ class SetupChecks {
        _providerVerified = providerVerified,
        _runCommand = runCommand ?? Process.run,
        _serverHealth = serverHealth,
-       _databaseReadiness = databaseReadiness ?? _defaultDatabaseReadiness,
        _slackClientFactory = slackClientFactory ?? ((botToken) => SlackWebApiClient(botToken: botToken)),
        _harnessRegistrars = harnessRegistrars;
 
@@ -277,7 +267,7 @@ class SetupChecks {
       final entityType = FileSystemEntity.typeSync(instanceDir);
       if (entityType != FileSystemEntityType.notFound && entityType != FileSystemEntityType.directory) {
         errors.add('Instance path exists but is not a directory: $instanceDir');
-      } else {
+      } else if (workflowTrack) {
         final probeDir = target.existsSync() ? target : _nearestExistingParent(target);
         if (probeDir == null) {
           errors.add('Cannot resolve a writable parent directory for $instanceDir');
@@ -311,44 +301,33 @@ class SetupChecks {
       host: config.server.host,
       port: port,
       skipPortCheck: skipPortCheck,
+      probeInstanceDir: workflowTrack,
       loadedConfig: config,
     );
-    final databaseRows = workflowTrack
-        ? const <DiagnosticRow>[]
-        : await _databaseReadiness(config, bootstrap: bootstrapDatabase, environment: Platform.environment);
-    final localRows = [...localCheck.rows, ...databaseRows];
-    final pendingBootstrap = databaseRows.any(
-      (row) => row.id == 'database.schema' && row.status == DiagnosticStatus.fail && row.fixable,
-    );
-    final failures = localRows
-        .where((row) => row.status == DiagnosticStatus.fail && !(pendingBootstrap && row.id == 'database.schema'))
-        .map((row) => row.summary)
-        .toList();
+    final localRows = [
+      ...localCheck.rows,
+      if (!workflowTrack)
+        ...await _databaseReadiness(config, bootstrap: bootstrapDatabase, environment: Platform.environment),
+    ];
+    final failures = localRows.where((row) => row.status == DiagnosticStatus.fail).map((row) => row.summary).toList();
     final local = LocalVerificationResult(
       passed: failures.isEmpty,
       failures: failures,
-      warnings: [
-        ...localRows.where((row) => row.status == DiagnosticStatus.warn).map((row) => row.summary),
-        if (pendingBootstrap) 'PostgreSQL application schema is empty.',
-      ],
+      warnings: localRows.where((row) => row.status == DiagnosticStatus.warn).map((row) => row.summary).toList(),
     );
 
     if (!local.passed) {
       return SetupVerificationResult(outcome: VerificationOutcome.localFailure, local: local);
     }
 
-    if (skipNetwork || pendingBootstrap) {
+    if (skipNetwork) {
       return SetupVerificationResult(
         outcome: VerificationOutcome.configuredButUnverified,
         local: local,
-        databaseBootstrapPending: pendingBootstrap,
-        network: NetworkVerificationResult(
+        network: const NetworkVerificationResult(
           reachable: false,
           skipped: true,
-          messages: [
-            if (pendingBootstrap) 'Run dartclaw doctor --fix to bootstrap the empty application schema.',
-            if (skipNetwork) 'Provider verification skipped (--skip-verify).',
-          ],
+          messages: ['Provider verification skipped (--skip-verify).'],
         ),
       );
     }
@@ -460,7 +439,7 @@ class SetupChecks {
       }
     }
     final missingDirectories = [
-      for (final path in [config.workspaceDir, config.sessionsDir, p.join(config.server.dataDir, 'logs')])
+      for (final path in [config.workspaceDir, p.join(config.server.dataDir, 'logs')])
         if (!Directory(path).existsSync()) path,
     ];
     rows.add(
@@ -554,7 +533,20 @@ class SetupChecks {
       );
     }
     rows.addAll(await _containerRows(config, capabilities, serverRunning: server != null));
-    if (anyChannelEnabled(config)) rows.add(_channelExposureRow(config));
+    try {
+      final declared = [for (final registrar in _harnessRegistrars) registrar.declare(config)];
+      if (anyChannelEnabled(config)) rows.add(_channelExposureRow(config, declared));
+    } on StateError catch (error) {
+      rows.add(
+        DiagnosticRow(
+          id: 'harness.registration',
+          status: DiagnosticStatus.fail,
+          summary: 'dartclaw serve refuses the configured harness agents.',
+          detail: error.message.split('\n'),
+          remediation: 'See docs/guide/security.md § ACP and Logical-Agent Security Modes.',
+        ),
+      );
+    }
 
     final evidenceNotice = evidenceWithheldNotice(config, HarnessFactory());
     if (evidenceNotice != null) {
@@ -583,14 +575,8 @@ class SetupChecks {
     return DiagnosticReport(rows, server: server, missingDirectories: missingDirectories);
   }
 
-  DiagnosticRow _channelExposureRow(DartclawConfig config) {
+  DiagnosticRow _channelExposureRow(DartclawConfig config, List<HarnessRegistration> declared) {
     const id = 'channels.exposure';
-    final List<HarnessRegistration> declared;
-    try {
-      declared = [for (final registrar in _harnessRegistrars) registrar.declare(config)];
-    } on Object catch (error) {
-      return DiagnosticRow(id: id, status: DiagnosticStatus.skip, summary: 'Harness declaration refused: $error');
-    }
     final warnings = channelExposureWarnings(config, registrations: declared);
     if (warnings.isEmpty) {
       return const DiagnosticRow(id: id, status: DiagnosticStatus.pass, summary: 'No channel exposure warnings.');
@@ -799,159 +785,36 @@ class SetupChecks {
     return CredentialsConfig(entries: {...config.credentials.entries, ...stored});
   }
 
-  static Future<List<DiagnosticRow>> _defaultDatabaseReadiness(
+  Future<List<DiagnosticRow>> _databaseReadiness(
     DartclawConfig config, {
     required bool bootstrap,
     required Map<String, String> environment,
   }) async {
-    final database = config.database;
-    if (database.url == null && database.credential == null) {
+    try {
+      final current = config.copyWith(credentials: _declaredAndStoredCredentials(config, environment));
+      if (bootstrap) {
+        await (await openInstallation(current, initialize: true)).close();
+      } else {
+        await openInstallation.inspect(current, (_) async {});
+      }
       return const [
         DiagnosticRow(
-          id: 'database.connection',
-          status: DiagnosticStatus.fail,
-          summary: 'PostgreSQL connection reference is missing.',
-          remediation: 'Set database.url with environment substitution or set database.credential.',
-        ),
-        DiagnosticRow(
           id: 'database.schema',
-          status: DiagnosticStatus.skip,
-          summary: 'PostgreSQL connection is unavailable.',
-        ),
-        DiagnosticRow(
-          id: 'database.vector',
-          status: DiagnosticStatus.skip,
-          summary: 'PostgreSQL connection is unavailable.',
+          status: DiagnosticStatus.pass,
+          summary: 'PostgreSQL schema and installation match.',
         ),
       ];
-    }
-
-    DatabaseBackend? backend;
-    try {
-      final credentials = _declaredAndStoredCredentials(config, environment);
-      final factory = postgresBackendFactory(
-        database,
-        resolveDsn: (value) => resolveDatabaseDsn(value, credentials: CredentialRegistry(credentials: credentials)),
-        auditLogger: GuardAuditLogger(dataDir: config.server.dataDir),
-      );
-      backend = await factory('');
     } on StorageException catch (error) {
-      return _databaseConnectionFailure(error.message);
-    } on Object {
-      return _databaseConnectionFailure('PostgreSQL connection failed. Check the configured connection reference.');
-    }
-
-    final identity = backend is PostgresBackend ? backend.databaseIdentity : 'configured PostgreSQL database';
-    final rows = <DiagnosticRow>[
-      DiagnosticRow(
-        id: 'database.connection',
-        status: DiagnosticStatus.pass,
-        summary: 'PostgreSQL 14+ connection is ready: $identity.',
-      ),
-    ];
-    try {
-      final relations = await backend.query('''
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = current_schema()
-      ''');
-      if (relations.isEmpty && !bootstrap) {
-        rows.add(
-          const DiagnosticRow(
-            id: 'database.schema',
-            status: DiagnosticStatus.fail,
-            summary: 'PostgreSQL application schema is empty.',
-            remediation: 'Run dartclaw doctor --fix to bootstrap the empty application schema.',
-            fixable: true,
-          ),
-        );
-      } else {
-        if (relations.isEmpty) {
-          await PostgresSchemaGate.prepare(backend, databaseIdentity: identity);
-        } else {
-          await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: identity);
-        }
-        rows.add(
-          DiagnosticRow(
-            id: 'database.schema',
-            status: DiagnosticStatus.pass,
-            summary: relations.isEmpty
-                ? 'PostgreSQL application schema bootstrapped.'
-                : 'PostgreSQL application schema is current.',
-          ),
-        );
-      }
-    } on StorageException catch (error) {
-      rows.add(
+      return [
         DiagnosticRow(
           id: 'database.schema',
           status: DiagnosticStatus.fail,
           summary: error.message,
-          remediation: 'Grant the runtime role access to its database and schema, then retry dartclaw doctor.',
+          remediation: error is SchemaIncompatibleException ? error.action : null,
         ),
-      );
-    } on Object {
-      rows.add(
-        const DiagnosticRow(
-          id: 'database.schema',
-          status: DiagnosticStatus.fail,
-          summary: 'PostgreSQL schema inspection failed.',
-          remediation: 'Check runtime-role permissions and retry dartclaw doctor.',
-        ),
-      );
+      ];
     }
-
-    if (config.search.backend == 'hybrid') {
-      try {
-        await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: identity);
-        rows.add(
-          const DiagnosticRow(
-            id: 'database.vector',
-            status: DiagnosticStatus.pass,
-            summary: 'pgvector is installed and usable by the runtime role.',
-          ),
-        );
-      } on StorageException catch (error) {
-        rows.add(
-          DiagnosticRow(
-            id: 'database.vector',
-            status: DiagnosticStatus.fail,
-            summary: error.message,
-            remediation: 'Ask an administrator to install pgvector in public and grant runtime-role access.',
-          ),
-        );
-      }
-    } else {
-      rows.add(
-        const DiagnosticRow(
-          id: 'database.vector',
-          status: DiagnosticStatus.skip,
-          summary: 'Lexical search does not require pgvector or embeddings.',
-        ),
-      );
-    }
-    await backend.close();
-    return rows;
   }
-
-  static List<DiagnosticRow> _databaseConnectionFailure(String summary) => [
-    DiagnosticRow(
-      id: 'database.connection',
-      status: DiagnosticStatus.fail,
-      summary: summary,
-      remediation: 'Check the PostgreSQL service, TLS posture, connection reference, and runtime-role access.',
-    ),
-    const DiagnosticRow(
-      id: 'database.schema',
-      status: DiagnosticStatus.skip,
-      summary: 'PostgreSQL connection is unavailable.',
-    ),
-    const DiagnosticRow(
-      id: 'database.vector',
-      status: DiagnosticStatus.skip,
-      summary: 'PostgreSQL connection is unavailable.',
-    ),
-  ];
 
   Future<_LocalVerificationCheck> _runLocal({
     required String configPath,
@@ -960,6 +823,7 @@ class SetupChecks {
     required String host,
     required int port,
     required bool skipPortCheck,
+    bool probeInstanceDir = false,
     DartclawConfig? loadedConfig,
     DiagnosticRow? parseRow,
   }) async {
@@ -984,17 +848,20 @@ class SetupChecks {
         );
       }
     }
-    final writable = _dirWritable(instanceDir);
-    rows.add(
-      DiagnosticRow(
-        id: 'data_dir.writable',
-        status: writable ? DiagnosticStatus.pass : DiagnosticStatus.fail,
-        summary: writable
-            ? 'Instance directory is writable: $instanceDir'
-            : 'Instance directory not writable: $instanceDir',
-        remediation: writable ? null : 'Check the instance directory and its owner permissions.',
-      ),
-    );
+    // Even a temporary probe would change a server installation's protected root.
+    if (probeInstanceDir) {
+      final writable = _dirWritable(instanceDir);
+      rows.add(
+        DiagnosticRow(
+          id: 'data_dir.writable',
+          status: writable ? DiagnosticStatus.pass : DiagnosticStatus.fail,
+          summary: writable
+              ? 'Instance directory is writable: $instanceDir'
+              : 'Instance directory not writable: $instanceDir',
+          remediation: writable ? null : 'Check the instance directory and its owner permissions.',
+        ),
+      );
+    }
     if (!skipPortCheck) {
       final free = await _portFree(host, port);
       rows.add(

@@ -5,7 +5,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 final slackUserIdPattern = RegExp(r'^[UW][A-Z0-9]+$');
 
 /// Public and private Slack channel IDs, excluding direct messages.
-final slackChannelIdPattern = RegExp(r'^[CG][A-Z0-9]+$');
+final slackChannelIdPattern = EvidenceLocator.slackChannelId;
 
 /// One configured Slack history channel and its optional label override.
 final class SlackHistoryFeedChannel(final String id, {final DomainLabels? domains}) {
@@ -16,11 +16,6 @@ final class SlackHistoryFeedChannel(final String id, {final DomainLabels? domain
       throw FormatException('$field: expected a channel ID or a map with a string id.');
     }
     final id = entry['id'] as String;
-    for (final key in entry.keys) {
-      if (key != 'id' && key != 'domains') {
-        throw FormatException('$field: entry "$id" has an unknown key "$key".');
-      }
-    }
     return SlackHistoryFeedChannel(
       id,
       domains: entry.containsKey('domains')

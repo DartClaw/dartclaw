@@ -9,7 +9,7 @@ import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-import 'headless_runtime_test_support.dart' show armAgentWritableRepository, expectAgentTrapsLive;
+import 'headless_runtime_test_support.dart' show armAgentWritableRepository, expectAgentTrapsLive, seedOrphanTask;
 
 void _git(String workingDirectory, List<String> args) {
   final result = Process.runSync('git', args, workingDirectory: workingDirectory);
@@ -81,12 +81,13 @@ void main() {
     dataDir: tempDir.path,
     port: 3000,
     harnessFactory: _harnessFactoryFor(harness ?? FakeAgentHarness()),
-    taskBackendFactory: (_) async {
-      final backend = await openPreparedTaskBackend();
-      openedBackends?.add(backend);
-      return backend;
-    },
-    taskBackendIsPrepared: true,
+    taskBackendFactory: headless
+        ? null
+        : (_) async {
+            final backend = await openPreparedTaskBackend();
+            openedBackends?.add(backend);
+            return backend;
+          },
     taskRepositoryFactory: taskRepositoryFactory,
     stderrLine: (_) {},
     exitFn: _unexpectedExit,
@@ -102,8 +103,6 @@ void main() {
     _config(tempDir.path),
     dataDir: tempDir.path,
     harnessFactory: _harnessFactoryFor(FakeAgentHarness()),
-    taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     stderrLine: (_) {},
     exitFn: _unexpectedExit,
     runtimeCwd: tempDir.path,
@@ -290,16 +289,9 @@ void main() {
     // delete exactly this branch.
     _git(repoDir.path, ['branch', 'dartclaw/workflow/embedderrun']);
 
-    final tasks = InMemoryTaskRepository();
-    final runtime = await build(headless: true, runtimeCwd: repoDir.path, taskRepositoryFactory: (_) => tasks);
     // The sweep only looks at tasks carrying a workflow run id, so give it one.
-    await TaskService(tasks).create(
-      id: 'embedder-task',
-      title: 'Workflow step',
-      description: 'Workflow step',
-      configJson: const {'needsWorktree': true},
-      workflowRunId: 'embedderrun',
-    );
+    await seedOrphanTask(_config(tempDir.path), taskId: 'embedder-task', runId: 'embedderrun');
+    final runtime = await build(headless: true, runtimeCwd: repoDir.path);
 
     await runtime.shutdown();
 
@@ -417,111 +409,199 @@ void main() {
     }
   });
 
-  test('a no-project worktree task beside a registered default project diffs and accepts into that project', () async {
-    // The `dartclaw service install` layout: no local repository, so the default
-    // project is the registered one, and every step after the worktree must use it.
-    final workspace = p.join(tempDir.path, 'workspace');
-    final marker = p.join(tempDir.path, 'agent-command-ran');
-    armAgentWritableRepository(workspace, marker);
-    final repository = Directory.systemTemp.createTempSync('dartclaw_registered_project_');
-    addTearDown(() => repository.deleteSync(recursive: true));
-    _git(repository.path, ['init', '-b', 'main']);
-    _git(repository.path, ['config', 'user.name', 'Test User']);
-    _git(repository.path, ['config', 'user.email', 'test@example.com']);
-    File(p.join(repository.path, 'README.md')).writeAsStringSync('hello\n');
-    _git(repository.path, ['add', 'README.md']);
-    _git(repository.path, ['commit', '-m', 'initial']);
-    // Accepting a project-backed task pushes its branch to the project's remote.
-    final origin = Directory.systemTemp.createTempSync('dartclaw_registered_origin_');
-    addTearDown(() => origin.deleteSync(recursive: true));
-    _git(origin.path, ['init', '--bare', '-b', 'main']);
-    _git(repository.path, ['remote', 'add', 'origin', origin.path]);
-    _git(repository.path, ['push', '-q', 'origin', 'main']);
-    final harness = FakeAgentHarness();
-    final runtime = await build(
-      runtimeCwd: tempDir.path,
-      taskRepositoryFactory: (_) => InMemoryTaskRepository(),
-      harness: harness,
-      tasks: const TaskConfig(completionAction: 'accept'),
-    );
-    addTearDown(runtime.shutdown);
-    runtime.taskExecutor!.stopPolling();
-    await runtime.projectService.create(name: 'registered', localPath: repository.path);
-    expect(runtime.localRepositoryDir, isNull);
-    expect((await runtime.projectService.defaultProject)?.id, 'registered');
+  for (final (how, completionAction, reviewMode) in [
+    ('tasks.completion_action: accept', 'accept', null),
+    ('its own reviewMode: auto-accept', 'review', 'auto-accept'),
+  ]) {
+    test(
+      'a no-project worktree task beside a registered default project diffs and accepts into that project by $how',
+      () async {
+        // The `dartclaw service install` layout: no local repository, so the default
+        // project is the registered one, and every step after the worktree must use it.
+        final workspace = p.join(tempDir.path, 'workspace');
+        final marker = p.join(tempDir.path, 'agent-command-ran');
+        armAgentWritableRepository(workspace, marker);
+        final repository = Directory.systemTemp.createTempSync('dartclaw_registered_project_');
+        addTearDown(() => repository.deleteSync(recursive: true));
+        _git(repository.path, ['init', '-b', 'main']);
+        _git(repository.path, ['config', 'user.name', 'Test User']);
+        _git(repository.path, ['config', 'user.email', 'test@example.com']);
+        File(p.join(repository.path, 'README.md')).writeAsStringSync('hello\n');
+        _git(repository.path, ['add', 'README.md']);
+        _git(repository.path, ['commit', '-m', 'initial']);
+        // Accepting a project-backed task pushes its branch to the project's remote.
+        final origin = Directory.systemTemp.createTempSync('dartclaw_registered_origin_');
+        addTearDown(() => origin.deleteSync(recursive: true));
+        _git(origin.path, ['init', '--bare', '-b', 'main']);
+        _git(repository.path, ['remote', 'add', 'origin', origin.path]);
+        _git(repository.path, ['push', '-q', 'origin', 'main']);
+        final harness = FakeAgentHarness();
+        final runtime = await build(
+          runtimeCwd: tempDir.path,
+          taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+          harness: harness,
+          tasks: TaskConfig(completionAction: completionAction),
+        );
+        addTearDown(runtime.shutdown);
+        runtime.taskExecutor!.stopPolling();
+        await runtime.projectService.create(name: 'registered', localPath: repository.path);
+        expect(runtime.localRepositoryDir, isNull);
+        expect((await runtime.projectService.defaultProject)?.id, 'registered');
 
-    final task = await runtime.taskService.create(
-      id: 'default-project-worktree',
-      origin: const RunOrigin(surface: 'api'),
-      title: 'Default-project worktree task',
-      description: 'Adds a file.',
-      autoStart: true,
-      provider: 'claude',
-      configJson: const {'needsWorktree': true},
-    );
-    await runtime.taskExecutor!.pollOnce();
-    await harness.turnInvoked.timeout(const Duration(seconds: 5));
-    final worktree = (await runtime.taskService.get(task.id))!.worktreeJson!;
-    final worktreePath = worktree['path'] as String;
-    final branch = Process.runSync('git', [
-      'rev-parse',
-      '--verify',
-      'refs/heads/${worktree['branch']}',
-    ], workingDirectory: repository.path);
-    expect(branch.exitCode, 0, reason: 'the worktree is created from the registered project');
-    File(p.join(worktreePath, 'agent.txt')).writeAsStringSync('from the agent\n');
-    harness.completeSuccess();
+        final task = await runtime.taskService.create(
+          id: 'default-project-worktree',
+          origin: const RunOrigin(surface: 'api'),
+          title: 'Default-project worktree task',
+          description: 'Adds a file.',
+          autoStart: true,
+          provider: 'claude',
+          configJson: {'needsWorktree': true, 'reviewMode': ?reviewMode},
+        );
+        await runtime.taskExecutor!.pollOnce();
+        await harness.turnInvoked.timeout(const Duration(seconds: 5));
+        final worktree = (await runtime.taskService.get(task.id))!.worktreeJson!;
+        final worktreePath = worktree['path'] as String;
+        final branch = Process.runSync('git', [
+          'rev-parse',
+          '--verify',
+          'refs/heads/${worktree['branch']}',
+        ], workingDirectory: repository.path);
+        expect(branch.exitCode, 0, reason: 'the worktree is created from the registered project');
+        File(p.join(worktreePath, 'agent.txt')).writeAsStringSync('from the agent\n');
+        harness.completeSuccess();
 
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    Task? settled;
-    while (DateTime.now().isBefore(deadline)) {
-      settled = await runtime.taskService.get(task.id);
-      if (settled != null && (settled.status.terminal || settled.status == TaskStatus.accepted)) break;
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        Task? settled;
+        while (DateTime.now().isBefore(deadline)) {
+          settled = await runtime.taskService.get(task.id);
+          if (settled != null && (settled.status.terminal || settled.status == TaskStatus.accepted)) break;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        expect(settled?.status, TaskStatus.accepted, reason: '${settled?.configJson}');
+        final diff = (await runtime.taskService.listArtifacts(task.id)).where((a) => a.kind == ArtifactKind.diff);
+        expect(diff, hasLength(1), reason: 'the diff is collected against the registered project');
+        expect(File(diff.single.path).readAsStringSync(), contains('agent.txt'));
+        final pushed = Process.runSync('git', [
+          'show',
+          '${worktree['branch']}:agent.txt',
+        ], workingDirectory: origin.path);
+        expect(pushed.exitCode, 0, reason: "accept pushes the registered project's branch: ${pushed.stderr}");
+        expect(File(marker).existsSync(), isFalse, reason: 'host Git ran in the workspace');
+        expectAgentTrapsLive(workspace, marker);
+      },
+    );
+  }
+
+  group('an auto-accept worktree task of the local repository', () {
+    late Directory repository;
+    late FakeAgentHarness harness;
+    late DartclawRuntime runtime;
+
+    setUp(() async {
+      repository = Directory.systemTemp.createTempSync('dartclaw_local_repository_');
+      addTearDown(() => repository.deleteSync(recursive: true));
+      _git(repository.path, ['init', '-b', 'main']);
+      _git(repository.path, ['config', 'user.name', 'Test User']);
+      _git(repository.path, ['config', 'user.email', 'test@example.com']);
+      File(p.join(repository.path, 'README.md')).writeAsStringSync('hello\n');
+      _git(repository.path, ['add', 'README.md']);
+      _git(repository.path, ['commit', '-m', 'initial']);
+      harness = FakeAgentHarness();
+      runtime = await build(
+        runtimeCwd: repository.path,
+        taskRepositoryFactory: (_) => InMemoryTaskRepository(),
+        harness: harness,
+      );
+      addTearDown(runtime.shutdown);
+      runtime.taskExecutor!.stopPolling();
+    });
+
+    Future<Task> complete(void Function(String worktreePath) agentWork) async {
+      await runtime.taskService.create(
+        id: 'local-worktree',
+        origin: const RunOrigin(surface: 'api'),
+        title: 'Local worktree task',
+        description: 'Changes the README.',
+        autoStart: true,
+        provider: 'claude',
+        configJson: const {'needsWorktree': true, 'reviewMode': 'auto-accept'},
+      );
+      await runtime.taskExecutor!.pollOnce();
+      await harness.turnInvoked.timeout(const Duration(seconds: 5));
+      agentWork((await runtime.taskService.get('local-worktree'))!.worktreeJson!['path'] as String);
+      harness.completeSuccess();
+      await runtime.taskExecutor!.drain();
+      return (await runtime.taskService.get('local-worktree'))!;
     }
 
-    expect(settled?.status, TaskStatus.accepted, reason: '${settled?.configJson}');
-    final diff = (await runtime.taskService.listArtifacts(task.id)).where((a) => a.kind == ArtifactKind.diff);
-    expect(diff, hasLength(1), reason: 'the diff is collected against the registered project');
-    expect(File(diff.single.path).readAsStringSync(), contains('agent.txt'));
-    final pushed = Process.runSync('git', ['show', '${worktree['branch']}:agent.txt'], workingDirectory: origin.path);
-    expect(pushed.exitCode, 0, reason: "accept pushes the registered project's branch: ${pushed.stderr}");
-    expect(File(marker).existsSync(), isFalse, reason: 'host Git ran in the workspace');
-    expectAgentTrapsLive(workspace, marker);
+    void commitReadme(String checkout, String text) {
+      File(p.join(checkout, 'README.md')).writeAsStringSync(text);
+      _git(checkout, ['commit', '-am', 'change the README']);
+    }
+
+    String readmeOnMain() =>
+        Process.runSync('git', ['show', 'main:README.md'], workingDirectory: repository.path).stdout as String;
+
+    test('is merged before it is accepted', () async {
+      final task = await complete((worktree) => commitReadme(worktree, 'from the agent\n'));
+
+      expect(task.status, TaskStatus.accepted);
+      expect(readmeOnMain(), 'from the agent\n');
+      expect(Directory(task.worktreeJson!['path'] as String).existsSync(), isFalse);
+    });
+
+    test('is committed and merged when the agent left its changes uncommitted', () async {
+      final task = await complete((worktree) {
+        File(p.join(worktree, 'README.md')).writeAsStringSync('from the agent\n');
+        File(p.join(worktree, 'new.txt')).writeAsStringSync('new\n');
+      });
+
+      expect(task.status, TaskStatus.accepted);
+      expect(readmeOnMain(), 'from the agent\n');
+      final files = Process.runSync('git', ['ls-tree', '--name-only', 'main'], workingDirectory: repository.path);
+      expect(files.stdout, contains('new.txt'));
+      expect(Directory(task.worktreeJson!['path'] as String).existsSync(), isFalse);
+    });
+
+    test('waits in review with nothing merged when it changes an execution surface', () async {
+      final task = await complete((worktree) {
+        commitReadme(worktree, 'from the agent\n');
+        File(p.join(worktree, '.mcp.json')).writeAsStringSync('{}');
+      });
+
+      expect(task.status, TaskStatus.review);
+      expect(readmeOnMain(), 'hello\n');
+    });
+
+    test('waits in review with its worktree when the merge conflicts', () async {
+      final task = await complete((worktree) {
+        commitReadme(worktree, 'from the agent\n');
+        commitReadme(repository.path, 'from someone else\n');
+      });
+
+      expect(task.status, TaskStatus.review);
+      expect(readmeOnMain(), 'from someone else\n');
+      expect(File(p.join(task.worktreeJson!['path'] as String, 'README.md')).readAsStringSync(), 'from the agent\n');
+    });
   });
 
   test('a completion that fails leaves the staging owning teardown', () async {
     // Between "a completion started" and "a runtime exists" nobody else can
-    // close the databases: the caller's `finally` only has the staging.
-    final taskBackends = <DatabaseBackend>[];
-    final staging = await DartclawRuntime.stageHeadless(
-      _config(tempDir.path),
-      dataDir: tempDir.path,
-      harnessFactory: _harnessFactoryFor(FakeAgentHarness()),
-      taskBackendFactory: (_) async {
-        final backend = await openPreparedTaskBackend();
-        taskBackends.add(backend);
-        return backend;
-      },
-      taskBackendIsPrepared: true,
-      stderrLine: (_) {},
-      exitFn: _unexpectedExit,
-      runtimeCwd: tempDir.path,
-      providerAuthPreflight: FakeProviderAuthPreflight(),
-    );
+    // close the checkpoint: the caller's `finally` only has the staging.
+    final staging = await stage();
 
     await expectLater(
       staging.completeForExecution({'not-configured'}),
       throwsA(isA<StateError>().having((error) => error.message, 'message', contains('not-configured'))),
     );
-    expect(taskBackends, hasLength(1));
-    expect(await taskBackends.single.query('SELECT 1'), isNotEmpty);
+    expect(await staging.loadWorkflowRun('missing'), isNull);
     await staging.dispose();
 
     await expectLater(
-      () => taskBackends.single.query('SELECT 1'),
+      () => staging.loadWorkflowRun('missing'),
       throwsStateError,
-      reason: 'the task database was left open',
+      reason: 'the standalone checkpoint was left open',
     );
   });
 

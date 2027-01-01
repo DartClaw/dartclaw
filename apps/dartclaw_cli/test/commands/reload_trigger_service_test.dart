@@ -114,7 +114,7 @@ harness:
     agents:
       goose:
         binary: goose
-        topology: direct
+        runs_unguarded_on_host: true
 ''');
         final svc = ReloadTriggerService(
           configPath: configFile.path,

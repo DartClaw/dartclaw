@@ -186,17 +186,17 @@ final class WorkflowOneShotRunner {
       if (budgetWarningMessage != null) {
         await _messages.insertMessage(sessionId: sessionId, role: 'system', content: budgetWarningMessage);
       }
-      final messages = await turnHistory.admit(
-        sessionId,
-        prompt,
-        channelScope: stepRunner.channelReplayGrantFor(provenance),
-      );
       if ((await _tasks.get(task.id))?.status == TaskStatus.cancelled) {
         return StepTurnRunner.cancelledOutcome(sessionId);
       }
       final outcome = await stepRunner.runStepTurn(
         sessionId: sessionId,
-        messages: messages,
+        admit: (turnId) => turnHistory.admit(
+          sessionId,
+          prompt,
+          turnId: turnId,
+          channelScope: stepRunner.channelReplayGrantFor(provenance),
+        ),
         directory: workingDirectory,
         model: modelOverride,
         effort: effortOverride,
@@ -313,12 +313,6 @@ final class WorkflowOneShotRunner {
     if (finalProviderSessionId != null && finalProviderSessionId.isNotEmpty) {
       await WorkflowTaskConfig.writeProviderSessionId(task, repo, finalProviderSessionId);
     }
-    await _writeWorkflowTokenBreakdownToTaskConfig(
-      task,
-      inputTokens: inputTokens,
-      cacheReadTokens: cacheReadTokens,
-      outputTokens: outputTokens,
-    );
     if (structuredPayload != null) {
       await WorkflowTaskConfig.writeStructuredOutputPayload(task, repo, structuredPayload);
     }

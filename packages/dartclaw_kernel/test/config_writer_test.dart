@@ -105,6 +105,126 @@ another_unknown:
     });
   });
 
+  group('named entries', () {
+    Map<Object?, Object?> document() => loadYaml(File(configPath).readAsStringSync()) as Map;
+
+    test('a map write replaces the entry it names, deletes the null one and keeps the rest', () async {
+      File(configPath).writeAsStringSync('''
+providers:
+  # the primary harness
+  claude:
+    executable: claude
+    pool_size: 3
+  codex:
+    executable: codex
+    pool_size: 2
+  goose:
+    executable: goose
+''');
+
+      await writer.updateFields({
+        'providers': {
+          'codex': {'executable': '/opt/codex'},
+          'goose': null,
+          'never-there': null,
+        },
+      });
+
+      expect(document()['providers'], {
+        'claude': {'executable': 'claude', 'pool_size': 3},
+        'codex': {'executable': '/opt/codex'},
+      });
+      expect(File(configPath).readAsStringSync(), contains('# the primary harness'));
+    });
+
+    test('a map write reaches a stored entry whose key the loader reads as the same name', () async {
+      File(configPath).writeAsStringSync('''
+providers:
+  Claude:
+    executable: claude
+  Codex:
+    executable: codex
+harness:
+  acp:
+    agents:
+      Goose:
+        binary: goose
+      Vibe:
+        binary: vibe
+mcp_servers:
+  1:
+    url: https://old.example.com
+''');
+
+      await writer.updateFields({
+        'providers': {
+          'claude': {'executable': 'claude', 'sandbox': 'read-only'},
+          'codex': null,
+        },
+        'harness.acp.agents': {
+          'goose': {'binary': '/opt/goose'},
+          'vibe': null,
+        },
+        'mcp_servers': {
+          '1': {'url': 'https://new.example.com'},
+        },
+      });
+
+      expect(document()['providers'], {
+        'Claude': {'executable': 'claude', 'sandbox': 'read-only'},
+      });
+      expect(document()['harness'], {
+        'acp': {
+          'agents': {
+            'Goose': {'binary': '/opt/goose'},
+          },
+        },
+      });
+      expect(document()['mcp_servers'], {
+        1: {'url': 'https://new.example.com'},
+      });
+    });
+
+    test('deleting the last entry leaves a config that still loads', () async {
+      File(configPath).writeAsStringSync('providers:\n  claude:\n    executable: claude\n');
+      await writer.updateFields({
+        'providers': {'claude': null},
+      });
+      expect(document()['providers'], isEmpty);
+    });
+
+    for (final (name, stored) in [
+      ('absent', 'port: 3000\n'),
+      ('empty', 'port: 3000\nmcp_servers:\n'),
+      ('from an empty file', ''),
+    ]) {
+      test('a map write creates a section that is $name', () async {
+        File(configPath).writeAsStringSync(stored);
+        await writer.updateFields({
+          'mcp_servers': {
+            'acme': {'url': 'https://mcp.example.com', 'network_class': 'public'},
+            'gone': null,
+          },
+        });
+        expect(document()['mcp_servers'], {
+          'acme': {'url': 'https://mcp.example.com', 'network_class': 'public'},
+        });
+      });
+    }
+
+    test('a list of entries still replaces', () async {
+      File(configPath).writeAsStringSync('alerts:\n  targets:\n    - {channel: signal, recipient: a}\n');
+      await writer.updateFields({
+        'alerts.targets': [
+          {'channel': 'signal', 'recipient': 'b'},
+        ],
+      });
+      expect((document()['alerts'] as Map)['targets'], [
+        {'channel': 'signal', 'recipient': 'b'},
+      ]);
+    });
+  });
+
   group('value removal', () {
     test('removes existing key', () async {
       File(configPath).writeAsStringSync('agent:\n  model: sonnet\n  max_turns: 25\n');

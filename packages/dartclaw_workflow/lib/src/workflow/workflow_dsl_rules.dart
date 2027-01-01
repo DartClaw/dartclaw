@@ -268,7 +268,7 @@ abstract final class WorkflowDslRules {
     WorkflowFieldRule(['integrationBranch', 'integration_branch'], [WorkflowValueKind.boolean]),
     WorkflowFieldRule(['bootstrap'], [WorkflowValueKind.boolean]),
     WorkflowFieldRule(['worktree'], [WorkflowValueKind.string, WorkflowValueKind.mapping]),
-    WorkflowFieldRule(['promotion'], [WorkflowValueKind.string], enumValues: ['merge', 'rebase', 'none']),
+    WorkflowFieldRule(['promotion'], [WorkflowValueKind.string], enumValues: ['merge', 'none']),
     WorkflowFieldRule(['publish'], [WorkflowValueKind.mapping]),
     WorkflowFieldRule(['cleanup'], [WorkflowValueKind.mapping]),
     WorkflowFieldRule(['artifacts'], [WorkflowValueKind.mapping]),

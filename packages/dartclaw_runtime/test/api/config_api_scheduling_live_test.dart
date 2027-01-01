@@ -84,19 +84,6 @@ scheduling:
       );
     }
 
-    test('S02 a PUT replaces the loaded job in place and keeps its pause state', () async {
-      await createStandup();
-      expect(service.hasJob('standup'), isTrue);
-      service.pauseJob('standup');
-
-      await api(router).expectJsonObject('PUT', '/api/scheduling/jobs/standup', json: {'schedule': '0 18 * * *'});
-
-      final entries = service.entries.where((entry) => entry.id == 'standup');
-      expect(entries, hasLength(1), reason: 'a replacement must not leave a second entry under the id');
-      expect(entries.single.cronExpression, '0 18 * * *');
-      expect(entries.single.paused, isTrue);
-    });
-
     test('S03 a DELETE unloads the job and run-now then answers not found', () async {
       await createStandup();
 
@@ -142,9 +129,6 @@ scheduling:
       expect(created['job']['name'], 'standup');
       expect(created.containsKey('pending'), isFalse);
       expect(service.hasJob('standup'), isTrue);
-
-      await api(gated).expectJsonObject('PUT', '/api/scheduling/jobs/standup', json: {'schedule': '0 18 * * *'});
-      expect(service.entries.singleWhere((entry) => entry.id == 'standup').cronExpression, '0 18 * * *');
 
       await api(gated).expectJsonObject('DELETE', '/api/scheduling/jobs/standup');
       expect(service.hasJob('standup'), isFalse);

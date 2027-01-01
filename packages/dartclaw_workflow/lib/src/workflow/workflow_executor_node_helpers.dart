@@ -92,12 +92,20 @@ extension WorkflowExecutorNodeHelpers on WorkflowExecutor {
       return const WorkflowPromotionFailure('promotion failed: integration branch is not initialized');
     }
 
-    final promotionResult = await promote(
-      runId: run.id,
-      projectId: promotionProjectId,
-      branch: branch,
-      integrationBranch: integrationBranch,
-      strategy: promotionStrategy,
+    final promotionResult = await _repository.promoteGit(
+      run,
+      'step:${task.id}',
+      promotionProjectId,
+      branch,
+      integrationBranch,
+      promotionStrategy,
+      () => promote(
+        runId: run.id,
+        projectId: promotionProjectId,
+        branch: branch,
+        integrationBranch: integrationBranch,
+        strategy: promotionStrategy,
+      ),
     );
 
     switch (promotionResult) {

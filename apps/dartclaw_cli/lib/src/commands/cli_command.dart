@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -38,3 +39,8 @@ abstract class CliCommand extends Command<void> {
     return args.first;
   }
 }
+
+/// Column width that fits every one of [ids] whole, at least [min]: the commands and filters that take an ID match it
+/// exactly, so a table must never cut one.
+int idColumnWidth(Iterable<Object?> ids, int min) =>
+    ids.fold(min, (width, id) => math.max(width, id?.toString().length ?? 0));

@@ -189,7 +189,6 @@ void main() {
       port: 0,
       harnessFactory: harnessFactory,
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       stderrLine: (_) {},

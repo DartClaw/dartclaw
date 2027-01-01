@@ -139,9 +139,7 @@ void main() {
   test('isolates readings warning and capture across live contexts', () async {
     final bus = EventBus();
     addTearDown(bus.dispose);
-    final events = <CompactionCaptureEvent>[];
-    final subscription = bus.on<CompactionCaptureEvent>().listen(events.add);
-    addTearDown(subscription.cancel);
+    final events = recordContextCaptures();
     final (:corpus, :writer) = await createCaptureWriter();
     final fixture = ContextReadingsFixture(bus, writeCapture: writer);
     final a = await fixture.sessions.createSession();
@@ -189,9 +187,7 @@ void main() {
   test('projects root measurement independently of billable usage', () async {
     final bus = EventBus();
     addTearDown(bus.dispose);
-    final captures = <CompactionCaptureEvent>[];
-    final subscription = bus.on<CompactionCaptureEvent>().listen(captures.add);
-    addTearDown(subscription.cancel);
+    final captures = recordContextCaptures();
     final (:writer, corpus: _) = await createCaptureWriter();
     final fixture = ContextReadingsFixture(bus, writeCapture: writer);
     final session = await fixture.sessions.createSession();

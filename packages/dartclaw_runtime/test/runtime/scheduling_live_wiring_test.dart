@@ -63,8 +63,7 @@ void main() {
     List<AgentDefinition> agents = const [],
     MemoryConfig? memory,
   }) async {
-    // The file and the in-memory config must agree: boot composes from the
-    // object, and the applier re-reads the file.
+    // Boot and cleanup must fingerprint the same YAML entry, including explicitly written defaults.
     final rows = jobs
         .map(
           (job) =>
@@ -88,7 +87,11 @@ scheduling:
       providers: ProvidersConfig(entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable)}),
       gateway: const GatewayConfig(authMode: 'none'),
       memory: memory ?? MemoryConfig(),
-      scheduling: SchedulingConfig(jobs: jobs),
+      scheduling: DartclawConfig.load(
+        configPath: configFile.path,
+        env: const {},
+        resolveStoredCredentials: false,
+      ).scheduling,
       server: ServerConfig(
         dataDir: tempDir.path,
         staticDir: _staticDirPath,
@@ -110,7 +113,6 @@ scheduling:
           return harness;
         }),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       stderrLine: (_) {},
       exitFn: _unexpectedExit,
       resolvedConfigPath: configFile.path,

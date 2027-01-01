@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:logging/logging.dart';
 
 import '../api/sse_broadcast.dart';
 import '../concurrency/session_mutation_coordinator.dart';
@@ -161,6 +162,7 @@ typedef ApprovalResolver = Future<ConversationDisplayRecord> Function({
 
 /// Coordinates durable conversation inbox and attention projections.
 final class ConversationInboxService implements MessageServiceObserver {
+  static final _log = Logger('ConversationInboxService');
   static const maxPageSize = 200;
 
   final SessionService sessions;
@@ -199,15 +201,18 @@ final class ConversationInboxService implements MessageServiceObserver {
   }
 
   void subscribeToTaskCompletion(EventBus events, TaskService tasks) {
+    if (autoSettleIdleDays <= 0) return;
     if (_taskEvents != null) throw StateError('Task completion reevaluation is already subscribed');
     _taskEvents = events.on<TaskStatusChangedEvent>().listen((event) {
       if (!event.newStatus.terminal) return;
-      unawaited(() async {
-        final task = await tasks.get(event.taskId);
-        final sessionId = task?.sessionId;
-        if (sessionId != null) await reevaluateAutoSettle(sessionId);
-      }());
+      _observeUpdate(_settleAfterTask(tasks, event.taskId));
     });
+  }
+
+  Future<void> _settleAfterTask(TaskService tasks, String taskId) async {
+    final task = await tasks.get(taskId);
+    final sessionId = task?.sessionId;
+    if (sessionId != null) await reevaluateAutoSettle(sessionId);
   }
 
   Future<void> dispose() async {
@@ -217,7 +222,16 @@ final class ConversationInboxService implements MessageServiceObserver {
 
   @override
   void onMessageAppended(Message message) {
-    unawaited(handleWorkSignal(message.sessionId, InboxWorkSignal.messagePersisted));
+    _observeUpdate(handleWorkSignal(message.sessionId, InboxWorkSignal.messagePersisted));
+  }
+
+  void _observeUpdate(Future<void> update) {
+    unawaited(
+      update.onError<StorageConnectionException>((error, stack) {
+        // The event has committed. A queued observer cannot retry under a successor writer.
+        _log.warning('Inbox update interrupted by storage loss', error, stack);
+      }),
+    );
   }
 
   @override
@@ -236,21 +250,16 @@ final class ConversationInboxService implements MessageServiceObserver {
     _requirePageSize(limit);
     final normalizedSearch = search.trim().toLowerCase();
     final entries = <InboxEntry>[];
-    final visibleSessions = (await sessions.listSessions(types: SessionType.values))
-        .where((session) => SessionService.isVisibleToPrincipal(session, principal))
-        .where((session) => session.type != SessionType.task && session.type != SessionType.logicalAgent)
+    final visibleSessions = (await sessions.inboxSummaries())
+        .where((row) => SessionService.isVisibleToPrincipal(row.session, principal))
+        .where((row) => row.session.type != SessionType.task && row.session.type != SessionType.logicalAgent)
         .toList(growable: false);
     final projectNames = await _projectNames();
-    final states = <String, ConversationState>{};
-    final parentSessionIds = <String, String>{};
-    for (final session in visibleSessions) {
-      final state = await sessions.getConversationState(session.id);
-      states[session.id] = state;
-      for (final branch in state.branches.where((branch) => branch.completed)) {
-        parentSessionIds[branch.destinationSessionId] = branch.sourceSessionId;
-      }
-    }
-    for (final session in visibleSessions) {
+    final parentSessionIds = <String, String>{
+      for (final (:session, :summary, cursor: _) in visibleSessions)
+        for (final child in summary.children) child: session.id,
+    };
+    for (final (:session, :summary, :cursor) in visibleSessions) {
       if (session.type == SessionType.archive) {
         continue;
       }
@@ -259,7 +268,8 @@ final class ConversationInboxService implements MessageServiceObserver {
       entries.add(
         await _entry(
           session,
-          states[session.id]!,
+          summary,
+          cursor,
           localDraftSessionIds.contains(session.id),
           parentSessionIds[session.id],
           projectNames,
@@ -316,7 +326,7 @@ final class ConversationInboxService implements MessageServiceObserver {
         continue;
       }
       sessionsById[session.id] = session;
-      final state = await sessions.getConversationState(session.id);
+      final state = await sessions.getAttentionView(session.id);
       final messageByAttemptId = <String, String>{};
       for (final submission in state.submissions) {
         final attemptId = submission.attemptId;
@@ -429,15 +439,15 @@ final class ConversationInboxService implements MessageServiceObserver {
   }
 
   Future<InboxMutationResult> restore(String sessionId, int expectedRevision) => mutations.run(sessionId, () async {
-    final current = await _snapshot(sessionId);
+    final current = await _load(sessionId, sessions.getDispatchState);
     if (current.state.revision != expectedRevision) {
-      return _unchanged(current, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
+      return _unchanged(sessionId, current.state.revision, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
     }
     if (current.session.settledAt == null) {
-      return _unchanged(current, 'ALREADY_ACTIVE', 'Conversation is already active');
+      return _unchanged(sessionId, current.state.revision, 'ALREADY_ACTIVE', 'Conversation is already active');
     }
     return _writeMetadata(
-      current,
+      sessionId,
       expectedRevision,
       clearSettledAt: true,
       code: 'RESTORED',
@@ -453,20 +463,32 @@ final class ConversationInboxService implements MessageServiceObserver {
     Set<String> localDraftSessionIds = const {},
   }) async {
     final result = await mutations.run(sessionId, () async {
-      final current = await _snapshot(sessionId);
+      final current = await _load(sessionId, sessions.getDispatchState);
       if (current.state.revision != expectedRevision) {
-        return _unchanged(current, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
+        return _unchanged(
+          sessionId,
+          current.state.revision,
+          'STALE_CONVERSATION_REVISION',
+          'Conversation state changed',
+        );
       }
       if (!foreground) {
-        return _unchanged(current, 'TAB_NOT_FOREGROUND', 'Read boundary was not visible in a foreground tab');
+        return _unchanged(
+          sessionId,
+          current.state.revision,
+          'TAB_NOT_FOREGROUND',
+          'Read boundary was not visible in a foreground tab',
+        );
       }
       final message = await messages.getMessage(sessionId, visibleMessageId);
-      if (message == null) return _unchanged(current, 'MESSAGE_NOT_VISIBLE', 'Read boundary is unavailable');
+      if (message == null) {
+        return _unchanged(sessionId, current.state.revision, 'MESSAGE_NOT_VISIBLE', 'Read boundary is unavailable');
+      }
       if (message.cursor <= current.session.readMessageCursor) {
-        return _unchanged(current, 'ALREADY_READ', 'Read boundary is already recorded');
+        return _unchanged(sessionId, current.state.revision, 'ALREADY_READ', 'Read boundary is already recorded');
       }
       return _writeMetadata(
-        current,
+        sessionId,
         expectedRevision,
         readMessageCursor: message.cursor,
         code: 'READ_ADVANCED',
@@ -484,22 +506,32 @@ final class ConversationInboxService implements MessageServiceObserver {
     required int expectedRevision,
     required String eventId,
   }) => mutations.run(sessionId, () async {
-    final current = await _snapshot(sessionId);
+    final current = await _load(sessionId, sessions.getAttentionView);
     if (current.state.revision != expectedRevision) {
-      return _unchanged(current, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
+      return _unchanged(sessionId, current.state.revision, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
     }
     final positions = _attentionEventIds(current.state);
     final candidatePosition = positions.indexOf(eventId);
     if (candidatePosition < 0) {
-      return _unchanged(current, 'ATTENTION_EVENT_NOT_FOUND', 'Attention event is unavailable');
+      return _unchanged(
+        sessionId,
+        current.state.revision,
+        'ATTENTION_EVENT_NOT_FOUND',
+        'Attention event is unavailable',
+      );
     }
     final currentMarker = current.session.attentionReadEventId;
     final currentPosition = currentMarker == null ? -1 : positions.indexOf(currentMarker);
     if (currentPosition >= 0 && candidatePosition >= currentPosition) {
-      return _unchanged(current, 'ALREADY_READ', 'Attention feed is already read through this event');
+      return _unchanged(
+        sessionId,
+        current.state.revision,
+        'ALREADY_READ',
+        'Attention feed is already read through this event',
+      );
     }
     return _writeMetadata(
-      current,
+      sessionId,
       expectedRevision,
       attentionReadEventId: eventId,
       code: 'ATTENTION_READ',
@@ -512,19 +544,24 @@ final class ConversationInboxService implements MessageServiceObserver {
     required int expectedRevision,
     required String eventId,
   }) => mutations.run(sessionId, () async {
-    final current = await _snapshot(sessionId);
+    final current = await _load(sessionId, sessions.getAttentionView);
     if (current.state.revision != expectedRevision) {
-      return _unchanged(current, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
+      return _unchanged(sessionId, current.state.revision, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
     }
     if (!_attentionEventExists(current.state, eventId)) {
-      return _unchanged(current, 'ATTENTION_EVENT_NOT_FOUND', 'Attention event is unavailable');
+      return _unchanged(
+        sessionId,
+        current.state.revision,
+        'ATTENTION_EVENT_NOT_FOUND',
+        'Attention event is unavailable',
+      );
     }
     if (_attentionEventPending(current.state, eventId)) {
-      return _unchanged(current, 'ATTENTION_PENDING', 'Pending requests cannot be dismissed');
+      return _unchanged(sessionId, current.state.revision, 'ATTENTION_PENDING', 'Pending requests cannot be dismissed');
     }
     final next = [...current.session.dismissedAttentionEventIds.where((id) => id != eventId), eventId];
     return _writeMetadata(
-      current,
+      sessionId,
       expectedRevision,
       dismissedAttentionEventIds: next,
       code: 'ATTENTION_DISMISSED',
@@ -549,7 +586,7 @@ final class ConversationInboxService implements MessageServiceObserver {
     if (session.type == SessionType.archive || eventId != 'record:$requestId') {
       throw const InboxMutationException(409, 'ATTENTION_ACTION_UNAVAILABLE', 'Attention action is unavailable');
     }
-    final state = await sessions.getConversationState(sessionId);
+    final state = await sessions.getDispatchState(sessionId, recordIds: [requestId]);
     if (state.revision != expectedRevision) {
       throw const InboxMutationException(409, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
     }
@@ -577,10 +614,12 @@ final class ConversationInboxService implements MessageServiceObserver {
   }
 
   Future<void> handleWorkSignal(String sessionId, InboxWorkSignal signal) => mutations.run(sessionId, () async {
-    final current = await _snapshotOrNull(sessionId);
-    if (current == null || current.session.settledAt == null || current.session.type == SessionType.archive) return;
+    final session = await sessions.getSession(sessionId);
+    if (session == null || session.settledAt == null || session.type == SessionType.archive) return;
+    final current = await _loadOrNull(sessionId, sessions.getDispatchState);
+    if (current == null) return;
     await _writeMetadata(
-      current,
+      sessionId,
       current.state.revision,
       clearSettledAt: true,
       code: 'AUTO_RESTORED',
@@ -601,17 +640,17 @@ final class ConversationInboxService implements MessageServiceObserver {
   Future<InboxMutationResult?> reevaluateAutoSettle(String sessionId, {Set<String> localDraftSessionIds = const {}}) {
     if (autoSettleIdleDays <= 0) return Future.value();
     return mutations.run(sessionId, () async {
-      final current = await _snapshotOrNull(sessionId);
+      final current = await _loadOrNull(sessionId, sessions.getAttentionView);
       if (current == null || current.session.settledAt != null || current.session.type == SessionType.archive) {
         return null;
       }
-      final latest = (await messages.getMessages(sessionId)).lastOrNull;
+      final latest = (await messages.getMessagesTail(sessionId, count: 1)).lastOrNull;
       final idleSince = latest?.createdAt ?? current.session.updatedAt;
       if (idleSince.add(Duration(days: autoSettleIdleDays)).isAfter(clock().toUtc())) return null;
       final eligible = await _eligible(current, localDraftSessionIds.contains(sessionId));
       if (!eligible.ok) return null;
       return _writeMetadata(
-        current,
+        sessionId,
         current.state.revision,
         settledAt: clock().toUtc(),
         code: 'AUTO_SETTLED',
@@ -622,17 +661,22 @@ final class ConversationInboxService implements MessageServiceObserver {
 
   Future<InboxMutationResult> _settle(String sessionId, int expectedRevision, bool localDraft) =>
       mutations.run(sessionId, () async {
-        final current = await _snapshot(sessionId);
+        final current = await _load(sessionId, sessions.getAttentionView);
         if (current.state.revision != expectedRevision) {
-          return _unchanged(current, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
+          return _unchanged(
+            sessionId,
+            current.state.revision,
+            'STALE_CONVERSATION_REVISION',
+            'Conversation state changed',
+          );
         }
         if (current.session.settledAt != null) {
-          return _unchanged(current, 'ALREADY_SETTLED', 'Conversation is already settled');
+          return _unchanged(sessionId, current.state.revision, 'ALREADY_SETTLED', 'Conversation is already settled');
         }
         final eligible = await _eligible(current, localDraft);
-        if (!eligible.ok) return _unchanged(current, eligible.code, eligible.message);
+        if (!eligible.ok) return _unchanged(sessionId, current.state.revision, eligible.code, eligible.message);
         return _writeMetadata(
-          current,
+          sessionId,
           expectedRevision,
           settledAt: clock().toUtc(),
           code: 'SETTLED',
@@ -641,25 +685,24 @@ final class ConversationInboxService implements MessageServiceObserver {
       });
 
   Future<({bool ok, String code, String message})> _eligible(
-    ({Session session, ConversationState state}) current,
+    ({Session session, ConversationAttentionView state}) current,
     bool localDraft,
   ) async {
     if (current.session.type != SessionType.user && current.session.type != SessionType.main) {
       return (ok: false, code: 'INELIGIBLE_SESSION', message: 'Only ordinary conversations can settle');
     }
     if (localDraft) return (ok: false, code: 'LOCAL_DRAFT', message: 'This device has a local draft');
-    final status = _projectStatus(current.session, current.state);
-    if (status.running) {
+    final status = current.state.summary;
+    if (isSessionRunning(current.session.id) || status.runningSince != null) {
       return (ok: false, code: 'WORK_RUNNING', message: 'Conversation still has running work');
     }
     if (status.waiting) {
       return (ok: false, code: 'WAITING_FOR_INPUT', message: 'Conversation is waiting for input');
     }
-    if (status.latestState != ConversationWorkState.completed) {
+    if (status.latest != ConversationWorkState.completed) {
       return (ok: false, code: 'WORK_NOT_COMPLETED', message: 'Conversation has not completed successfully');
     }
-    final stored = await messages.getMessages(current.session.id);
-    final latestCursor = stored.lastOrNull?.cursor ?? 0;
+    final latestCursor = (await messages.getMessagesTail(current.session.id, count: 1)).lastOrNull?.cursor ?? 0;
     if (current.session.readMessageCursor < latestCursor) {
       return (ok: false, code: 'UNREAD_MESSAGES', message: 'Conversation has unread messages');
     }
@@ -679,28 +722,27 @@ final class ConversationInboxService implements MessageServiceObserver {
 
   Future<InboxEntry> _entry(
     Session session,
-    ConversationState state,
+    ConversationInboxSummary state,
+    int? cursor,
     bool localDraft,
     String? parentSessionId,
     Map<String, String> projectNames,
   ) async {
-    final stored = await messages.getMessages(session.id);
-    final latestCursor = stored.lastOrNull?.cursor ?? 0;
-    final status = _projectStatus(session, state);
-    final context = state.nextContext ?? state.currentContext;
+    final latestCursor = cursor ?? (await messages.getMessagesTail(session.id, count: 1)).lastOrNull?.cursor ?? 0;
+    final context = state.context;
     final projectId = context?.projectId;
     return InboxEntry(
       session: session,
       revision: state.revision,
       latestMessageCursor: latestCursor,
       unread: session.readMessageCursor < latestCursor,
-      waiting: status.waiting,
-      running: status.running,
-      failed: status.latestState == ConversationWorkState.failed,
-      done: status.latestState == ConversationWorkState.completed,
+      waiting: state.waiting,
+      running: isSessionRunning(session.id) || state.runningSince != null,
+      failed: state.latest == ConversationWorkState.failed,
+      done: state.latest == ConversationWorkState.completed,
       localDraft: localDraft,
       parentSessionId: parentSessionId,
-      runningSince: status.runningSince,
+      runningSince: state.runningSince,
       projectId: projectId,
       projectName: projectId == null ? null : projectNames[projectId] ?? projectId,
       provider: context?.provider ?? session.provider,
@@ -708,41 +750,22 @@ final class ConversationInboxService implements MessageServiceObserver {
     );
   }
 
-  ({bool running, bool waiting, ConversationWorkState? latestState, DateTime? runningSince}) _projectStatus(
-    Session session,
-    ConversationState state,
-  ) {
-    final running = isSessionRunning(session.id) || state.submissions.any((item) => _isActive(item.workState));
-    final waiting = state.records.any(
-      (record) => record.kind == ConversationRecordKind.approval && record.state == ConversationRecordState.pending,
-    );
-    final latest = [...state.submissions]..sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
-    return (
-      running: running,
-      waiting: waiting,
-      latestState: latest.firstOrNull?.workState,
-      runningSince: latest.where((item) => _isActive(item.workState)).firstOrNull?.updatedAt,
-    );
-  }
+  Future<({Session session, T state})> _load<T>(String sessionId, Future<T> Function(String id) read) async =>
+      await _loadOrNull(sessionId, read) ??
+      (throw const InboxMutationException(404, 'SESSION_NOT_FOUND', 'Session not found'));
 
-  Future<({Session session, ConversationState state})> _snapshot(String sessionId) async {
-    final result = await _snapshotOrNull(sessionId);
-    if (result == null) throw const InboxMutationException(404, 'SESSION_NOT_FOUND', 'Session not found');
-    return result;
-  }
-
-  Future<({Session session, ConversationState state})?> _snapshotOrNull(String sessionId) async {
+  Future<({Session session, T state})?> _loadOrNull<T>(String sessionId, Future<T> Function(String id) read) async {
     final session = await sessions.getSession(sessionId);
     if (session == null) return null;
     try {
-      return (session: session, state: await sessions.getConversationState(sessionId));
+      return (session: session, state: await read(sessionId));
     } on StateError {
       return null;
     }
   }
 
   Future<InboxMutationResult> _writeMetadata(
-    ({Session session, ConversationState state}) current,
+    String sessionId,
     int expectedRevision, {
     DateTime? settledAt,
     bool clearSettledAt = false,
@@ -754,7 +777,7 @@ final class ConversationInboxService implements MessageServiceObserver {
   }) async {
     try {
       final updated = await sessions.updateInboxMetadata(
-        id: current.session.id,
+        id: sessionId,
         expectedConversationRevision: expectedRevision,
         settledAt: settledAt,
         clearSettledAt: clearSettledAt,
@@ -762,12 +785,9 @@ final class ConversationInboxService implements MessageServiceObserver {
         attentionReadEventId: attentionReadEventId,
         dismissedAttentionEventIds: dismissedAttentionEventIds,
       );
-      updates?.broadcast('conversation_changed', {
-        'session_id': current.session.id,
-        'revision': updated.state.revision,
-      });
+      updates?.broadcast('conversation_changed', {'session_id': sessionId, 'revision': updated.state.revision});
       return InboxMutationResult(
-        sessionId: current.session.id,
+        sessionId: sessionId,
         accepted: true,
         code: code,
         message: message,
@@ -775,7 +795,7 @@ final class ConversationInboxService implements MessageServiceObserver {
       );
     } on ConversationRevisionMismatch catch (error) {
       return InboxMutationResult(
-        sessionId: current.session.id,
+        sessionId: sessionId,
         accepted: false,
         code: 'STALE_CONVERSATION_REVISION',
         message: 'Conversation state changed',
@@ -784,14 +804,8 @@ final class ConversationInboxService implements MessageServiceObserver {
     }
   }
 
-  InboxMutationResult _unchanged(({Session session, ConversationState state}) current, String code, String message) =>
-      InboxMutationResult(
-        sessionId: current.session.id,
-        accepted: false,
-        code: code,
-        message: message,
-        revision: current.state.revision,
-      );
+  InboxMutationResult _unchanged(String sessionId, int revision, String code, String message) =>
+      InboxMutationResult(sessionId: sessionId, accepted: false, code: code, message: message, revision: revision);
 
   void _requirePageSize(int limit) {
     if (limit < 1 || limit > maxPageSize) {
@@ -809,19 +823,24 @@ final class ConversationInboxService implements MessageServiceObserver {
     InboxFilter.drafts => entry.localDraft,
   };
 
-  bool _attentionEventExists(ConversationState state, String eventId) {
-    if (eventId.startsWith('record:')) return state.findRecord(eventId.substring(7)) != null;
-    if (eventId.startsWith('submission:')) return state.findSubmission(eventId.substring(11)) != null;
+  bool _attentionEventExists(ConversationAttentionView state, String eventId) {
+    if (eventId.startsWith('record:')) return _record(state, eventId.substring(7)) != null;
+    if (eventId.startsWith('submission:')) {
+      return state.submissions.any((item) => item.submissionId == eventId.substring(11));
+    }
     return false;
   }
 
-  bool _attentionEventPending(ConversationState state, String eventId) {
+  ConversationDisplayRecord? _record(ConversationAttentionView state, String id) =>
+      state.records.where((record) => record.id == id).firstOrNull;
+
+  bool _attentionEventPending(ConversationAttentionView state, String eventId) {
     if (!eventId.startsWith('record:')) return false;
-    final record = state.findRecord(eventId.substring(7));
+    final record = _record(state, eventId.substring(7));
     return record?.state == ConversationRecordState.pending || record?.state == ConversationRecordState.resolving;
   }
 
-  bool _hasUnreadAttention(Session session, ConversationState state) {
+  bool _hasUnreadAttention(Session session, ConversationAttentionView state) {
     final eventIds = _attentionEventIds(state);
     final marker = session.attentionReadEventId;
     final markerIndex = marker == null ? -1 : eventIds.indexOf(marker);
@@ -832,7 +851,7 @@ final class ConversationInboxService implements MessageServiceObserver {
     return false;
   }
 
-  List<String> _attentionEventIds(ConversationState state) {
+  List<String> _attentionEventIds(ConversationAttentionView state) {
     final candidates =
         <({String id, DateTime at})>[
           for (final record in state.records)
@@ -901,15 +920,6 @@ final class _AttentionCandidate {
     revision: revision,
   );
 }
-
-bool _isActive(ConversationWorkState state) =>
-    state == ConversationWorkState.accepted ||
-    state == ConversationWorkState.queued ||
-    state == ConversationWorkState.held ||
-    state == ConversationWorkState.dispatching ||
-    state == ConversationWorkState.running ||
-    state == ConversationWorkState.stopping ||
-    state == ConversationWorkState.uncertain;
 
 bool _isAttentionSubmission(ConversationWorkState state) =>
     state == ConversationWorkState.completed ||

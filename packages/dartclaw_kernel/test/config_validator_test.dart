@@ -16,8 +16,6 @@ void main() {
         {'sessions.idle_timeout_minutes': 0},
         {'agent.max_turns': null},
         {'agent.max_turns': 5},
-        {'usage.budget_warning_tokens': null},
-        {'usage.budget_warning_tokens': 1000},
         {'host': 'localhost'},
         {'agent.model': 'sonnet'},
         {'agent.model': null},
@@ -43,7 +41,6 @@ void main() {
         {
           'sessions.maintenance.prune_after_days': 30,
           'sessions.maintenance.max_sessions': 500,
-          'sessions.maintenance.max_disk_mb': 1024,
           'sessions.maintenance.cron_retention_hours': 24,
           'sessions.maintenance.schedule': '0 4 * * *',
         },
@@ -798,6 +795,24 @@ void main() {
             .validate({'channels.google_chat.space_events.enabled': true})
             .any((error) => error.message.contains('space_events.enabled')),
         isTrue,
+      );
+    });
+
+    test('an ACP agent write needs the host acknowledgement and cannot carry a retired option', () {
+      List<ValidationError> write(Map<String, Object?> agent) => validator.validate({
+        'harness.acp.agents': {'goose': agent},
+      });
+
+      expect(write({'binary': 'goose', 'runs_unguarded_on_host': true}), isEmpty);
+      _expectSingleError(
+        write({'binary': 'goose'}),
+        field: 'harness.acp.agents.goose.runs_unguarded_on_host',
+        messageContains: ['is required'],
+      );
+      _expectSingleError(
+        write({'binary': 'goose', 'runs_unguarded_on_host': true, 'topology': 'direct'}),
+        field: 'harness.acp.agents.goose.topology',
+        messageContains: [unknownConfigFieldMessage('harness.acp.agents.goose.topology')],
       );
     });
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" width="1000" height="700" role="img" aria-labelledby="title desc">
   <title id="title">SSE topology</title>
-  <desc id="desc">Five SSE endpoints and what feeds them. The task stream and the agent-execution stream are served by task_sse_routes from the EventBus, RunnerObserver and TaskProgressTracker. The workflow stream filters the bus by run. The global stream is SseBroadcast, fed by EventBusSseBridge and by direct runtime emitters. The chat stream forwards one turn from the harness running it, on any lane.</desc>
+  <desc id="desc">Four SSE endpoints and what feeds them. The task stream is served by task_sse_routes from the EventBus, RunnerObserver and TaskProgressTracker. The workflow stream filters the bus by run. The global stream is SseBroadcast, fed by EventBusSseBridge and by direct runtime emitters. The chat stream forwards one turn from the harness running it, on any lane.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -76,7 +76,6 @@
     svg:has(#bcast:hover) .edges :is(.f-bcast,.t-bcast) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#handler:hover) .edges :is(.f-handler,.t-handler) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#e_tasks:hover) .edges :is(.f-e_tasks,.t-e_tasks) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#e_agent:hover) .edges :is(.f-e_agent,.t-e_agent) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#e_wf:hover) .edges :is(.f-e_wf,.t-e_wf) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#e_global:hover) .edges :is(.f-e_global,.t-e_global) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#e_chat:hover) .edges :is(.f-e_chat,.t-e_chat) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -96,7 +95,7 @@
 
   <text class="kick" x="24" y="32">TOPOLOGY · SERVER-SENT EVENTS</text>
   <text class="title" x="24" y="58">SSE topology</text>
-  <text class="lede" x="24" y="80">Five streams, each fed by its own route. The chat stream is transient; durable messages stay the recovery authority.</text>
+  <text class="lede" x="24" y="80">Four streams, each fed by its own route. The chat stream is transient; durable messages stay the recovery authority.</text>
 
   <g class="k-neu"><rect class="band" x="16" y="100" width="222" height="468" rx="14"/><text class="kick" x="32" y="122">PRODUCERS</text></g>
   <g class="k-host"><rect class="band" x="306" y="100" width="298" height="468" rx="14"/><text class="kick" x="322" y="122">ROUTES AND BRIDGES · api/</text></g>
@@ -112,7 +111,6 @@
     <g class="e  f-worker t-handler"><path d="M230,532 H318"/><text class="el" x="274" y="525" text-anchor="middle">harness events</text></g>
     <g class="e  f-bridge t-bcast"><path d="M455,396 V426"/><text class="el" x="463" y="416" text-anchor="start">broadcast()</text></g>
     <g class="e main f-tasks t-e_tasks"><path d="M590,154 H688"/><text class="el" x="640" y="147" text-anchor="middle">type frames</text></g>
-    <g class="e main f-tasks t-e_agent"><path d="M590,220 H688"/><text class="el" x="640" y="213" text-anchor="middle">status frames</text></g>
     <g class="e main f-wf t-e_wf"><path d="M590,306 H688"/><text class="el" x="640" y="299" text-anchor="middle">run frames</text></g>
     <g class="e main f-bcast t-e_global"><path d="M590,452 H688"/><text class="el" x="640" y="445" text-anchor="middle">event: &lt;name&gt;</text></g>
     <g class="e main f-handler t-e_chat"><path d="M590,532 H688"/><text class="el" x="640" y="525" text-anchor="middle">HTML frames</text></g>
@@ -192,13 +190,7 @@
     <rect class="box" x="690" y="130" width="286" height="48" rx="9"/>
     <text class="name mono-name" x="702" y="149">/api/tasks/events</text>
     <text class="sub" x="702" y="165">frames typed by "type"</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/tasks/events</tspan> · GET /api/tasks/sidebar-state returns the same waitingCount as JSON</text><text class="p2" x="36" y="672">Sent with X-Accel-Buffering: no so a reverse proxy does not buffer the stream.</text></g>
-  </g></a>
-  <a href="../observability-operations-architecture.md#7-real-time-streaming-sse"><g class="n tint k-chan" id="e_agent">
-    <rect class="box" x="690" y="196" width="286" height="48" rx="9"/>
-    <text class="name mono-name" x="702" y="215">/api/agent-executions/events</text>
-    <text class="sub" x="702" y="231">agent_execution_status_changed</text>
-    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/agent-executions/events</tspan> · frames carry agentExecutionId, oldStatus and newStatus from AgentExecutionStatusChangedEvent</text><text class="p2" x="36" y="672">Opens with a bare connected frame and no snapshot; served by the same router as the task stream.</text></g>
+    <g class="d"><text class="p1" x="36" y="652"><tspan class="b">/api/tasks/events</tspan> · the connected, task status and run status frames carry waitingCount</text><text class="p2" x="36" y="672">Sent with X-Accel-Buffering: no so a reverse proxy does not buffer the stream.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#7-real-time-streaming-sse"><g class="n tint k-chan" id="e_wf">
     <rect class="box" x="690" y="282" width="286" height="48" rx="9"/>

@@ -322,13 +322,6 @@
               <span class="card-row-value" tl:classappend="${prunerNextRun} ? '' : 'value-absent'"
                     tl:attr="title=${prunerNextRunIso}" tl:text="${prunerNextRun}">2h ago</span>
             </div>
-            <div class="card-row">
-              <span class="card-row-label">Undated entries</span>
-              <span class="card-row-value">
-                <span tl:text="${prunerUndated}">0</span>
-                <span tl:if="${hasUndated}" class="warning-text"><span class="icon icon-triangle-alert" aria-hidden="true"></span> never archived</span>
-              </span>
-            </div>
           </div>
 
           <div tl:if="${hasPrunerHistory}" class="card-subsection">
@@ -382,10 +375,6 @@
               <span class="card-row-label">Backend</span>
               <span class="card-row-value" tl:classappend="${searchBackendAbsent} ? 'value-absent' : ''"
                     tl:text="${searchBackend}">lexical</span>
-            </div>
-            <div class="card-row">
-              <span class="card-row-label">Search depth</span>
-              <span class="card-row-value"><span tl:text="${searchDepth}">10</span> results</span>
             </div>
             <div class="card-row">
               <span class="card-row-label">Index entries</span>

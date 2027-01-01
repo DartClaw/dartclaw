@@ -249,10 +249,21 @@ class WorkflowGitCleanupPlan {
       if (await _holdsUncommittedChanges(projectDir: projectDir, worktreePath: path)) path,
   ];
 
-  /// The worktrees a cleanup of [run] leaves in place: the [uncommittedWorktrees] of a failed run, since they can be the
-  /// only copy of its work. Every other run keeps none.
-  Future<List<String>> keptWorktrees(WorkflowRun? run) async =>
-      _keepsUncommittedWork(run) ? await uncommittedWorktrees() : const [];
+  /// The server checks every binding before retry. Even a clean checkout belongs to the saved checkpoint.
+  Future<Map<String, String>> keptWorktrees(WorkflowRun? run, {required bool keepForRetry}) async {
+    final bound = {
+      if (keepForRetry && run != null)
+        for (final binding in run.workflowWorktrees) _directoryKey(binding.path),
+    };
+    if (bound.isEmpty && !_keepsUncommittedWork(run)) return const {};
+    return {
+      for (final path in worktreePaths)
+        if (bound.contains(_directoryKey(path)))
+          path: 'server retry checks its recorded path and branch'
+        else if (await _holdsUncommittedChanges(projectDir: projectDir, worktreePath: path))
+          path: 'it holds changes that are not committed, or Git cannot read it',
+    };
+  }
 
   /// The local branches checked out in [worktrees], by the project's own record of them.
   Future<Set<String>> branchesCheckedOutIn(Iterable<String> worktrees) async {
@@ -284,34 +295,6 @@ Future<bool> _holdsUncommittedChanges({required String projectDir, required Stri
     _workflowGitSupportLog.info('Could not read workflow worktree "$worktreePath": $error');
     return true;
   }
-}
-
-/// Whether a cleanup that knows only the directory must leave [worktreePath]: the run that owns it has not ended, or its
-/// [WorkflowGitCleanupPlan.keptWorktrees] names it, or no task in [tasks] owns it and it holds uncommitted changes.
-///
-/// Processes with different data directories share one checkout's worktrees, so an unowned one may belong to a failed
-/// run that another task store records. [projectDirOf] answers null for a project that is gone.
-Future<bool> workflowRunKeepsWorktree(
-  String worktreePath, {
-  required List<Task> tasks,
-  required Future<WorkflowRun?> Function(String runId) runById,
-  required Future<String?> Function(String? projectId) projectDirOf,
-}) async {
-  final key = _directoryKey(worktreePath);
-  for (final task in tasks) {
-    final path = task.worktreeJson?['path'];
-    if (path is! String || _directoryKey(path.trim()) != key) continue;
-    final runId = task.workflowRunId;
-    if (runId == null) return false;
-    final run = await runById(runId);
-    if (run != null && !run.status.terminal) return true;
-    final projectDir = await projectDirOf(task.projectId);
-    // Without the project's repository Git cannot read the worktree.
-    if (projectDir == null) return _keepsUncommittedWork(run);
-    return (await buildWorkflowCleanupPlan(runId, [task], projectDir: projectDir).keptWorktrees(run)).isNotEmpty;
-  }
-  final projectDir = await projectDirOf(null);
-  return projectDir == null || await _holdsUncommittedChanges(projectDir: projectDir, worktreePath: worktreePath);
 }
 
 /// The worktrees and branches a run's cleanup removes from [projectDir].
@@ -708,62 +691,6 @@ Future<T> _withIntegrationWorktree<T>({
   }
 }
 
-/// A one-file commit [commitWorkflowFileOnBranch] made: its revision and its unified diff against the base.
-typedef WorkflowFileCommit = ({String revision, String diff});
-
-/// Commits [content] as the project-relative [path] on [branch], cut fresh from [baseRef], in a temporary worktree
-/// under the repo lock, so [projectDir]'s HEAD, current branch and working tree stay as they were.
-///
-/// An existing [branch] is reset, so a retried commit starts again from [baseRef]. The diff applies with `git apply`
-/// to [baseRef]. Throws [StateError], before writing anything, when a segment of [path] is a symlink, and when git
-/// fails or [content] leaves the file unchanged.
-Future<WorkflowFileCommit> commitWorkflowFileOnBranch({
-  required String projectDir,
-  required String branch,
-  required String baseRef,
-  required String path,
-  required String content,
-  required String commitMessage,
-}) => _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
-  final safeBranch = gitBranchName(branch);
-  final safeBaseRef = normalizeGitRefOperand(baseRef, label: 'workflow base ref');
-  final tempDir = Directory.systemTemp.createTempSync('dartclaw_workflow_file_commit_');
-  final worktreePath = p.join(tempDir.path, 'worktree');
-  try {
-    await _readGit(projectDir, ['worktree', 'add', '--quiet', '-B', safeBranch, worktreePath, safeBaseRef]);
-    try {
-      // The base ref is project content, so a committed symlink on [path] would carry the write outside the worktree.
-      var segmentPath = worktreePath;
-      for (final segment in p.split(path)) {
-        segmentPath = p.join(segmentPath, segment);
-        final type = FileSystemEntity.typeSync(segmentPath, followLinks: false);
-        if (type == FileSystemEntityType.notFound) break;
-        if (type == FileSystemEntityType.link) {
-          throw StateError('Refusing to write "$path": "${p.relative(segmentPath, from: worktreePath)}" is a symlink.');
-        }
-      }
-      File(p.join(worktreePath, path))
-        ..parent.createSync(recursive: true)
-        ..writeAsStringSync(content);
-      await _readGit(projectDir, ['add', '--', path], worktreePath: worktreePath);
-      final commit = await runHostWorktreeGit(
-        ['commit', '--quiet', '-m', commitMessage],
-        projectDir: projectDir,
-        worktreePath: worktreePath,
-      );
-      if (_isNothingToCommit(commit)) throw StateError('The proposed content of "$path" leaves it unchanged.');
-      if (commit.exitCode != 0) throw StateError('git commit: ${_processFailureDetail(commit)}');
-      final revision = await _readGit(projectDir, ['rev-parse', 'HEAD'], worktreePath: worktreePath);
-      final diff = await _readGit(projectDir, ['diff', '--no-color', '--no-ext-diff', '$revision^', revision]);
-      return (revision: revision, diff: '$diff\n');
-    } finally {
-      await runHostWorktreeGit(['worktree', 'remove', '--force', worktreePath], projectDir: projectDir);
-    }
-  } finally {
-    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-  }
-});
-
 /// Moves the local branch [baseRef] forward to [branch]'s result, without pushing.
 ///
 /// Commits [branch]'s pending worktree changes first, so every outcome leaves the whole result committed on [branch];
@@ -862,14 +789,6 @@ Future<bool> workflowBranchHoldsOtherCommits({
   ]);
   return missing.isNotEmpty;
 }
-
-/// Deletes the local [branch] of [projectDir] under the repo lock; a branch that is already gone is not an error.
-Future<void> deleteWorkflowLocalBranch({required String projectDir, required String branch}) =>
-    _workflowGitRepoLock.acquire(_repoLockKey(projectDir), () async {
-      final safeBranch = gitBranchName(branch);
-      if (!await workflowLocalRefExists(projectDir, 'refs/heads/$safeBranch')) return;
-      await _readGit(projectDir, ['branch', '--delete', '--force', safeBranch]);
-    });
 
 /// Pushes [branch] to [remote], which must hold [pullRequestBase]: the candidate is reviewed against that branch.
 ///
@@ -1019,6 +938,13 @@ Future<WorkflowGitPublishResult> _publishWorkflowBranchUnlocked({
     }
   } catch (error) {
     return _publishFailure(branch, remote, 'Failed to inspect execution surface: $error');
+  }
+  // GitHub refuses a pull request with no commits. A handoff names a commit its step prepared, so an empty one is a
+  // broken promise and still fails there (ADR-066).
+  if (handoff == null &&
+      pullRequestBase != branch &&
+      await _addsNothing(projectDir, candidate.source, candidate.base.revision)) {
+    return WorkflowGitPublishResult(status: WorkflowPublishStatus.unchanged, branch: branch, remote: remote, prUrl: '');
   }
   if (candidate.requiresApproval(approvedCandidate)) {
     return WorkflowGitPublishResult(

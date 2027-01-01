@@ -73,13 +73,18 @@ final class StorageConfigurationException extends StorageException {
 /// Refuses a store whose marker or required structure is unsupported.
 final class SchemaIncompatibleException extends StorageException {
   /// Creates a typed compatibility refusal.
-  new({required this.storeName, required this.foundEpoch, required this.differences, required this.action})
-    : super(
-        operation: 'schema compatibility',
-        message:
-            '$storeName is incompatible: expected epoch 1, found $foundEpoch; '
-            '${differences.isEmpty ? 'no structural details available' : differences.join('; ')}. $action',
-      );
+  new({
+    required this.storeName,
+    required this.foundEpoch,
+    required this.differences,
+    required this.action,
+    required int expectedEpoch,
+  }) : super(
+         operation: 'schema compatibility',
+         message:
+             '$storeName is incompatible: expected epoch $expectedEpoch, found $foundEpoch; '
+             '${differences.isEmpty ? 'no structural details available' : differences.join('; ')}. $action',
+       );
 
   /// Caller-supplied safe store identity.
   final String storeName;

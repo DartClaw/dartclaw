@@ -256,7 +256,6 @@ class SecurityWiring implements Reconfigurable {
         manager: manager,
         authority: authority,
         gateway: gateway,
-        eventBus: _eventBus,
         monitor: _containerHealthMonitor,
         onReleased: () => _authorityLeases.remove(authority.id),
       ),
@@ -265,13 +264,6 @@ class SecurityWiring implements Reconfigurable {
     _authorityLeases[authority.id] = lease;
     try {
       await manager.start();
-      _eventBus.fire(
-        ContainerStartedEvent(
-          profileId: manager.profileId,
-          containerName: manager.containerName,
-          timestamp: DateTime.now(),
-        ),
-      );
       _containerHealthMonitor?.watch(manager.containerName, manager, taskId: principal.taskId);
       for (final surface in authority.requiredSurfaces) {
         final channel = await manager.startBridge(surface, bridgePortFor(surface));
@@ -993,11 +985,9 @@ class _ContainerAuthorityLease implements ContainerAuthorityLease {
     required this.manager,
     required this.authority,
     required HostGateway gateway,
-    required EventBus eventBus,
     required ContainerHealthMonitor? monitor,
     void Function()? onReleased,
   }) : _gateway = gateway,
-       _eventBus = eventBus,
        _monitor = monitor,
        _onReleased = onReleased;
 
@@ -1006,7 +996,6 @@ class _ContainerAuthorityLease implements ContainerAuthorityLease {
   final ContainerManager manager;
   final GatewayAuthority authority;
   final HostGateway _gateway;
-  final EventBus _eventBus;
   final ContainerHealthMonitor? _monitor;
   final void Function()? _onReleased;
 
@@ -1026,16 +1015,7 @@ class _ContainerAuthorityLease implements ContainerAuthorityLease {
       _log.severe('Failed to revoke gateway authority ${authority.id}', error, stackTrace);
     }
     try {
-      // stop() throws when removal cannot be confirmed, so this event is only
-      // reached once the container is gone.
       await manager.stop();
-      _eventBus.fire(
-        ContainerStoppedEvent(
-          profileId: manager.profileId,
-          containerName: manager.containerName,
-          timestamp: DateTime.now(),
-        ),
-      );
     } catch (error, stackTrace) {
       _log.severe('Failed to destroy container ${manager.containerName}', error, stackTrace);
       rethrow;

@@ -157,12 +157,27 @@ void main() {
   });
 }
 
+final class _RecordedUsage extends UsageTracker {
+  new({required super.dataDir});
+
+  final recorded = <UsageEvent>[];
+
+  @override
+  Future<void> record(
+    UsageEvent event, {
+    String? attemptId,
+    TurnResult? result,
+    bool estimated = false,
+    bool reportsCost = true,
+  }) async => recorded.add(event);
+}
+
 final class _Conversation {
   final Directory root;
   final events = EventBus();
   late final sessions = _PausingSessions(baseDir: root.path);
   late final messages = _ObservedMessages(baseDir: root.path, retentionForSession: sessions.retentionFor);
-  late final usage = UsageTracker(dataDir: root.path);
+  late final usage = _RecordedUsage(dataDir: root.path);
   final requests = <ExecutionRequest>[];
   late void Function() expireRecovery;
 
@@ -496,15 +511,13 @@ void _testRecovery() {
       expect(fixture.requests.single.admission, ExecutionAdmission.failFast);
       expect(fixture.requests.single.spawnEnvironment, containsPair('CLAUDE_CODE_MAX_OUTPUT_TOKENS', '1536'));
       expect(wire.arguments.where((args) => args.contains('--json-schema')), hasLength(1));
-      final recorded = await File(fixture.usage.usageFilePath).readAsLines();
       expect(
-        recorded.map((line) => jsonDecode(line) as Map),
+        fixture.usage.recorded,
         contains(
-          allOf(
-            containsPair('agent_name', 'conversation-recovery'),
-            containsPair('input_tokens', 4011),
-            containsPair('output_tokens', 112),
-          ),
+          isA<UsageEvent>()
+              .having((event) => event.agentName, 'agentName', 'conversation-recovery')
+              .having((event) => event.inputTokens, 'inputTokens', 4011)
+              .having((event) => event.outputTokens, 'outputTokens', 112),
         ),
       );
 
@@ -669,15 +682,15 @@ void _testRecovery() {
       expect(fixture.requests, hasLength(1));
       expect(wire.requests, hasLength(5));
       await fixture.usage.drain();
-      final records = (await File(fixture.usage.usageFilePath).readAsLines()).map((line) => jsonDecode(line) as Map);
-      expect(records.where((row) => row['agent_name'] == 'conversation-recovery').single['input_tokens'], 200);
+      final records = fixture.usage.recorded;
+      expect(records.where((event) => event.agentName == 'conversation-recovery').single.inputTokens, 200);
       expect(
         records
-            .where((row) => row['session_id'] == session.id && row['agent_name'] == 'main')
-            .map((row) => row['input_tokens']),
+            .where((event) => event.sessionId == session.id && event.agentName == 'main')
+            .map((event) => event.inputTokens),
         [100, 21, 12],
       );
-      expect(records.where((row) => row['session_id'] == sibling.id).single['input_tokens'], 17);
+      expect(records.where((event) => event.sessionId == sibling.id).single.inputTokens, 17);
     });
 
     test('a moving byte window keeps live context until a clipped original changes', () async {
@@ -862,8 +875,8 @@ final class _PausingSessions extends SessionService {
   bool summaryCommitted = false;
 
   @override
-  Future<ConversationState> getConversationState(String id) async {
-    final state = await super.getConversationState(id);
+  Future<ConversationState> getConversationState(String id, {bool withRecords = true}) async {
+    final state = await super.getConversationState(id, withRecords: withRecords);
     if (summaryCommitted) {
       final change = afterFinalStateRead;
       afterFinalStateRead = null;
@@ -886,6 +899,7 @@ final class _PausingSessions extends SessionService {
     required String? generation,
     required Map<String, dynamic> next,
     required bool Function() stillAllowed,
+    bool archived = false,
   }) async {
     if (recoveryWriteFails) throw const FileSystemException('private-store-marker');
     final summary = next['summary'] != null;
@@ -897,6 +911,7 @@ final class _PausingSessions extends SessionService {
       generation: generation,
       next: next,
       stillAllowed: stillAllowed,
+      archived: archived,
     );
     if (summary && result) summaryCommitted = true;
     return result;
@@ -1211,7 +1226,6 @@ void _testLifecycle() {
           config: const SessionMaintenanceConfig(pruneAfterDays: 0, maxSessions: 1),
           activeChannelKeys: const {},
           activeJobIds: const {},
-          sessionsDir: restored.root.path,
         );
         final preview = await retention.run();
         expect(preview.sessionsArchived, 0);
@@ -1238,13 +1252,13 @@ void _testLifecycle() {
         await offline.messages.insertMessage(sessionId: current.id, role: 'user', content: 'z' * (1024 * 1024));
         final cleanup = SessionMaintenanceService(
           sessions: offline.sessions,
-          config: const SessionMaintenanceConfig(pruneAfterDays: 0, maxSessions: 0, maxDiskMb: 1),
+          config: const SessionMaintenanceConfig(pruneAfterDays: 0, maxSessions: 0),
           activeChannelKeys: const {},
           activeJobIds: const {},
-          sessionsDir: offline.root.path,
         );
-        expect((await cleanup.run()).actions.single.sessionId, target.id);
-        expect((await cleanup.run(modeOverride: MaintenanceMode.enforce)).sessionsDeleted, 1);
+        expect((await cleanup.run()).actions, isEmpty);
+        expect((await cleanup.run(modeOverride: MaintenanceMode.enforce)).sessionsDeleted, 0);
+        await offline.sessions.deleteSession(target.id);
         await projection.rebuild(index);
         expect(await index.search('retention-original-marker', userId: 'owner'), isEmpty);
         expect(

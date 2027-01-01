@@ -857,34 +857,20 @@ automation:
       });
     });
 
-    group('features namespace', () {
-      final cases = [
-        (
-          name: 'features.thread_binding.enabled',
-          yaml: 'features:\n  thread_binding:\n    enabled: true\n',
-          enabled: true,
-          idleTimeoutMinutes: 60,
-        ),
-        (
-          name: 'features.thread_binding.idle_timeout_minutes',
-          yaml: 'features:\n  thread_binding:\n    enabled: true\n    idle_timeout_minutes: 30\n',
-          enabled: true,
-          idleTimeoutMinutes: 30,
-        ),
-        (name: 'missing features section', yaml: 'port: 3000\n', enabled: false, idleTimeoutMinutes: 60),
-      ];
+    group('retired sections', () {
+      test('features.thread_binding loads with its accept-set advisory', () {
+        final config = loadYaml('features:\n  thread_binding:\n    enabled: true\n    idle_timeout_minutes: 30\n');
+        expect(config.warnings, [ConfigMeta.toleratedLegacyKeys['features.thread_binding']!.replacement]);
+        expect(config.reloadBlockingWarnings, isEmpty);
+        expect(config.extensions, isNot(contains('features')));
+      });
 
-      for (final testCase in cases) {
-        test('${testCase.name} parses', () {
-          final config = loadYaml(testCase.yaml);
-          expect(config.features.threadBinding.enabled, testCase.enabled);
-          expect(config.features.threadBinding.idleTimeoutMinutes, testCase.idleTimeoutMinutes);
-        });
-      }
+      test('another key under features still refuses to load', () {
+        expect(() => loadYaml('features:\n  thread_bindings: true\n'), throwsA(isA<FormatException>()));
+      });
 
       test('old crowd_coding key loads with its accept-set advisory', () {
         final config = loadYaml('crowd_coding:\n  enabled: true\n');
-        expect(config.features.threadBinding.enabled, isFalse);
         expect(config.warnings, contains(ConfigMeta.toleratedLegacyKeys['crowd_coding']!.replacement));
         expect(config.reloadBlockingWarnings, isEmpty);
         expect(config.extensions, isNot(contains('crowd_coding')));

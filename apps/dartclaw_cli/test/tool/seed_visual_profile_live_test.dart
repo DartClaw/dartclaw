@@ -4,12 +4,11 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeAgentHarness, TestPostgresInstallation;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
@@ -24,15 +23,6 @@ const _pushBackTaskId = '87b864c0-8b04-4003-b189-03d0ea1781ad';
 const _gateRunId = '66666666-6666-4666-8666-666666666666';
 const _draftTaskId = '157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6';
 const _codexTaskId = '43333333-3333-4333-8333-000000000005';
-const _stalePullRequestId = '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a04';
-
-/// The held-back pattern the seeded proposer run's report names, as `ImprovementRunCompletion` writes it.
-const _heldBack = {
-  'pattern': 'task summary omits the changed files',
-  'target': {'kind': 'andthen_skill', 'value': 'andthen:review'},
-  'count': 2,
-  'since_rejection': null,
-};
 
 void main() {
   final now = DateTime.utc(2026, 4, 15, 12);
@@ -70,8 +60,7 @@ void main() {
   }
 
   test('seeds all task and run states and links every committed artifact and task session', () async {
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+    await withPostgresBackend((backend, _) async {
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
 
       final taskRepository = DatabaseTaskRepository(backend);
@@ -80,8 +69,8 @@ void main() {
       final executionRepository = DatabaseAgentExecutionRepository(backend);
       final tasks = await taskRepository.list();
       final allRuns = await runRepository.list();
-      // The gate-rounds and proposer runs have no step tasks; each is checked on its own below.
-      final runs = allRuns.where((run) => run.id != _gateRunId && run.id != visualImprovementProposerRunId).toList();
+      // The gate-rounds run has no step tasks; it is checked on its own below.
+      final runs = allRuns.where((run) => run.id != _gateRunId).toList();
       final tasksById = {for (final task in tasks) task.id: task};
 
       expect(
@@ -358,123 +347,6 @@ void main() {
         }
       }
 
-      final proposals = await ImprovementProposalRepository(backend).listProposals();
-      expect(
-        [
-          for (final proposal in proposals)
-            (
-              proposal.projectId,
-              proposal.state,
-              proposal.kind,
-              proposal.target.kind,
-              proposal.evidenceCount,
-              proposal.runId,
-              proposal.url,
-              proposal.remoteStatus,
-              proposal.resolvedAt != null,
-              proposal.draftBody != null,
-            ),
-        ],
-        [
-          (
-            'visual-demo',
-            ImprovementProposalState.open,
-            ImprovementProposalKind.issueDraft,
-            ProposalTargetKind.andthenSkill,
-            3,
-            visualImprovementProposerRunId,
-            null,
-            null,
-            false,
-            true,
-          ),
-          (
-            'visual-demo',
-            ImprovementProposalState.open,
-            ImprovementProposalKind.pullRequest,
-            ProposalTargetKind.projectFile,
-            3,
-            visualImprovementProposerRunId,
-            'https://github.com/visual-demo/app/pull/43',
-            'open',
-            false,
-            false,
-          ),
-          (
-            'visual-demo',
-            ImprovementProposalState.approved,
-            ImprovementProposalKind.pullRequest,
-            ProposalTargetKind.projectFile,
-            3,
-            visualImprovementProposerRunId,
-            'https://github.com/visual-demo/app/pull/42',
-            'merged',
-            true,
-            false,
-          ),
-          (
-            'visual-demo',
-            ImprovementProposalState.rejected,
-            ImprovementProposalKind.patchDraft,
-            ProposalTargetKind.projectFile,
-            3,
-            visualImprovementProposerRunId,
-            null,
-            null,
-            true,
-            true,
-          ),
-        ],
-      );
-      final proposer = allRuns.singleWhere((run) => run.id == visualImprovementProposerRunId);
-      expect(proposer.definitionName, 'propose-improvements');
-      expect(
-        WorkflowDefinition.fromJson(proposer.definitionJson).toJson(),
-        shippedDefinition(proposer.definitionName).toJson(),
-      );
-      expect(proposer.status, WorkflowRunStatus.completed);
-      expect(proposer.variablesJson, {'PROJECT': 'visual-demo'});
-      expect(proposals.map((proposal) => proposal.runId), everyElement(proposer.id));
-      final report = workflowImprovementReport(proposer)!;
-      final open = proposals.where((proposal) => proposal.state == ImprovementProposalState.open);
-      expect(report, containsPair('repeated', false));
-      expect(report['held_back'], [_heldBack]);
-      expect([report['duplicates'], report['refused']], everyElement(isEmpty));
-      expect(report['raised'], [
-        for (final proposal in open)
-          {
-            'proposal_id': proposal.id,
-            'pattern': proposal.pattern,
-            'target': proposal.target.toJson(),
-            'cited_runs': [
-              for (final run in proposal.citedRuns) {'id': run.id, 'kind': run.kind.name},
-            ],
-            'published': proposal.kind!.wireName,
-            'url': ?proposal.url,
-          },
-      ]);
-      final pullRequests = proposals.where((proposal) => proposal.kind == ImprovementProposalKind.pullRequest);
-      for (final proposal in pullRequests) {
-        expect(Uri.parse(proposal.url!).host, 'github.com', reason: proposal.pattern);
-        expect(proposal.stateRefreshedAt, isNotNull, reason: proposal.pattern);
-      }
-      // The open PR's last refresh predates the run's end, so a load that cannot reach GitHub reads it as stale.
-      final stale = proposals.singleWhere((proposal) => proposal.id == _stalePullRequestId);
-      expect(stale.stateRefreshedAt!.isBefore(proposer.completedAt!), isTrue);
-      final seededRunIds = {
-        ...tasksById.keys.where((id) => tasksById[id]!.workflowRunId == null),
-        ...allRuns.map((run) => run.id),
-      };
-      for (final proposal in proposals) {
-        expect(proposal.citedRuns, hasLength(3), reason: proposal.pattern);
-        expect(proposal.citedRuns.map((run) => run.id), everyElement(isIn(seededRunIds)), reason: proposal.pattern);
-        expect(proposal.citedRuns.map((run) => run.id).toSet(), hasLength(3), reason: proposal.pattern);
-        expect([proposal.problem, proposal.fix, proposal.target.value], everyElement(isNotEmpty));
-        for (final run in proposal.citedRuns) {
-          expect(run.kind, allRuns.any((seeded) => seeded.id == run.id) ? CitedRunKind.workflow : CitedRunKind.task);
-        }
-      }
-
       final turns = await _turns(backend);
       expect(turns.map((turn) => turn.taskId), unorderedEquals(tasksById.keys.where((id) => id != _draftTaskId)));
       for (final turn in turns) {
@@ -539,13 +411,6 @@ void main() {
 
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now.add(const Duration(days: 1)));
       expect(
-        [
-          for (final proposal in await ImprovementProposalRepository(backend).listProposals())
-            (proposal.id, proposal.createdAt),
-        ],
-        [for (final proposal in proposals) (proposal.id, proposal.createdAt)],
-      );
-      expect(
         (await taskRepository.list()).map((task) => task.toJson()),
         unorderedEquals(tasks.map((task) => task.toJson())),
       );
@@ -583,8 +448,7 @@ void main() {
   });
 
   test('seeds release knowledge with labels and keeps the same records across launches', () async {
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+    await withPostgresBackend((backend, _) async {
       final kg = TemporalKnowledgeGraphService(backend);
       final store = EvidenceStore(backend);
       final evidenceLocators = [
@@ -639,8 +503,7 @@ void main() {
       await _copyDirectory(p.join(dataDir, name), p.join(firstDataDir.path, name));
     }
 
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+    await withPostgresBackend((backend, _) async {
       await seedVisualProfile(backend: backend, dataDir: firstDataDir.path, now: now);
 
       final tasks = DatabaseTaskRepository(backend);
@@ -682,29 +545,21 @@ void main() {
     });
   });
 
-  test('upgrade preserves old profile rows and seeds missing Factory Loop fixtures once', () async {
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+  test('seeding preserves existing profile rows and adds missing Factory Loop fixtures once', () async {
+    await withPostgresBackend((backend, _) async {
       await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
       final seededEvents = await backend.query('SELECT id, task_id FROM task_events');
-      // Re-create the released 0.30 schema with visual profile data from before Factory Loop seeding.
+      // Leave only the visual profile data from before Factory Loop seeding.
       await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [_gateRunId]);
-      await backend.execute('DELETE FROM workflow_runs WHERE id = ?', [visualImprovementProposerRunId]);
       await backend.execute('DELETE FROM task_events');
       await backend.execute('DELETE FROM turns');
       await backend.execute('DELETE FROM tasks WHERE id = ?', [_pushBackTaskId]);
       await backend.execute('DELETE FROM agent_executions WHERE id = ?', [_pushBackTaskId]);
-      await backend.execute('''
-        TRUNCATE review_feedback, prompt_job_runs, improvement_proposals, improvement_held_patterns,
-          improvement_signal_reads
-      ''');
-      await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
-      await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
+      await backend.execute('TRUNCATE review_feedback, prompt_job_runs');
       final released = await DatabaseTaskRepository(backend).list();
       expect(released, hasLength(7));
 
       for (var seeding = 0; seeding < 2; seeding++) {
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
         await seedVisualProfile(
           backend: backend,
           dataDir: dataDir,
@@ -743,20 +598,6 @@ void main() {
         ], reason: 'seeding $seeding');
         expect(promptJobRuns.map((run) => run.id).toSet(), hasLength(3), reason: 'seeding $seeding');
         expect(
-          (await DatabaseWorkflowRunRepository(
-            backend,
-          ).list()).where((run) => run.id == visualImprovementProposerRunId),
-          hasLength(1),
-          reason: 'seeding $seeding',
-        );
-        final proposals = await ImprovementProposalRepository(backend).listProposals();
-        expect(proposals.map((proposal) => proposal.state), [
-          ImprovementProposalState.open,
-          ImprovementProposalState.open,
-          ImprovementProposalState.approved,
-          ImprovementProposalState.rejected,
-        ], reason: 'seeding $seeding');
-        expect(
           (await _turns(backend)).map((turn) => turn.taskId),
           unorderedEquals(tasks.map((task) => task.id).where((id) => id != _draftTaskId)),
           reason: 'seeding $seeding',
@@ -771,8 +612,7 @@ void main() {
   });
 
   test('a missing seed column fails with PostgreSQL SQLSTATE 42703 and rolls back all writes', () async {
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+    await withPostgresBackend((backend, _) async {
       await backend.execute('ALTER TABLE task_artifacts RENAME COLUMN name TO renamed_name');
       try {
         await expectLater(
@@ -873,77 +713,11 @@ void main() {
       final span = _runDuration(tasks[accepted]!.completedAt!.difference(firstRunning));
       expect(metrics['/tasks/$accepted']!.single['Start → accepted'], span);
       expect(list['/tasks/$accepted']!.single['Duration'], span);
-
-      // Open, approved and rejected proposals, linked to their proposer run.
-      final inbox = await server.get('/improvements');
-      expect(inbox, contains('>Needs review (2)</a>'));
-      final open = _cards(inbox);
-      expect(open.keys, ['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01', 'proposal-$_stalePullRequestId']);
-      expect(_text(open.values.first), contains('Target AndThen skill andthen:plan'));
-      for (final card in open.values) {
-        expect(card, contains('<summary class="chip chip--ref">3 runs</summary>'));
-        expect(card, contains('href="/workflows/$visualImprovementProposerRunId"'));
-      }
-
-      // The project has no GitHub credential, so the open PR keeps its last known state under the stale banner.
-      final staleAt = (await ImprovementProposalRepository(backend).getProposal(_stalePullRequestId))!
-          .stateRefreshedAt!;
-      expect(
-        _text(inbox),
-        allOf(
-          contains(
-            "GitHub can't be reached. PR states are as of ${_refreshTime(staleAt, seededAt)} and may be out of "
-            'date.',
-          ),
-          contains('PR state from GitHub · last refreshed ${_refreshTime(staleAt, seededAt)}'),
-        ),
-      );
-      expect(_text(open['proposal-$_stalePullRequestId']!), contains('PR #43 open (as of ${_clock(staleAt)})'));
-
-      // The proposer run's report, with its held-back pattern, read through the run.
-      final proposerRun =
-          jsonDecode(await server.get('/api/workflows/runs/$visualImprovementProposerRunId')) as Map<String, dynamic>;
-      final report = (proposerRun['contextJson'] as Map<String, dynamic>)['_improvement'] as Map<String, dynamic>;
-      expect(report['held_back'], [_heldBack]);
-      expect(
-        [for (final entry in report['raised'] as List) (entry as Map)['proposal_id']],
-        ['7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01', _stalePullRequestId],
-      );
-      final resolved = await server.get('/improvements?tab=resolved');
-      expect(resolved, contains('>Resolved (2)</a>'));
-      final proposals = {
-        for (final proposal in await ImprovementProposalRepository(backend).listProposals()) proposal.id: proposal,
-      };
-      String resolvedOn(String id) => _shortDate(proposals[id]!.resolvedAt!, seededAt);
-      final resolvedCards = _cards(resolved).map((id, card) => MapEntry(id, _text(card)));
-      expect(resolvedCards.keys, [
-        'proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02',
-        'proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03',
-      ]);
-      expect(
-        resolvedCards['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02'],
-        allOf(
-          contains(' Approved '),
-          contains('Resolution PR #42 merged ${resolvedOn('7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02')}'),
-        ),
-      );
-      expect(
-        resolvedCards['proposal-7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03'],
-        allOf(
-          contains(' Rejected '),
-          contains('Resolution Patch draft dismissed ${resolvedOn('7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03')}'),
-        ),
-      );
-      for (final page in [inbox, resolved]) {
-        expect(page, contains('<span class="t-metric">50%</span>'));
-        expect(page, contains('<span>1 approved ÷ 2 resolved</span>'));
-      }
     });
   });
 
   test('seeding again leaves one copy of every kind', () async {
-    await withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
+    await withPostgresBackend((backend, _) async {
       final temp = await Directory.systemTemp.createTemp('dartclaw-visual-copies-');
       addTearDown(() => temp.delete(recursive: true));
       final first = p.join(temp.path, 'first');
@@ -959,7 +733,7 @@ void main() {
 
       expect(again, seeded, reason: 'second seed on the same data directory');
       expect(await _rowCounts(backend), seeded, reason: 'third seed from a fresh copy of the profile data');
-      for (final table in ['review_feedback', 'prompt_job_runs', 'improvement_proposals', 'task_events', 'turns']) {
+      for (final table in ['review_feedback', 'prompt_job_runs', 'task_events', 'turns']) {
         expect(seeded[table], greaterThan(0), reason: table);
       }
     });
@@ -1048,16 +822,16 @@ Future<void> _copyDirectory(String from, String to) async {
   }
 }
 
-/// `dartclaw serve` composed over a namespace seeded at [now] from a temporary copy of [profileData], showing the
+/// `dartclaw serve` composed over an installation seeded at [now] from a temporary copy of [profileData], showing the
 /// pages the `visual` profile shows. [before] writes more records after the seed and before the server starts.
 Future<void> _withSeededServer(
   String profileData,
   DateTime now,
   Future<void> Function(_SeededServer server) body, {
   Future<void> Function(DatabaseBackend backend)? before,
-}) => withPostgresBackend((backend, namespace) async {
-  await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
-  final temp = await Directory.systemTemp.createTemp('dartclaw-visual-render-');
+}) async {
+  final fixture = await TestPostgresInstallation.create(addTearDown);
+  final owner = await fixture.open(initialize: true);
   // The inbox may ask GitHub about a pull request; nothing here may leave the machine.
   final github = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   github.listen((request) async {
@@ -1066,30 +840,29 @@ Future<void> _withSeededServer(
   });
   DartclawRuntime? runtime;
   try {
-    final dataDir = p.join(temp.path, 'data');
+    final dataDir = fixture.root.path;
     await _copyDirectory(profileData, dataDir);
-    await seedVisualProfile(backend: backend, dataDir: dataDir, now: now);
-    await before?.call(backend);
+    await seedVisualProfile(backend: owner, dataDir: dataDir, now: now);
+    await before?.call(owner);
     runtime = await _buildRuntime(
-      namespace,
+      owner,
       dataDir: dataDir,
-      configPath: p.join(temp.path, 'dartclaw.yaml'),
+      configPath: p.join(dataDir, 'dartclaw.yaml'),
       // A path with no repository, so the project's background clone fails locally.
-      projectRemote: Uri.file(p.join(temp.path, 'no-such-remote.git')).toString(),
+      projectRemote: Uri.file(p.join(dataDir, 'no-such-remote.git')).toString(),
       github: Uri.parse('http://127.0.0.1:${github.port}'),
     );
-    await body(_SeededServer(backend, runtime));
+    await body(_SeededServer(await fixture.observe(), runtime));
   } finally {
     await runtime?.shutdown();
     await github.close(force: true);
-    await temp.delete(recursive: true);
   }
-});
+}
 
 final class _SeededServer {
   new(this.backend, this._runtime);
 
-  /// The test's own backend: shutting the runtime down closes the one it was given.
+  /// Observes the installation beside the runtime, which owns the writer.
   final DatabaseBackend backend;
   final DartclawRuntime _runtime;
 
@@ -1109,15 +882,12 @@ const _injectedDsn = 'postgresql://runtime:VisualSeedSecretX9@injected.invalid/d
 /// The `visual` profile's pages: its scheduled task job shows tasks, its two prompt jobs and `visual-demo` project
 /// are configured, with gateway auth `none` and no channels.
 Future<DartclawRuntime> _buildRuntime(
-  String namespace, {
+  PostgresBackend backend, {
   required String dataDir,
   required String configPath,
   required String projectRemote,
   required Uri github,
 }) async {
-  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-  final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
-  final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace);
   const credentials = CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')});
   final config = DartclawConfig(
     agent: const AgentConfig(provider: 'claude'),
@@ -1165,7 +935,6 @@ Future<DartclawRuntime> _buildRuntime(
     resolvedConfigPath: configPath,
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
-    postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
     providerAuthPreflight: FakeProviderAuthPreflight(),
     prCreator: PrCreator(credentials: credentials, apiBaseUri: github),
   );
@@ -1205,14 +974,6 @@ List<(String, String?)> _timeline(String html) => [
     (_text(event[1]!), event[2] == null ? null : _text(event[2]!)),
 ];
 
-/// The inbox's proposal cards, markup by DOM id, in page order.
-Map<String, String> _cards(String html) => {
-  for (final card in RegExp(
-    r'<article class="card improvements-proposal" id="([^"]*)">([\s\S]*?)</article>',
-  ).allMatches(html))
-    card[1]!: card[2]!,
-};
-
 String _text(String markup) =>
     _unescape(markup.replaceAll(RegExp(r'<[^>]+>'), ' ')).replaceAll(RegExp(r'\s+'), ' ').trim();
 
@@ -1240,26 +1001,4 @@ String _runDuration(Duration span) {
   if (hours > 0) return '${hours}h ${minutes}m';
   if (minutes > 0) return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
   return '${seconds}s';
-}
-
-/// `HH:mm`, server-local, as the inbox writes a refresh time.
-String _clock(DateTime at) {
-  final local = at.toLocal();
-  return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-}
-
-/// A refresh time as the inbox writes it: `HH:mm`, with the date before it when it is not on [now]'s day.
-String _refreshTime(DateTime at, DateTime now) {
-  final (local, today) = (at.toLocal(), now.toLocal());
-  final sameDay = local.year == today.year && local.month == today.month && local.day == today.day;
-  return sameDay ? _clock(at) : '${_shortDate(at, now)} ${_clock(at)}';
-}
-
-const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/// A date as the inbox writes it: `24 Nov`, with the year only outside [now]'s.
-String _shortDate(DateTime at, DateTime now) {
-  final local = at.toLocal();
-  final day = '${local.day} ${_months[local.month - 1]}';
-  return local.year == now.year ? day : '$day ${local.year}';
 }

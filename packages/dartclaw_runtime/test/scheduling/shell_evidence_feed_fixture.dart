@@ -50,6 +50,7 @@ final class ShellEvidenceRecipe._(final DartclawConfig config, final String _pyt
           },
         ],
       ),
+      outstandingDefinitions: const {},
       taskService: TaskService(InMemoryTaskRepository()),
       credentials: const CredentialsConfig(),
       dataDir: dataDir,

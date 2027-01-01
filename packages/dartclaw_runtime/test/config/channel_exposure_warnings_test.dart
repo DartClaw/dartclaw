@@ -50,7 +50,7 @@ void main() {
     ]);
   });
 
-  test('reports unbound group rows on enabled channels', () {
+  test('reports unbound DM and group rows on enabled channels', () {
     final config = quietExposureConfig(const DartclawConfig()).copyWith(
       channels: const ChannelConfig(
         channelConfigs: {
@@ -65,10 +65,20 @@ void main() {
                 'domains': ['eng'],
               },
             ],
-            'dm_allowlist': ['U0ANA'],
+            'dm_allowlist': [
+              'U0ANA',
+              {'id': 'U0DEV', 'development': true},
+              {
+                'id': 'U0BOUND',
+                'agent': 'eng-helper',
+                'domains': ['eng'],
+              },
+            ],
           },
           'signal': {
             'enabled': false,
+            'dm_access': 'open',
+            'dm_allowlist': ['+46700000001'],
             'group_allowlist': ['grp-1'],
           },
         },
@@ -76,6 +86,8 @@ void main() {
     );
 
     expect(channelExposureWarnings(config), [
+      allOf(contains('channels.slack.dm_allowlist'), contains('U0ANA'), contains('Chat is refused')),
+      allOf(contains('channels.slack.dm_allowlist'), contains('U0DEV'), contains('primary agent on owner memory')),
       allOf(contains('channels.slack.group_allowlist'), contains('C0TEAM'), contains('Chat is refused')),
     ]);
   });
@@ -227,7 +239,7 @@ void main() {
     ]);
   });
 
-  test('only open access on channels with a filtered row reports the missing bound row', () {
+  test('every open access mode reports that unlisted senders cannot chat', () {
     final config = DartclawConfig(
       container: const ContainerConfig(enabled: true),
       agent: AgentConfig(definitions: [exposureAgent('eng-helper'), exposureAgent('sales-helper')]),
@@ -271,8 +283,9 @@ void main() {
       ),
     );
 
-    const ownerRead = 'Chat without a bound row is refused';
+    const ownerRead = 'an unlisted conversation cannot chat';
     expect(channelExposureWarnings(config), [
+      allOf(contains('channels.whatsapp.group_access: open'), contains(ownerRead)),
       allOf(contains('channels.signal.dm_access: open'), contains(ownerRead)),
       allOf(contains('channels.slack.group_access: open'), contains(ownerRead)),
     ]);

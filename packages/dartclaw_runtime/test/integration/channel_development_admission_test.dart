@@ -9,6 +9,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/api/channel_access_service.dart';
 import 'package:dartclaw_runtime/src/behavior/behavior_file_service.dart';
 import 'package:dartclaw_runtime/src/api/slash_command_handler.dart';
+import 'package:dartclaw_runtime/src/config/channel_config_resolver.dart';
 import 'package:dartclaw_runtime/src/config/config_load.dart';
 import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
@@ -103,6 +104,56 @@ channels:
     expect(admission.workRefusal(origin), contains('development: true'));
     expect(manager.resolveRow(inbound)?.development, isNot(true));
     expect(await storage.sessions.getByKey(sessionKey), isNull);
+  });
+
+  test('approving a pairing with development access admits chat and work without a restart', () async {
+    final home = await Directory.systemTemp.createTemp('dm-approval-');
+    addTearDown(() => home.delete(recursive: true));
+    final bus = EventBus();
+    addTearDown(bus.dispose);
+    final configPath = '${home.path}/dartclaw.yaml';
+    await File(configPath).writeAsString('''
+data_dir: ${home.path}
+channels:
+  google_chat:
+    enabled: true
+    dm_access: pairing
+''');
+    final (:channels, storage: _) = await wireTestChannels(
+      loadDartclawConfig(configPath: configPath, env: {'HOME': home.path}),
+      runtimeCwd: home.path,
+      eventBus: bus,
+      taskRepository: InMemoryTaskRepository(),
+    );
+    final manager = channels.channelManager!;
+    addTearDown(manager.queue.dispose);
+    final dmAccess = DmAccessController(mode: DmAccessMode.pairing);
+    final channel = GoogleChatChannel(
+      config: const GoogleChatConfig(enabled: true),
+      restClient: FakeGoogleChatRestClient(),
+      dmAccess: dmAccess,
+    );
+    manager.registerChannel(channel);
+    final access = ChannelAccessService(
+      writer: ConfigWriter(configPath: configPath),
+      dataDir: home.path,
+      googleChatChannel: channel,
+      channelManager: manager,
+    );
+    GroupEntry? rowOf(String sender) =>
+        manager.resolveRow(ChannelMessage(channelType: ChannelType.googlechat, senderJid: sender, text: 'hi'));
+
+    await access.confirmPairing('google_chat', dmAccess.createPairing('users/plain')!.code, development: false);
+    expect(ChannelDevelopmentAdmission.allowsChat(rowOf('users/plain'), null), isFalse);
+
+    await access.confirmPairing('google_chat', dmAccess.createPairing('users/dev')!.code, development: true);
+    expect(ChannelDevelopmentAdmission.allowsChat(rowOf('users/dev'), null), isTrue);
+
+    final reloaded = loadDartclawConfig(configPath: configPath, env: {'HOME': home.path});
+    expect(resolveChannelConfig<GoogleChatConfig>(reloaded, ChannelType.googlechat).dmAllowlist, const [
+      GroupEntry(id: 'users/plain'),
+      GroupEntry(id: 'users/dev', development: true),
+    ]);
   });
 
   // ADR-071 ties access to the admitting row and the effective execution boundary.

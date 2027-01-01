@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 
 void main() {
   test('schema manifests are internally complete and PostgreSQL-native', () {
-    expect(SchemaIdentity.currentEpoch, 1);
+    expect(SchemaIdentity.currentEpoch, 2);
     expect(SchemaIdentity.search.tables.map((table) => table.name), contains('evidence_chunks'));
     expect(SchemaIdentity.search.indexes.map((index) => index.name), contains('evidence_chunks_content_tsv_idx'));
     expect(SchemaIdentity.vectors.tables.map((table) => table.name), contains('evidence_vectors'));
@@ -53,14 +53,8 @@ void main() {
     }
   });
 
-  test('review feedback, prompt-job run and improvement records outlive what they name: no foreign key', () {
-    for (final table in [
-      'review_feedback',
-      'prompt_job_runs',
-      'improvement_proposals',
-      'improvement_held_patterns',
-      'improvement_signal_reads',
-    ]) {
+  test('review feedback and prompt-job run records outlive what they name: no foreign key', () {
+    for (final table in ['review_feedback', 'prompt_job_runs']) {
       final create = SchemaIdentity.tasks.bootstrapStatements.where(
         (statement) => statement.startsWith('CREATE TABLE $table '),
       );

@@ -116,11 +116,13 @@ class TurnGovernanceEnforcer {
     final detector = _loopDetector;
     if (detector == null || !detector.enabled) return;
 
-    if (isHumanInput) {
+    // Every fire of a recurring job reuses one session, and the schedule started it, not the previous fire.
+    final startsNewChain = isHumanInput || provenance?.jobId != null;
+    if (startsNewChain) {
       detector.resetTurnChain(sessionId);
     }
 
-    final chainDetection = isHumanInput ? null : detector.recordTurnStart(sessionId);
+    final chainDetection = startsNewChain ? null : detector.recordTurnStart(sessionId);
     if (chainDetection != null) {
       _handleLoopDetection(chainDetection, sessionId, provenance, taskId);
       if (_loopAction == LoopAction.abort) {

@@ -39,7 +39,7 @@ class InMemoryAgentExecutionRepository implements AgentExecutionRepository {
   }
 
   @override
-  Future<void> update(AgentExecution execution, {String trigger = 'system', DateTime? timestamp}) async {
+  Future<void> update(AgentExecution execution) async {
     if (!_executions.containsKey(execution.id)) {
       throw ArgumentError('AgentExecution not found: ${execution.id}');
     }

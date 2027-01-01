@@ -19,6 +19,7 @@ part 'codex_provider_session_resume_cases.dart';
 part 'codex_notification_correlation_cases.dart';
 part 'codex_skill_root_cases.dart';
 part 'codex_model_catalogue_cases.dart';
+part 'codex_initialize_cases.dart';
 
 class _PassGuard extends Guard {
   GuardContext? lastContext;
@@ -199,21 +200,7 @@ void main() {
 
       registerCodexSkillRootTests();
       registerCodexModelCatalogueTests();
-
-      test('initialize timeout reaps the child and releases the startup lock', () async {
-        final fake = FakeCodexProcess();
-        final harness = _buildHarness(
-          process: fake,
-          initializeTimeout: Duration.zero,
-          platformCapabilities: PlatformCapabilities(operatingSystem: 'windows'),
-        );
-        addTearDown(() async => harness.dispose());
-
-        await expectLater(harness.start(), throwsStateError);
-
-        expect(fake.killSignals, [ProcessSignal.sigterm]);
-        await expectLater(harness.start(), throwsStateError);
-      });
+      registerCodexInitializeTests();
 
       test('turn timeout bounds an unanswered thread start', () async {
         final (:harness, :fake) = await _startedHarness(turnTimeout: const Duration(milliseconds: 20));
@@ -829,6 +816,31 @@ void main() {
         fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
         await turnFuture;
       });
+
+      for (final (approval, granular) in [('on-request', false), ('unless-allow-listed', true)]) {
+        test('approval $approval sends one policy for the thread and the turn that the handshake allows', () async {
+          final (:harness, :fake) = await _startedHarness(providerOptions: {'approval': approval});
+          final turnFuture = harness.turn(
+            sessionId: 'sess-approval',
+            messages: const [
+              {'role': 'user', 'content': 'ask'},
+            ],
+            systemPrompt: 'test',
+          );
+          await pumpEventLoop();
+          await respondToLatestThreadStart(fake);
+          Map<String, dynamic> params(String method) =>
+              fake.sentMessages.singleWhere((message) => message['method'] == method)['params'] as Map<String, dynamic>;
+
+          final policy = params('turn/start')['approvalPolicy'];
+          expect(policy, granular ? containsPair('granular', isMap) : approval);
+          expect(params('thread/start')['approvalPolicy'], policy);
+          expect(params('initialize')['capabilities'], granular ? {'experimentalApi': true} : isNull);
+
+          fake.emitTurnCompleted(inputTokens: 1, outputTokens: 1);
+          await turnFuture;
+        });
+      }
 
       test('falls back to harnessConfig.model when per-turn model is null', () async {
         final (:harness, :fake) = await _startedHarness(

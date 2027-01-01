@@ -66,10 +66,8 @@ void main() {
     expect(fixture.wire.requests, hasLength(2));
     expect(fixture.db.rows, hasLength(2));
 
-    expect(
-      (await fixture.call('POST', '/api/scheduling/jobs/dreaming/toggle', body: {'status': 'paused'})).statusCode,
-      200,
-    );
+    expect((await fixture.call('POST', '/scheduling/dreaming/pause')).statusCode, 200);
+    expect(scheduler.isJobPaused(dreamingJobId), isTrue);
     await fixture.exchange(source, 'third tool-free decision');
     await scheduler.executeJobForTesting(job);
     expect(fixture.wire.requests, hasLength(2));
@@ -83,24 +81,11 @@ void main() {
     expect(paused, contains('Open Memory reviews'));
     expect(paused, contains('href="/runs?background=1"'));
     expect((await fixture.get('/runs?background=1')), contains('href="/scheduling#dreaming"'));
-    Future<Object?> runtimeStatus() async {
-      final settings = jsonDecode(await fixture.get('/api/settings/runtime')) as Map;
-      final jobs = (settings['jobs'] as List).cast<Map<String, Object?>>();
-      return jobs.singleWhere((job) => job['name'] == dreamingJobId)['status'];
-    }
-
-    final statuses = [await runtimeStatus()];
     expect((await fixture.call('POST', '/scheduling/dreaming/resume')).statusCode, 200);
     expect(scheduler.isJobPaused(dreamingJobId), isFalse);
     expect(scheduler.nextFireFor(dreamingJobId), isNotNull);
-    statuses.add(await runtimeStatus());
-    expect(
-      (await fixture.call('POST', '/api/scheduling/jobs/dreaming/toggle', body: {'status': 'active'})).statusCode,
-      200,
-    );
     expect((await fixture.call('POST', '/scheduling/dreaming/pause')).statusCode, 200);
-    statuses.add(await runtimeStatus());
-    expect(statuses, ['paused', 'active', 'paused']);
+    expect(scheduler.isJobPaused(dreamingJobId), isTrue);
     expect(fixture.db.rows, hasLength(3));
     expect(await fixture.runtime.sessionService.listSessions(type: SessionType.cron), isEmpty);
   });
@@ -431,6 +416,22 @@ void main() {
 
 const _empty = <String, dynamic>{'findings': [], 'changes': []};
 
+/// Reuse the provider wire and tool-free execution placement for the database recovery contract.
+Future<({TurnManager turns, ContinuityClaudeWire wire})> dreamingBoundary(
+  SessionService sessions,
+  Directory root,
+) async {
+  final host = await _Serve.open(root: root);
+  return (
+    turns: TurnManager.fromCoordinator(
+      coordinator: host.runtime.executions!,
+      turnLimits: const TurnLimitsConfig.defaults(),
+      sessions: sessions,
+    ),
+    wire: host.wire,
+  );
+}
+
 final class _Serve {
   new(this.root);
   final Directory root;
@@ -442,8 +443,8 @@ final class _Serve {
 
   ScheduleService get scheduler => runtime.scheduleService!;
 
-  static Future<_Serve> open({bool enabled = true}) async {
-    final fixture = _Serve(await Directory.systemTemp.createTemp('dreaming-schedule-'));
+  static Future<_Serve> open({bool enabled = true, Directory? root}) async {
+    final fixture = _Serve(root ?? await Directory.systemTemp.createTemp('dreaming-schedule-'));
     addTearDown(() => fixture.root.delete(recursive: true));
     await fixture.config.writeAsString('memory:\n  dreaming:\n    enabled: $enabled\n');
     await fixture.restart(initial: true);
@@ -481,7 +482,6 @@ final class _Serve {
           return wire.harness(allowedTools: const [], environment: config.environment, guards: config.guardChain);
         }),
       taskBackendFactory: (_) async => db,
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       stderrLine: (_) {},
@@ -559,8 +559,9 @@ final class _AuditRows implements DatabaseBackend {
 
   @override
   Future<int> execute(String sql, [List<Object?> args = const []]) async {
-    if (sql.startsWith('INSERT INTO prompt_job_runs')) {
-      rows[args.first as String] = Map.fromIterables(_columns, args);
+    if (sql.contains('INSERT INTO prompt_job_runs')) {
+      if (rows[args.first]?['status'] == args.last) return 0;
+      rows[args.first as String] = Map.fromIterables(_columns, args.take(_columns.length));
     } else if (sql.contains('UPDATE prompt_job_runs') && sql.contains('WHERE id')) {
       final row = rows[args[9]]!;
       if (row['status'] != args[10]) return 0;

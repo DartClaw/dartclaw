@@ -4,6 +4,7 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:path/path.dart' as p;
 
+import '../cli_global_options.dart';
 import '../config_loader.dart';
 import 'service_backend.dart';
 
@@ -22,7 +23,7 @@ Future<_ServiceTarget> _resolveTarget(
   String? Function()? detectSourceDir,
 }) async {
   final environment = env ?? Platform.environment;
-  final explicitConfig = _optionalArg(command, 'config');
+  final explicitConfig = _explicitConfig(command);
   final explicitInstanceDir = _optionalArg(command, 'instance-dir');
   final explicitSourceDir = _optionalArg(command, 'source-dir');
   final explicitEnvConfig = environment['DARTCLAW_CONFIG'];
@@ -30,7 +31,7 @@ Future<_ServiceTarget> _resolveTarget(
       ? expandHome(explicitInstanceDir, env: environment)
       : defaultInstanceDir(env: environment);
   var configPath = explicitConfig != null && explicitConfig.isNotEmpty
-      ? resolveCliConfigPath(configPath: explicitConfig, env: environment)
+      ? p.absolute(resolveCliConfigPath(configPath: explicitConfig, env: environment))
       : explicitInstanceDir != null && explicitInstanceDir.isNotEmpty
       ? p.join(instanceDir, 'dartclaw.yaml')
       : resolveCliConfigPath(configPath: null, env: environment);
@@ -60,6 +61,12 @@ String? _optionalArg(Command<void> command, String name) {
   } on ArgumentError {
     return null;
   }
+}
+
+/// The subcommand's own `--config`, or the global one given before `service`.
+String? _explicitConfig(Command<void> command) {
+  final own = _optionalArg(command, 'config');
+  return own != null && own.isNotEmpty ? own : globalOptionString(command.globalResults, 'config');
 }
 
 Future<String> _resolveBinPath() async {
@@ -119,11 +126,7 @@ String? _systemScopeInstanceRefusal(
   required bool requireConfig,
 }) {
   if (scope == ServiceScope.user || Platform.isWindows) return null;
-  final explicit = [
-    _optionalArg(command, 'instance-dir'),
-    _optionalArg(command, 'config'),
-    environment['DARTCLAW_CONFIG'],
-  ];
+  final explicit = [_optionalArg(command, 'instance-dir'), _explicitConfig(command), environment['DARTCLAW_CONFIG']];
   if (!explicit.any((value) => value != null && value.isNotEmpty)) {
     return 'System scope needs an explicit instance: pass --instance-dir <path> or --config <path>. '
         "Under sudo the default resolves against root's home, not the service user's.";

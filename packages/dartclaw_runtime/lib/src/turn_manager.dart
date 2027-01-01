@@ -57,6 +57,8 @@ class TurnContext {
   final String sessionId;
   final String agentName;
   final DateTime startedAt;
+  String? admittedRequestId;
+  int? admittedLifetime;
   final String? taskId;
 
   /// Optional wall-clock override for this provider turn.
@@ -398,7 +400,7 @@ class TurnManager implements core.TurnManager {
     final provider = definition.provider?.trim().isNotEmpty == true
         ? ProviderIdentity.normalize(definition.provider!)
         : _primary.providerId;
-    final policy = _policyResolver?.resolveForAgent(definition, providerId: provider) ?? _primary.executionPolicy;
+    final policy = _policyResolver?.resolveForAgent(definition) ?? _primary.executionPolicy;
     return ResolvedConversationDestination(
       provider: provider,
       securityProfile: policy.containerProfile,

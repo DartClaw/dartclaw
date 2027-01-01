@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-12-21 for 0.32. Amends the serving connection and
+Accepted 2026-12-21 for 0.33. Clarified 2026-12-25 for operator recovery and 2026-12-26 for scheduled run records. Amends the serving connection and
 recovery rules in [ADR-045](045-pluggable-database-backend.md) §4 and §8(a).
 [ADR-060](060-postgresql-only-storage.md) §5 and the recovery order in
 [ADR-073](073-server-storage-and-recovery.md) remain in force.
@@ -91,22 +91,37 @@ effect. Never turn a connection error into an automatic replay.
 
 Keep external I/O outside transactions. Persist a claim before dispatch. A crash between that claim
 and recording the result leaves the effect uncertain, even if the request may never have left the
-host. An earlier file, blob or provider request may still complete after reacquisition, even on the
+host. An earlier file or provider request may still complete after reacquisition, even on the
 same host. An unchanged target on the first read cannot establish that the request failed. Block
 the operation and conflicting work until the outcome is known or the previous attempt can no
 longer take effect and its result has been checked. Allow unrelated work once ready.
 
 Each domain owner automatically records a confirmed result once. For example, verify a pending
-file or blob write against its operation ID, target and expected digest before marking it complete.
+file write against its operation ID, target and expected digest before marking it complete.
 Resume only work proven unsent or otherwise safe. If the owner cannot establish the result,
 surface the operation ID and uncertainty for manual reconciliation. The database lock cannot
 retract a sent message, stop an isolated host or arbitrate between independently writable
 database copies.
 
+Use authenticated operator status to inspect the ID while serving. Stop the server to record
+evidence through the offline CLI under the same lock. The owner checks the expected state and
+evidence. Only confirmed completion or proof of non-execution with late completion excluded
+releases the conflict. Recording evidence never dispatches work. After a restore, even a queued
+snapshot can predate a send. Before starting the replacement, use the same offline command and
+owner to hold such work as uncertain. Keep it held until independent evidence resolves it.
+
+### 4. The fire ledger decides reruns, the run record follows
+
+`schedule_fires` alone decides which scheduled fire may run and rerun. A rerun keeps the fire's ID, so the
+`prompt_job_runs` record its earlier attempt left starts over, whether that record reads `running` after a lost
+writer or `failed` after a server stop. A `completed` record never reopens. Refusing a retired attempt is the
+writer session's job (§2), never the record's status. Letting the old record block the rerun left a successful
+run `failed` in the history and stopped Dreaming, which needs its record before it reads a source.
+
 ## Consequences
 
-One long transaction can delay unrelated work. At ten times the concurrency, measure queue wait,
-durable acknowledgement latency and health-check delay before widening the deployment. Keep
+One long transaction can delay unrelated work. If the writer saturates under actual load, check queue wait,
+durable acknowledgement latency and health-check delay before changing connection routing. Keep
 provider calls, file operations and network delivery outside the writer. Differentiate saturation
 from a lost connection. A managed deployment must preserve a direct, session-affine writer.
 

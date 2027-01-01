@@ -20,6 +20,9 @@ enum ChannelStatus {
   disabled,
   notRunning,
   configured,
+
+  /// Running over a webhook, where no connection exists to report.
+  enabled,
   pairingNeeded,
   connectionError,
   connected,
@@ -33,7 +36,7 @@ enum ChannelStatus {
     ChannelStatus.disabled => (
       label: 'Disabled',
       badgeClass: 'status-badge-muted',
-      dotVariant: 'idle',
+      dotVariant: 'muted',
       stateBannerVariant: null,
       stateBannerText: null,
       dmPolicyHint: null,
@@ -55,6 +58,15 @@ enum ChannelStatus {
       stateBannerVariant: 'warning',
       stateBannerText: 'Channel is configured but not running. Policy changes apply when it starts.',
       dmPolicyHint: 'DM allowlist changes apply when the channel starts.',
+      connected: false,
+    ),
+    ChannelStatus.enabled => (
+      label: 'Enabled',
+      badgeClass: 'status-badge-info',
+      dotVariant: 'idle',
+      stateBannerVariant: null,
+      stateBannerText: null,
+      dmPolicyHint: 'DM allowlist changes take effect immediately.',
       connected: false,
     ),
     ChannelStatus.pairingNeeded => (

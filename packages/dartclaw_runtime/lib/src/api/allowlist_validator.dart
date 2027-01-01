@@ -1,5 +1,5 @@
 import 'package:dartclaw_signal/dartclaw_signal.dart' show isValidSignalE164, isValidSignalUuid;
-import 'package:dartclaw_slack/dartclaw_slack.dart' show slackUserIdPattern;
+import 'package:dartclaw_slack/dartclaw_slack.dart' show slackChannelIdPattern, slackUserIdPattern;
 
 /// Validates an allowlist entry for a given channel type.
 ///
@@ -33,6 +33,14 @@ String? validateAllowlistEntry(String channelType, String entry) {
       return 'Unknown channel type: $channelType';
   }
 }
+
+/// Validates a group allowlist entry, answering like [validateAllowlistEntry].
+///
+/// Only Slack has a rule: startup refuses a Slack row that is not a channel ID.
+String? validateGroupAllowlistEntry(String channelType, String entry) =>
+    channelType == 'slack' && !slackChannelIdPattern.hasMatch(entry)
+    ? 'Slack group allowlist entries must be channel IDs (e.g. C0123ABCD)'
+    : null;
 
 final _googleChatSpaceUserPattern = RegExp(r'^spaces\/[^\/]+\/users\/[^\/]+$');
 

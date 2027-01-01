@@ -3,7 +3,6 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -27,10 +26,10 @@ void main() {
   tearDownAll(resetTemplates);
 
   test('a composed server shows the metrics of a task and a workflow run from PostgreSQL on its Metrics tab', () async {
-    await withPostgresBackend((backend, namespace) async {
+    await withPostgresBackend((backend, _) async {
       final dataDir = Directory.systemTemp.createTempSync('run_metrics_page_live_');
       addTearDown(() => dataDir.deleteSync(recursive: true));
-      final runtime = await _build(namespace, dataDir);
+      final runtime = await _build(backend, dataDir);
       try {
         final records = _Records(backend, runtime.kvService);
         final yesterday = DateTime.now().subtract(const Duration(days: 1));
@@ -231,11 +230,8 @@ String _text(String? markup) => (markup ?? '')
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
-/// `dartclaw serve` on its own backend in [namespace], because shutting it down closes the backend it was given.
-Future<DartclawRuntime> _build(String namespace, Directory dataDir) async {
-  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-  final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
-  final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace);
+/// `dartclaw serve` on [backend], which its shutdown closes.
+Future<DartclawRuntime> _build(PostgresBackend backend, Directory dataDir) async {
   final config = DartclawConfig(
     agent: const AgentConfig(provider: 'claude'),
     credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
@@ -260,7 +256,6 @@ Future<DartclawRuntime> _build(String namespace, Directory dataDir) async {
     resolvedConfigPath: configFile.path,
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
-    postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

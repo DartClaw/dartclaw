@@ -22,7 +22,6 @@ import 'dependency_graph.dart';
 import 'execution_envelope_schema.dart';
 import 'follow_up_draft.dart';
 import 'gate_evaluator.dart';
-import 'improvement_proposals.dart';
 import 'map_context.dart';
 import 'map_step_context.dart';
 import 'missing_artifact_failure.dart';
@@ -37,9 +36,11 @@ import 'step_outcome_normalizer.dart' as step_outcome_normalizer;
 import 'built_in_workflow_workspace.dart';
 import 'workflow_context.dart';
 import 'workflow_output_contract.dart';
+import 'workflow_effect_result.dart';
 import 'workflow_publish_choice.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_context_persistence.dart';
+import 'workflow_git_effects.dart';
 import 'workflow_approval_interaction.dart' show workflowApprovalInteractionContextKey, workflowRevisionContextKey;
 import 'workflow_approval_policy.dart';
 import 'workflow_failure.dart';
@@ -70,6 +71,36 @@ part 'workflow_executor_session_helpers.dart';
 part 'workflow_executor_run_lifecycle.dart';
 part 'merge_resolve_coordinator.dart';
 
+const _pendingForeach = '_accounting.pendingForeach';
+
+enum _StepSettlement { accountingStop, interrupted, ordinary }
+
+extension on StepOutcome {
+  bool get interruptedAttempt => outcome == 'cancelled';
+
+  _StepSettlement get settlement {
+    if (accountingStop) return _StepSettlement.accountingStop;
+    if (interruptedAttempt) return _StepSettlement.interrupted;
+    return _StepSettlement.ordinary;
+  }
+
+  String get failureStatus => interruptedAttempt ? 'cancelled' : 'failed';
+
+  bool get pendingRead => settlement == _StepSettlement.accountingStop && accountingReadError;
+
+  // Recovering usage advances the cursor only when the task itself finished successfully.
+  bool get settledPendingSuccess => pendingRead && outcome == 'succeeded';
+
+  int get checkpointTokens => pendingRead ? accountingKnownBeforeReadError : tokenCount;
+
+  Map<String, dynamic> pendingAccounting(WorkflowRun run) => {
+    '_accounting.pendingTaskId': task!.id,
+    '_accounting.pendingStepId': step.id,
+    '_accounting.pendingKnownTokens': accountingKnownBeforeReadError,
+    '_accounting.baseComplete': run.tokenUsageComplete,
+  };
+}
+
 class WorkflowExecutor {
   static final _log = Logger('WorkflowExecutor');
   final StepExecutionContext _executionContext;
@@ -95,7 +126,6 @@ class WorkflowExecutor {
   WorkflowSkillPreflightResult _skillPreflightResult = WorkflowSkillPreflightResult.empty;
   final Map<String, String>? _hostEnvironment;
   final List<String> _bashStepEnvAllowlist;
-  final List<String> _bashStepExtraStripPatterns;
   final ProjectService? _projectService;
   final String? _defaultWorkspaceRoot;
   final Duration _serializeRemainingSettleTimeout;
@@ -163,7 +193,6 @@ class WorkflowExecutor {
        _roleDefaults = roleDefaults,
        _hostEnvironment = bashStepPolicy.hostEnvironment,
        _bashStepEnvAllowlist = List.unmodifiable(bashStepPolicy.envAllowlist),
-       _bashStepExtraStripPatterns = List.unmodifiable(bashStepPolicy.extraStripPatterns),
        _projectService = executionContext.projectService,
        _defaultWorkspaceRoot = executionContext.defaultWorkspaceRoot,
        _serializeRemainingSettleTimeout = serializeRemainingSettleTimeout,
@@ -195,16 +224,17 @@ class WorkflowExecutor {
       ..remove(workflowFinalBranchKey);
     final runtimeArtifactsDir = await _initializeRuntimeArtifactsDir(run.id);
     context.mergeSystemVariables({'workflow.runtime_artifacts_dir': runtimeArtifactsDir});
-    final hadPendingAccounting = run.contextJson['_accounting.pendingTaskId'] is String;
+    final hadPendingAccounting =
+        run.contextJson['_accounting.pendingTaskId'] is String || run.contextJson[_pendingForeach] != null;
     if (hadPendingAccounting) {
-      final reconciled = await _reconcilePendingAccounting(run, context);
+      final reconciled = await _reconcilePendingAccounting(run, context, definition);
       if (reconciled == null) return;
       run = reconciled;
       final checked = await _budgetPreflight(run, definition);
       if (checked == null) return;
       run = checked;
     }
-    final resumeCursor = startCursor ?? (hadPendingAccounting ? run.executionCursor : null);
+    final resumeCursor = hadPendingAccounting ? run.executionCursor : startCursor;
     final effectiveStartStepIndex =
         resumeCursor?.stepIndex ?? (hadPendingAccounting ? run.currentStepIndex : startFromStepIndex);
     _log.info("Workflow '${definition.name}' (${run.id}) executing from step $effectiveStartStepIndex");
@@ -392,8 +422,7 @@ class WorkflowExecutor {
             final blockingFailures = failedSteps
                 .where(
                   (result) =>
-                      result.accountingStop ||
-                      result.outcome == 'cancelled' ||
+                      result.settlement != _StepSettlement.ordinary ||
                       result.awaitingApproval ||
                       _errorPolicyFor(result) != OnErrorPolicy.continueWorkflow,
                 )
@@ -404,18 +433,7 @@ class WorkflowExecutor {
             void fireParallelStepCompletedEvents(List<StepOutcome> eventResults) {
               for (final result in eventResults) {
                 final si = stepIndexById[result.step.id] ?? groupStartStepIndex;
-                _fireStepCompletedEvent(
-                  run: run,
-                  step: result.step,
-                  stepIndex: si,
-                  totalSteps: totalSteps,
-                  taskId: result.task?.id ?? '',
-                  success: result.success,
-                  outcome: result.outcome,
-                  reason: result.outcomeReason ?? result.error,
-                  tokenCount: result.tokenCount,
-                  tokenUsageComplete: result.tokenUsageComplete,
-                );
+                _fireStepOutcome(run, result, stepIndex: si, totalSteps: totalSteps);
               }
             }
             void fireParallelGroupCompletedEvent(List<StepOutcome> eventResults) {
@@ -438,8 +456,7 @@ class WorkflowExecutor {
                 return;
               }
               // Once joined, only blocking failures are eligible for retry.
-              final readFaults = results.where((result) => result.accountingReadError && result.task != null).toList();
-              final pendingRead = readFaults.singleOrNull;
+              final pendingUsage = results.where((result) => result.pendingRead);
               run = refreshedRun.copyWith(
                 totalTokens: run.totalTokens,
                 tokenUsageComplete: run.tokenUsageComplete,
@@ -449,17 +466,14 @@ class WorkflowExecutor {
                   ...context.toJson(),
                   '_parallel.current.stepIds': fullGroupStepIds,
                   '_parallel.failed.stepIds': blockingFailures.map((result) => result.step.id).toList(),
-                  if (pendingRead != null) ...{
-                    '_accounting.pendingTaskId': pendingRead.task!.id,
-                    '_accounting.pendingStepId': pendingRead.step.id,
-                    '_accounting.pendingKnownTokens': pendingRead.accountingKnownBeforeReadError,
+                  if (pendingUsage.isNotEmpty) ...{
+                    _parallelSettled: {
+                      for (final member in pendingUsage)
+                        member.step.id: (refreshedRun.contextJson[_parallelSettled] as Map)[member.step.id],
+                    },
                     '_accounting.baseComplete':
-                        (postGroupRun.contextJson['_accounting.baseComplete'] as bool? ??
-                            postGroupRun.tokenUsageComplete) &&
-                        results.every((result) => result.accountingReadError || result.tokenUsageComplete),
-                    '_accounting.pendingScope': 'parallel',
-                    '_accounting.pendingNextStepIndex': groupStartStepIndex + fullGroup.length,
-                    '_accounting.pendingTaskSucceeded': pendingRead.outcome == 'succeeded',
+                        refreshedRun.contextJson['_accounting.baseComplete'] == true &&
+                        results.every((result) => result.pendingRead || result.tokenUsageComplete),
                   },
                 },
                 updatedAt: DateTime.now(),
@@ -468,17 +482,17 @@ class WorkflowExecutor {
               fireParallelStepCompletedEvents(results);
               fireParallelGroupCompletedEvent(results);
 
-              final accountingStop = failedSteps.where((result) => result.accountingStop).firstOrNull;
+              final accountingStop = failedSteps
+                  .where((result) => result.settlement == _StepSettlement.accountingStop)
+                  .firstOrNull;
               if (accountingStop != null) {
                 await _failRun(run, accountingStop.error ?? 'Workflow accounting unavailable');
                 return;
               }
 
-              // Interruption dominates the group verdict: a teardown-cancelled
-              // member pauses the run (group-restart state is already persisted
-              // above), never fails it – genuinely-failed members keep their
-              // `_parallel.failed.stepIds` restart semantics on resume.
-              final cancelledMember = failedSteps.where((result) => result.outcome == 'cancelled').firstOrNull;
+              final cancelledMember = failedSteps
+                  .where((result) => result.settlement == _StepSettlement.interrupted)
+                  .firstOrNull;
               if (cancelledMember != null) {
                 await _pauseRun(
                   run,
@@ -612,49 +626,20 @@ class WorkflowExecutor {
               context[outputKey] = foreachResult.results;
             }
             final foreachFailure = foreachResult.failure;
+            run = await _repository.getById(run.id) ?? run;
+            final previouslyCommitted = run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0;
+            final settledKnown = foreachResult.totalTokens;
+            final newKnown = settledKnown > previouslyCommitted ? settledKnown - previouslyCommitted : 0;
+            var keepCursor = false;
             if (foreachFailure != null) {
               final msg = foreachFailure.message;
               _logRun(run, msg, level: Level.INFO);
-              final refreshedRun = await _repository.getById(run.id) ?? run;
-              final pendingForeachRead = context['_accounting.pendingScope'] == 'foreach';
-              final pendingKnown = pendingForeachRead ? (context['_accounting.pendingKnownTokens'] as int? ?? 0) : 0;
-              final previouslyCommitted = refreshedRun.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0;
-              final settledKnown = foreachResult.totalTokens + pendingKnown;
-              final newKnown = settledKnown > previouslyCommitted ? settledKnown - previouslyCommitted : 0;
-              final pendingContextKey = context['_accounting.pendingContextKey'];
-              const pendingKeys = [
-                '_accounting.pendingTaskId',
-                '_accounting.pendingStepId',
-                '_accounting.pendingKnownTokens',
-                '_accounting.pendingScope',
-                '_accounting.pendingContextKey',
-                '_accounting.pendingControllerId',
-                '_accounting.pendingIterationIndex',
-                '_accounting.pendingTaskSucceeded',
-              ];
-              final pendingFields = {
-                for (final key in pendingKeys)
-                  if (pendingForeachRead) key: context[key],
-              };
-              for (final key in pendingKeys) {
-                context.remove(key);
-              }
-              final baseComplete =
-                  refreshedRun.tokenUsageComplete &&
-                  context.data.entries.every(
-                    (entry) =>
-                        entry.key == pendingContextKey ||
-                        !entry.key.contains('[') ||
-                        !entry.key.endsWith('.tokenCount') ||
-                        entry.value != null,
-                  );
+              final pending = run.contextJson[_pendingForeach] as List?;
               // A promotion conflict keeps its cursor so the conflicted item can
-              // be re-dispatched; so does a legacy-state resume break, which must
-              // leave the persisted cursor describing where the run stopped.
-              final keepCursor =
-                  pendingForeachRead ||
+              // be re-dispatched.
+              keepCursor =
+                  pending != null ||
                   foreachFailure is WorkflowPromotionConflictFailure ||
-                  foreachFailure is WorkflowLegacyIterationStateFailure ||
                   foreachResult.results.any((result) => result == null);
               // The shipped stop set: these fail the run even under
               // `onFailure: continue`. The empty-result guard beside it keeps the
@@ -666,8 +651,7 @@ class WorkflowExecutor {
                     WorkflowEscalatedHardFailure() ||
                     WorkflowPromotionConflictFailure() ||
                     WorkflowPromotionFailure() ||
-                    WorkflowSerializeRemainingSettleTimeout() ||
-                    WorkflowLegacyIterationStateFailure() => true,
+                    WorkflowSerializeRemainingSettleTimeout() => true,
                     WorkflowIterationFailure() ||
                     WorkflowIterationBlockedHold() ||
                     WorkflowIterationCancelled() => false,
@@ -677,65 +661,40 @@ class WorkflowExecutor {
                   !stopsRun) {
                 context['step.${foreachStep.id}.outcome'] = 'failed';
                 context['step.${foreachStep.id}.outcome.reason'] = msg;
-                run = refreshedRun.copyWith(
-                  totalTokens: refreshedRun.totalTokens + foreachResult.totalTokens,
-                  tokenUsageComplete: refreshedRun.tokenUsageComplete && foreachResult.tokenUsageComplete,
-                  currentStepIndex: foreachStepIndex + 1,
-                  executionCursor: keepCursor ? refreshedRun.executionCursor : null,
+              } else {
+                run = run.copyWith(
+                  totalTokens: run.totalTokens + newKnown,
+                  tokenUsageComplete: run.tokenUsageComplete && foreachResult.tokenUsageComplete,
+                  executionCursor: keepCursor ? run.executionCursor : null,
                   contextJson: {
-                    ...privateContextEntries(refreshedRun.contextJson, exclude: '_foreach.current'),
+                    ...privateContextEntries(run.contextJson, exclude: '_foreach.current'),
                     ...context.toJson(),
+                    // Uncapped lower bounds with null child counters are absent from the next attempt's basis.
+                    '_accounting.foreachCommittedTokens':
+                        definition.maxTokens == null && !foreachResult.tokenUsageComplete
+                        ? workflow_budget_monitor.foreachScopeConsumedTokens(
+                            context.data,
+                            foreachStepId: foreachStep.id,
+                            childStepIds: childStepIds,
+                          )
+                        : previouslyCommitted + newKnown,
                   },
                   updatedAt: DateTime.now(),
                 );
                 await _persistRunAndContext(run);
-                _fireStepCompletedEvent(
-                  run: run,
-                  step: foreachStep,
-                  stepIndex: foreachStepIndex,
-                  totalSteps: totalSteps,
-                  taskId: '',
-                  success: false,
-                  tokenCount: foreachResult.totalTokens,
-                  tokenUsageComplete: foreachResult.tokenUsageComplete,
-                );
-                nodeIndex++;
-                continue;
+                if (foreachFailure is WorkflowSerializeRemainingSettleTimeout) {
+                  await _failRunAndCancelActiveTasks(run, msg, taskCancelTrigger: 'serialize-remaining-settle-timeout');
+                } else {
+                  await _failRun(run, msg);
+                }
+                return;
               }
-              run = refreshedRun.copyWith(
-                totalTokens: refreshedRun.totalTokens + newKnown,
-                tokenUsageComplete: refreshedRun.tokenUsageComplete && foreachResult.tokenUsageComplete,
-                executionCursor: keepCursor ? refreshedRun.executionCursor : null,
-                contextJson: {
-                  ...privateContextEntries(refreshedRun.contextJson, exclude: '_foreach.current'),
-                  ...context.toJson(),
-                  ...pendingFields,
-                  if (pendingForeachRead || previouslyCommitted > 0) ...{
-                    '_accounting.baseComplete': baseComplete,
-                    '_accounting.foreachCommittedTokens': settledKnown > previouslyCommitted
-                        ? settledKnown
-                        : previouslyCommitted,
-                  },
-                },
-                updatedAt: DateTime.now(),
-              );
-              await _persistRunAndContext(run);
-              if (foreachFailure is WorkflowSerializeRemainingSettleTimeout) {
-                await _failRunAndCancelActiveTasks(run, msg, taskCancelTrigger: 'serialize-remaining-settle-timeout');
-              } else {
-                await _failRun(run, msg);
-              }
-              return;
             }
-            final previouslyCommitted = run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0;
-            final newlySettled = foreachResult.totalTokens > previouslyCommitted
-                ? foreachResult.totalTokens - previouslyCommitted
-                : 0;
             run = run.copyWith(
-              totalTokens: run.totalTokens + newlySettled,
+              totalTokens: run.totalTokens + newKnown,
               tokenUsageComplete: run.tokenUsageComplete && foreachResult.tokenUsageComplete,
               currentStepIndex: foreachStepIndex + 1,
-              executionCursor: null,
+              executionCursor: keepCursor ? run.executionCursor : null,
               contextJson: {
                 for (final entry in privateContextEntries(run.contextJson, exclude: '_foreach.current').entries)
                   if (entry.key != '_accounting.foreachCommittedTokens' && entry.key != '_accounting.baseComplete')
@@ -751,7 +710,7 @@ class WorkflowExecutor {
               stepIndex: foreachStepIndex,
               totalSteps: totalSteps,
               taskId: '',
-              success: true,
+              success: foreachFailure == null,
               tokenCount: foreachResult.totalTokens,
               tokenUsageComplete: foreachResult.tokenUsageComplete,
             );
@@ -799,90 +758,46 @@ class WorkflowExecutor {
                   "Step '${step.id}' (${step.name}) ${result.task?.status.name ?? 'failed'}"
                   "${reason != null ? ': $reason' : ''}";
               _logRun(run, msg, level: Level.INFO);
-              void fireFailedStepCompletedEvent() => _fireStepCompletedEvent(
-                run: run,
-                step: step,
+              final interrupted = result.settlement == _StepSettlement.interrupted;
+              final accountingStop = result.settlement == _StepSettlement.accountingStop;
+              final continueStep =
+                  result.settlement == _StepSettlement.ordinary &&
+                  _errorPolicyFor(result) == OnErrorPolicy.continueWorkflow;
+              final advance = continueStep || result.settledPendingSuccess;
+              _mergeStepResultIntoContext(context, result, fallbackStatus: result.failureStatus);
+              run = run.copyWith(
+                totalTokens: run.totalTokens + (interrupted ? 0 : result.checkpointTokens),
+                tokenUsageComplete: run.tokenUsageComplete && (interrupted || result.tokenUsageComplete),
+                currentStepIndex: advance ? stepIndex + 1 : stepIndex,
+                contextJson: {
+                  ...privateContextEntries(run.contextJson),
+                  ...context.toJson(),
+                  if (result.pendingRead) ...result.pendingAccounting(run),
+                },
+                updatedAt: DateTime.now(),
+              );
+              await _persistRunAndContext(run);
+              _fireStepOutcome(
+                run,
+                result,
                 stepIndex: stepIndex,
                 totalSteps: totalSteps,
-                taskId: result.task?.id ?? '',
-                success: false,
-                outcome: result.outcome,
                 reason: result.outcomeReason ?? reason,
-                tokenCount: result.tokenCount,
-                tokenUsageComplete: result.tokenUsageComplete,
               );
-
-              // Teardown interruption pauses without advancing currentStepIndex
-              // (resume re-runs this step) and is checked before `onError:
-              // continue` – advancing past a task the run's own teardown killed
-              // would dispatch the next step mid-teardown. The partial attempt's
-              // tokens are not charged, consistent with crash-resume.
-              if (result.outcome == 'cancelled') {
-                _mergeStepResultIntoContext(context, result, fallbackStatus: 'cancelled');
-                run = run.copyWith(
-                  contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
-                  updatedAt: DateTime.now(),
-                );
-                await _persistRunAndContext(run);
-                fireFailedStepCompletedEvent();
+              if (accountingStop) {
+                await _failRun(run, result.error ?? 'Workflow accounting unavailable');
+                return;
+              }
+              if (interrupted) {
                 await _pauseRun(
                   run,
                   "Step '${step.id}' was interrupted by task cancellation; resume re-runs it from its checkpoint.",
                 );
                 return;
               }
-              if (result.accountingStop && result.accountingReadError && result.task != null) {
-                _mergeStepResultIntoContext(context, result, fallbackStatus: 'failed');
-                run = run.copyWith(
-                  totalTokens: run.totalTokens + result.accountingKnownBeforeReadError,
-                  tokenUsageComplete: false,
-                  currentStepIndex: stepIndex + 1,
-                  contextJson: {
-                    ...privateContextEntries(run.contextJson),
-                    ...context.toJson(),
-                    '_accounting.pendingTaskId': result.task!.id,
-                    '_accounting.pendingStepId': step.id,
-                    '_accounting.pendingKnownTokens': result.accountingKnownBeforeReadError,
-                    '_accounting.baseComplete': run.tokenUsageComplete,
-                  },
-                  updatedAt: DateTime.now(),
-                );
-                await _persistRunAndContext(run);
-                fireFailedStepCompletedEvent();
-                await _failRun(run, result.error ?? 'Workflow accounting unavailable');
-                return;
-              }
-              if (_errorPolicyFor(result) == OnErrorPolicy.continueWorkflow) {
-                _mergeStepResultIntoContext(context, result, fallbackStatus: 'failed');
-                run = run.copyWith(
-                  totalTokens: run.totalTokens + result.tokenCount,
-                  tokenUsageComplete: run.tokenUsageComplete && result.tokenUsageComplete,
-                  currentStepIndex: stepIndex + 1,
-                  contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
-                  updatedAt: DateTime.now(),
-                );
-                await _persistRunAndContext(run);
-                fireFailedStepCompletedEvent();
-                if (result.accountingStop) {
-                  await _failRun(run, result.error ?? 'Workflow accounting unavailable');
-                  return;
-                }
+              if (continueStep) {
                 nodeIndex++;
                 continue;
-              }
-              _mergeStepResultIntoContext(context, result, fallbackStatus: 'failed');
-              run = run.copyWith(
-                totalTokens: run.totalTokens + result.tokenCount,
-                tokenUsageComplete: run.tokenUsageComplete && result.tokenUsageComplete,
-                currentStepIndex: stepIndex,
-                contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
-                updatedAt: DateTime.now(),
-              );
-              await _persistRunAndContext(run);
-              fireFailedStepCompletedEvent();
-              if (result.accountingStop) {
-                await _failRun(run, result.error ?? 'Workflow accounting unavailable');
-                return;
               }
               if (result.awaitingApproval) {
                 run = await _transitionStepAwaitingApproval(
@@ -1155,15 +1070,6 @@ class WorkflowExecutor {
         run = refreshed;
       }
     }
-    Map<String, Object?>? improvement;
-    if (definitionRecordsImprovementProposals(definition)) {
-      final (:report, :failure) = await _recordImprovementProposals(run, definition, context);
-      if (failure != null) {
-        await _failRun(run, failure);
-        return;
-      }
-      improvement = report;
-    }
     final followUp = await _createFollowUpDraft(run, definition, context);
     run = await _withFinalRevision(run);
     final completed = run.copyWith(
@@ -1174,39 +1080,12 @@ class WorkflowExecutor {
       contextJson: {
         ...run.contextJson,
         if (followUp != null) workflowFollowUpContextKey: {'taskId': followUp.taskId, 'count': followUp.count},
-        workflowImprovementContextKey: ?improvement,
       },
     );
     await _repository.updateOwned(completed);
     _fireRunStatusChangedEvent(run: run, newStatus: WorkflowRunStatus.completed);
     await _cleanupWorkflowGit(completed, preserveWorktrees: !workflowCleanupEnabledForRun(completed, _log));
     _log.info("Workflow '${run.definitionName}' (${run.id}) completed successfully");
-  }
-
-  /// Hands the run's proposals to the host before the completing write, so the report lands in that same update.
-  ///
-  /// The `running` re-check keeps a concurrently cancelled run from publishing anything. The host stores and
-  /// publishes before answering, so an intake failure fails the run and stores no report; a proposal whose
-  /// publishing fails is reported in it.
-  Future<({Map<String, Object?>? report, String? failure})> _recordImprovementProposals(
-    WorkflowRun run,
-    WorkflowDefinition definition,
-    WorkflowContext context,
-  ) async {
-    await _requireRunning(run);
-    final record = _turnAdapter?.recordImprovementProposals;
-    if (record == null) {
-      return (
-        report: null,
-        failure: 'Improvement proposals need the hosted PostgreSQL runtime; this runtime has no proposal store',
-      );
-    }
-    try {
-      return (report: await record(run, collectImprovementProposals(definition, context)), failure: null);
-    } catch (error, st) {
-      _log.warning("Workflow '${run.definitionName}' (${run.id}): improvement intake failed", error, st);
-      return (report: null, failure: 'Improvement intake failed: $error');
-    }
   }
 
   /// Runs before the completing write so the follow-up entry lands in that same update and the completed status
@@ -1258,6 +1137,7 @@ class WorkflowExecutor {
 
   Future<void> _cleanupWorkflowGit(WorkflowRun run, {required bool preserveWorktrees}) async {
     await workflow_git_lifecycle.cleanupWorkflowGit(
+      repository: _repository,
       run: run,
       turnAdapter: _turnAdapter,
       preserveWorktrees: preserveWorktrees,

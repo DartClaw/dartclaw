@@ -52,7 +52,6 @@ final class WorkflowServiceOptions {
   final WorkflowSkillPreflightConfig skillPreflightConfig;
   final Map<String, String>? hostEnvironment;
   final List<String>? bashStepEnvAllowlist;
-  final List<String>? bashStepExtraStripPatterns;
   final Uuid? uuid;
 
   /// The host revalidates the original work authority before dispatch or continuation.
@@ -73,7 +72,6 @@ final class WorkflowServiceOptions {
     this.skillPreflightConfig = const WorkflowSkillPreflightConfig(),
     this.hostEnvironment,
     this.bashStepEnvAllowlist,
-    this.bashStepExtraStripPatterns,
     this.uuid,
     this.workRefusal,
     this.stopWorkflowTask,

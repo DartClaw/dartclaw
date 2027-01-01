@@ -59,7 +59,7 @@ class _EscapingThreads extends FakeThreadedNotifications {
 void main() {
   late EventBus eventBus;
   late Directory tempDir;
-  late ThreadBindingStore store;
+  late RunThreadBindingStore store;
   WorkflowRunNotificationSubscriber? current;
   late Map<String, WorkflowRun> runs;
   late List<LogRecord> logs;
@@ -72,7 +72,7 @@ void main() {
     current = null;
     eventBus = EventBus();
     tempDir = Directory.systemTemp.createTempSync('workflow_run_notifications_test_');
-    store = ThreadBindingStore(File('${tempDir.path}/thread-bindings.json'));
+    store = RunThreadBindingStore(File('${tempDir.path}/thread-bindings.json'));
     await store.load();
     runs = {};
     logs = [];
@@ -92,7 +92,7 @@ void main() {
   WorkflowRunNotificationSubscriber subscribe(
     List<Channel> channels, {
     WorkflowChatNotificationsConfig? configured,
-    ThreadBindingStore? bindings,
+    RunThreadBindingStore? bindings,
     String? baseUrl,
     IssueApprovalInteraction? issue,
     BindApprovalPost? bind,

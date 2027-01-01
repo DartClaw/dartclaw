@@ -40,6 +40,7 @@ final class ContinuityClaudeWire {
     GuardChain? guards,
     HistoryConfig historyConfig = const HistoryConfig.defaults(),
     Future<void> Function(List<String>)? beforeSpawn,
+    bool operatorApprovals = false,
   }) => _RecordingClaudeHarness(
     onContext: (context) {
       if (context == null) return;
@@ -49,7 +50,7 @@ final class ContinuityClaudeWire {
     cwd: root.path,
     environment: {'ANTHROPIC_API_KEY': 'synthetic-key', ...environment},
     declaredCanonicalTools: allowedTools,
-    providerOptions: allowedTools == null ? const {} : const {'permissionMode': 'default'},
+    providerOptions: allowedTools == null && !operatorApprovals ? const {} : const {'permissionMode': 'default'},
     guardChain: guards,
     historyConfig: historyConfig,
     commandProbe: (_, _) async => ProcessResult(0, 0, '2.1.346', ''),

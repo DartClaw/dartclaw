@@ -18,26 +18,6 @@ void registerSessionExportRoutes(
   required ConversationService conversation,
   required ProcessAttachmentOwner processAttachments,
 }) {
-  router.get('/api/sessions/<id>/export', (Request request, String id) async {
-    if (!requestHasAdminAccess(request)) return errorResponse(403, 'FORBIDDEN', 'Admin access required');
-    final session = await sessions.getSession(id);
-    if (session == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
-    return jsonResponse(200, {
-      'confirmation_required': true,
-      'format': 'markdown',
-      'durable_copy': true,
-      'includes': [
-        'visible redacted messages',
-        'timestamps',
-        'roles',
-        'tool details',
-        'branch lineage',
-        'attachment manifest',
-      ],
-      'excludes': ['attachment bytes', 'hidden history', 'provider state'],
-    });
-  });
-
   router.post('/api/sessions/<id>/export', (Request request, String id) async {
     if (!requestHasAdminAccess(request)) return errorResponse(403, 'FORBIDDEN', 'Admin access required');
     final body = await readJsonObject(request);
@@ -49,10 +29,12 @@ void registerSessionExportRoutes(
     if (session == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
     final prepared = await conversation.preparedExport(
       id,
-      attachmentAvailability: (attachment) {
-        final available = session.retention == ConversationRetention.process
-            ? processAttachments.contains(id, attachment.id)
-            : File(p.join(conversation.messages.baseDir, id, 'attachments', '${attachment.id}.data')).existsSync();
+      attachmentAvailability: (attachment) async {
+        final available = switch ((session.retention, conversation.messages.conversations?.attachments)) {
+          (ConversationRetention.process, _) => processAttachments.contains(id, attachment.id),
+          (_, final store?) => await store.availableForExport(attachment.id, attachment.size),
+          _ => File(p.join(conversation.messages.baseDir, id, 'attachments', '${attachment.id}.data')).existsSync(),
+        };
         return {
           'available': available,
           'reason': available ? 'available at export time' : 'attachment content is no longer available',
@@ -89,7 +71,7 @@ void registerSessionExportRoutes(
       for (final value in records) {
         final record = value as Map<String, Object?>;
         output.writeln(
-          '- `${_escapeCode('${record['kind']}')}`: ${_escapeInline('${record['summary'] ?? record['status'] ?? ''}')}',
+          '- `${_escapeCode('${record['kind']}')}`: ${_escapeInline('${record['label']}')} · ${_escapeInline('${record['state']}')}',
         );
       }
       output.writeln();
@@ -119,8 +101,10 @@ void registerSessionExportRoutes(
     } else {
       for (final value in attachments) {
         final attachment = value as Map<String, Object?>;
+        final digest = attachment['digest'];
         output.writeln(
-          '- ${_escapeInline('${attachment['filename']}')} · ${_escapeInline('${attachment['mediaType']}')} · ${attachment['size']} bytes · ${attachment['available'] == true ? 'available' : 'unavailable'} (${_escapeInline('${attachment['reason']}')})',
+          '- ${_escapeInline('${attachment['filename']}')} · ${_escapeInline('${attachment['mediaType']}')} · ${attachment['size']} bytes · ${_escapeInline('${attachment['reason']}')}'
+          '${digest == null ? '' : ' · `${_escapeCode(digest.toString())}`'}',
         );
       }
     }

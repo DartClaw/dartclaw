@@ -35,6 +35,7 @@ class _Rig {
     required this.server,
     required this.channel,
     required this.queue,
+    required this.eventBus,
     required this.events,
     required this.audit,
     required this.logs,
@@ -44,6 +45,7 @@ class _Rig {
   final DartclawServer server;
   final SlackChannel channel;
   final RecordingMessageQueue queue;
+  final EventBus eventBus;
   final List<FailedAuthEvent> events;
   final GuardAuditLogger audit;
   final List<LogRecord> logs;
@@ -79,11 +81,9 @@ class _Rig {
       auth: const AuthConfig(trustedProxies: [_proxy]),
     );
     final audit = GuardAuditLogger(dataDir: tempDir.path);
-    final health = HealthService(
-      worker: worker,
-      sessionsDir: p.join(tempDir.path, 'sessions'),
-      tasksDir: p.join(tempDir.path, 'tasks'),
-    )..slackReporter = channel.healthReporter;
+    final auditSubscriber = GuardAuditSubscriber(audit)..subscribe(eventBus);
+    final health = HealthService(worker: worker, tasksDir: p.join(tempDir.path, 'tasks'))
+      ..slackReporter = channel.healthReporter;
     final server = composeServer(
       core: ServerCoreDeps(
         sessions: sessions,
@@ -114,6 +114,7 @@ class _Rig {
       server: server,
       channel: channel,
       queue: queue,
+      eventBus: eventBus,
       events: events,
       audit: audit,
       logs: logs,
@@ -122,6 +123,7 @@ class _Rig {
         await channel.disconnect();
         queue.dispose();
         await eventsSub.cancel();
+        await auditSubscriber.cancel();
         await logSub.cancel();
         await eventBus.dispose();
         tempDir.deleteSync(recursive: true);
@@ -164,6 +166,7 @@ class _Rig {
   }
 
   Future<List<Map<String, dynamic>>> auditEntries() async {
+    await pumpEventQueue();
     await audit.flush();
     final file = File(audit.auditFilePath);
     if (!file.existsSync()) return const [];
@@ -241,8 +244,8 @@ void main() {
       final response = await rig.post(utf8.encode('{}'), path: '$_path/extra');
 
       expect(response.statusCode, 401);
+      expect((await rig.auditEntries()).single, containsPair('hook', 'gateway'));
       expect(rig.events.map((e) => e.reason), isNot(contains('missing_slack_signature')));
-      expect(await rig.auditEntries(), isEmpty);
     });
 
     group('a refused request', () {
@@ -262,18 +265,17 @@ void main() {
           final response = await send(rig);
 
           expect(response.statusCode, 401);
+          final entries = await rig.auditEntries();
           expect(rig.queue.enqueued, isEmpty);
           expect(rig.events, hasLength(1));
           expect(rig.events.single.source, 'webhook');
           expect(rig.events.single.path, _path);
           expect(rig.events.single.reason, reason);
           expect(rig.events.single.remoteKey, '203.0.113.9', reason: 'the forwarded client of a trusted proxy');
-          final entries = await rig.auditEntries();
           expect(entries, hasLength(1));
-          expect(entries.single, containsPair('guard', 'slack_signature'));
+          expect(entries.single, containsPair('guard', 'FailedAuth'));
           expect(entries.single, containsPair('hook', 'webhook'));
           expect(entries.single, containsPair('verdict', 'block'));
-          expect(entries.single, containsPair('channel', 'slack'));
           expect(entries.single, containsPair('reason', reason));
           expect(entries.single, containsPair('peerId', '203.0.113.9'));
         });
@@ -313,7 +315,7 @@ void main() {
       });
     });
 
-    test('another webhook\'s failed verification writes no audit entry', () async {
+    test('another webhook\'s failed verification leaves one audit entry', () async {
       final whatsApp = WhatsAppChannel(
         gowa: FakeGowaManager(),
         config: WhatsAppConfig(enabled: true),
@@ -321,14 +323,16 @@ void main() {
         mentionGating: MentionGating(requireMention: false, mentionPatterns: [], ownJid: ''),
         channelManager: FakeChannelManager(),
       );
-      final router = webhookRoutes(whatsApp: whatsApp, webhookSecret: 'abc', auditLogger: rig.audit);
+      final router = webhookRoutes(whatsApp: whatsApp, webhookSecret: 'abc', eventBus: rig.eventBus);
 
       final response = await router.call(
         Request('POST', Uri.parse('http://localhost/webhook/whatsapp?secret=wrong'), body: '{}'),
       );
 
       expect(response.statusCode, 403);
-      expect(await rig.auditEntries(), isEmpty);
+      final entry = (await rig.auditEntries()).single;
+      expect(entry, containsPair('reason', 'invalid_webhook_secret'));
+      expect(jsonEncode(entry), isNot(contains('wrong')));
     });
 
     test(
@@ -363,8 +367,8 @@ void main() {
 
       expect(response.statusCode, 401);
       expect(await response.readAsString(), isNot('Unauthorized'));
+      expect((await rig.auditEntries()).single, containsPair('hook', 'gateway'));
       expect(rig.events.map((e) => e.reason), isNot(contains('missing_slack_signature')));
-      expect(await rig.auditEntries(), isEmpty);
     });
 
     test('an instance without auth answers 404, so no route exists at the path', () async {

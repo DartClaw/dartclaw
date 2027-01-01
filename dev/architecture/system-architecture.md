@@ -5,7 +5,7 @@ topology, the deployment model and the service wiring that assembles it. It stay
 invariants and failure modes live in the document named for it in the [Subsystem Index](#subsystem-index), and this
 document owns only package topology, tier order, the composition root, service wiring and the deployment model.
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -90,13 +90,13 @@ Paths are under `packages/` unless noted.
 | Turn orchestration | `TurnManager`, `TurnRunner`, `TurnLivenessTracker`, `ExecutionCoordinator` (`dartclaw_runtime/lib/src/`); contracts in `dartclaw_core/lib/src/turn/` | runtime | [Control Protocol](control-protocol.md), [Task & Execution](task-execution-architecture.md) |
 | Sessions and conversations | `SessionService` (`dartclaw_core/lib/src/storage/`); `ConversationService`, `InboxService` (`dartclaw_runtime/lib/src/conversation/`), session locks (`.../concurrency/`) | core, runtime | [Session & State](session-state-architecture.md) |
 | Event bus | `EventBus` and the sealed `DartclawEvent` hierarchy (`dartclaw_core/lib/src/events/`) | core | [Session & State](session-state-architecture.md) |
-| Channels | `ChannelManager`, `ChannelTaskBridge`, `MessageQueue`, `ThreadBindingStore` (`dartclaw_core/lib/src/channel/`); adapters `dartclaw_whatsapp`, `dartclaw_signal`, `dartclaw_google_chat`, `dartclaw_slack`; `channel_wiring.dart` | core, channel packages, runtime | [Channel & Messaging](channel-messaging-architecture.md) |
+| Channels | `ChannelManager`, `ChannelTaskBridge`, `MessageQueue`, `RunThreadBindingStore` (`dartclaw_core/lib/src/channel/`); adapters `dartclaw_whatsapp`, `dartclaw_signal`, `dartclaw_google_chat`, `dartclaw_slack`; `channel_wiring.dart` | core, channel packages, runtime | [Channel & Messaging](channel-messaging-architecture.md) |
 | Tasks, worktrees, projects | `TaskService`, `TaskExecutor`, `TaskReviewService`, `WorktreeManager` (`dartclaw_runtime/lib/src/task/`); `ProjectService` interface in core, implementation in `.../project/` | runtime, core | [Task & Execution](task-execution-architecture.md) |
 | Workflows | `WorkflowService`, `WorkflowExecutor`, `WorkflowRegistry`, parser and validator (`dartclaw_workflow/lib/src/workflow/`) | workflow | [Workflow Architecture](workflow-architecture.md) |
 | Security and isolation | Guards, `GuardChain`, `MessageRedactor`, `GuardAuditLogger` (`dartclaw_kernel/lib/src/`); `ContainerManager`, `HostGateway` (`dartclaw_runtime/lib/src/container/`); `security_wiring.dart` | kernel, runtime | [Security Architecture](security-architecture.md) |
 | Runtime governance | Rate limits, daily token budget, loop detection, turn limits, `/stop` `/pause` `/resume` (`dartclaw_runtime/lib/src/governance/`, `.../emergency/`, `turn_governance_enforcer.dart`) | kernel, runtime | [Security Architecture](security-architecture.md) |
 | Configuration | `DartclawConfig`, `ConfigNotifier`, `Reconfigurable`, `ConfigMeta` (`dartclaw_kernel/lib/src/`); `ReloadTriggerService` (`apps/dartclaw_cli/lib/src/commands/`) | kernel, cli | [Configuration](configuration-architecture.md) |
-| Persistence | Session, message and KV file services, `PostgresBackend`, `PostgresSchemaGate`, repositories (`dartclaw_core/lib/src/storage/`) | core | [Storage](#storage) below, [Data Model](data-model.md) |
+| Persistence | Session, message and KV services, `PostgresBackend`, `PostgresSchemaGate`, repositories (`dartclaw_core/lib/src/storage/`) | core | [Storage](#storage) below, [Data Model](data-model.md) |
 | Observability | `ScheduleService` (`dartclaw_runtime/lib/src/scheduling/`), `AlertRouter` (`.../alerts/`), `UsageTracker`, `TurnTraceService`, `TaskEventRecorder`, health and SSE | runtime, core | [Observability & Operations](observability-operations-architecture.md) |
 | HTTP API and CLI | Routes (`dartclaw_runtime/lib/src/api/`); `DartclawApiClient` (`dartclaw_client`); commands (`apps/dartclaw_cli/lib/src/commands/`) | runtime, client, cli | [CLI & API](cli-api-architecture.md) |
 | Web UI | [Web UI](#web-ui) below | runtime | this document |
@@ -110,7 +110,7 @@ Bounded contexts and the relationships between them: [Context Map](context-map.m
 | Flow | Path |
 |------|------|
 | **Web chat turn** | `POST /api/sessions/<id>/send` admits the message through `ConversationService.submit` (revision-checked; a busy session queues it and returns 202). The returned fragment opens `hx-sse` on `GET /api/sessions/<id>/stream?turn=<turnId>`. `TurnManager` reserves the turn and `TurnRunner` runs it under governance and the guard chain on a lease from `ExecutionCoordinator` |
-| **Channel message** | `ChannelManager.handleInboundMessage` resolves the channel and session key, and parks the message in `PauseController` while paused (reserved commands excepted). `ChannelTaskBridge.tryHandle` handles commands and per-sender limits. Other messages enter `MessageQueue` (per-session FIFO, 1000 ms debounce). Dispatch starts a turn in the channel session and supplies any bound task ID as context |
+| **Channel message** | `ChannelManager.handleInboundMessage` resolves the channel and session key, and parks the message in `PauseController` while paused (reserved commands excepted). `ChannelTaskBridge.tryHandle` handles commands and per-sender limits. Other messages enter `MessageQueue` (per-session FIFO, 1000 ms debounce). Dispatch starts a turn in the channel session |
 | **Task** | Created from the API, UI, a channel or an MCP tool, `TaskService` stores it `queued`. `TaskExecutor` polls, requests a worker lease for the task's provider and security profile, runs the turn in a registered worktree if one was declared, then moves it to `review`. `TaskReviewService` merges or cleans up. Status changes are `TaskStatusChangedEvent`s that the notification subscribers turn into channel posts |
 | **Workflow step** | `WorkflowExecutor` runs an agent step as a workflow-owned task whose whole prompt chain uses one leased worker. Bash and approval steps are host-owned inside the engine. Connected runs and the standalone CLI share the engine |
 | **Config reload** | `SIGUSR1` or a debounced file watch calls `ReloadTriggerService`, which reloads the YAML and hands it to `ConfigNotifier.reload`. The resulting `ConfigDelta` reaches only the `Reconfigurable` services watching the changed sections |
@@ -142,18 +142,15 @@ SDK composition.
 
 [![Storage at a glance](diagrams/system-storage.svg)](diagrams/system-storage.svg)
 
-Files under the data directory are authoritative for sessions, messages, memory, configuration and audit.
-PostgreSQL 14+ holds tasks, executions, workflow runs, traces, events, knowledge-graph facts, review feedback,
-prompt-job runs and improvement proposals, plus search projections that are derived and rebuilt from the files. Two small file stores sit outside both: `turn_state.json`
-for crash recovery and `webhook_deliveries/` for dedup. Headless workflow runs replace PostgreSQL with files under
-`<data_dir>/standalone/`.
+PostgreSQL 14+ holds durable server sessions, original messages, access grants, attachment manifests and
+recovery records alongside tasks, workflows, schedules, claims, usage and knowledge. Protected files hold
+attachment bytes, workspace documents and journals, credentials, configuration, audit and artifacts.
+See the [authority map](data-model.md#1-storage-authorities) and [setup requirements](data-model.md#32-schema-gate).
 
-Startup order matters. Local orphan-turn state is scanned before PostgreSQL opens, the serving interlock is acquired
-before the schema gate, and serving runners acknowledge orphan records only after storage wiring returns. Headless and
-one-shot clients skip the interlock and the scan. The interlock is a PostgreSQL session advisory lock on a dedicated
-connection, so a second serving instance on the same database is refused. The schema gate creates an empty schema, accepts
-the exact current one, applies the one admitted transition from the released 0.30 shape, and refuses every other shape
-without mutating it. Entities, write safety, retention and recovery are in [Data Model](data-model.md).
+On startup and reacquisition, the writer takes the advisory lock, validates the installation and schema,
+reconciles interrupted operations and confirms ownership before admitting work. A lost session retires
+the existing grants to dispatch work. Diagnostics stay live during recovery. See
+[ADR-074](../adrs/074-postgresql-writer-ownership.md).
 
 [![Serving startup order](diagrams/system-storage-startup.svg)](diagrams/system-storage-startup.svg)
 
@@ -181,13 +178,12 @@ Vendored assets are served same-origin; `static/VENDORS.md` records versions, so
 
 `PageRegistry` registers dashboard pages and validates each page's routes at startup: a malformed, reserved or duplicate
 route is fatal rather than a request-time surprise. `system_pages.dart` registers Settings, Knowledge and the Knowledge
-timeline always; Health, Memory, Scheduling, Projects, Runs, Workflows and Improvements depend on the active services
+timeline always; Health, Memory, Scheduling, Projects, Runs and Workflows depend on the active services
 and configuration. The task pages (the New Task dialog, task detail and its actions) register wherever the task service
-exists, outside navigation, and `GET /tasks` answers 302 to `/runs`. SDK hosts add pages with
-`DartclawServer.registerDashboardPage`.
+exists, outside navigation, and `GET /tasks` answers 302 to `/runs`.
 
-The rail renders three nav groups from each page's `DashboardPage.navGroup`: `system` pages in the collapsed System
-menu, `work` pages in the Work group, and any other group under Extensions. The Work group sits in the rail's fixed
+The rail renders two nav groups from each page's `DashboardPage.navGroup`: `system` pages in the collapsed System
+menu and `work` pages in the Work group. The Work group sits in the rail's fixed
 region between Search and the project scope and lists its pages in registration order (Runs, then Workflows), with one
 derived entry, Waiting on you (`/runs?status=waiting`), after them whenever Runs is registered; a page registered
 later in `work` follows it. Its count is `RunsListQuery.waitingCount()`: `SidebarDataBuilder` server-renders it as
@@ -218,16 +214,6 @@ report through the pure `runMetricsView`: the cards and the totals row cover the
 rows per page in memory. Labels and definitions come from `runMetricDefinitions`, and the n/a reasons are derived from
 each row's kind and status. Its controls target `#run-metrics-content`, so the List tab's live refresh leaves it alone.
 
-`ImprovementsPage` (`/improvements`, `work`, registered after Workflows wherever the workflow service exists and the
-task store keeps proposals) renders a snapshot from `ImprovementInbox` (`improvement/improvement_inbox.dart`), the one
-authority that changes a proposal's state. Each load of either tab reads every open pull-request proposal through
-`PrCreator.readPullRequestState`, concurrently and bounded by that client's 5-second read timeout, and records each
-answer through `ImprovementProposalRepository.recordPullRequestState`; an unavailable read records nothing, and the
-page shows the last known state with a banner. The page's declared routes serve a card's filed form or dismiss
-confirmation (`GET /improvements/<id>`) and the filed, applied and dismiss actions, which settle through
-`resolveDraft` (or `recordPullRequestState` for a PR GitHub no longer finds) and answer the `#improvements-content`
-fragment, re-read without a GitHub call, with a toast.
-
 ---
 
 ## MCP Server
@@ -242,7 +228,7 @@ endpoint is in [Control Protocol](control-protocol.md). Tools are registered at 
 | Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` |
 | Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` |
 | Agents | `sessions_spawn`, `sessions_send` |
-| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` |
+| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `feedback_list` |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` |
 | Improvement | `improvement_signals`: the calling run's project's `admin` feedback and host-recorded failures, under a fixed filter |
 | Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` |
@@ -287,13 +273,13 @@ egress guard and is audited first; a guard, governance or audit failure denies t
 
 ## Memory, Search and Context Research
 
-Search merges the lexical projection of canonical memory, the lexical projection of the chat-facing message NDJSON and
+Search merges the lexical projection of canonical memory, the lexical projection of visible PostgreSQL originals and
 the per-corpus vector projections (built from embeddings) by weighted reciprocal rank fusion (RRF), and returns the
 top-K.
 
 Canonical memory is Markdown under the workspace (`MemoryCorpusService`, `MemoryFileService`, `MemoryPruner`, in
 `dartclaw_core/lib/src/memory/`); lexical and vector rows in PostgreSQL are derived and rebuilt from it
-(`dartclaw rebuild-index`). Conversation rows rebuild from the session NDJSON. Entities and rebuild rules are in
+(`dartclaw rebuild-index`). Conversation and evidence projections rebuild from authorized PostgreSQL originals. Entities and rebuild rules are in
 [Data Model](data-model.md).
 
 | Mode (`search.backend`) | Behaviour |
@@ -371,7 +357,7 @@ entry is not a tier edge, which is how every package reaches `dartclaw_testing`.
 | `dartclaw_kernel` | Shared models, database and repository ports (`DatabaseBackend`), typed config and `ConfigMeta`, guards and content classification, redaction and audit primitives, `PlatformCapabilities`, dependency-free utilities | No workspace dependency and no `EventBus`, so guards and typed config work without server wiring |
 | `dartclaw_core` | `AgentHarness` contracts and the Claude and Codex harnesses, `HarnessRegistrar`, channel contracts and routing, `EventBus` and events, file persistence, `PostgresBackend` and repositories, PostgreSQL lexical and vector indexes, memory corpus, `McpTool` | Runtime and persistence authority. No server or workflow dependency |
 | `dartclaw_search` | `HybridSearch`, `VectorSynchronizer`, embedding providers over injected indexes | Owns no corpus and no database driver |
-| `dartclaw_acp` | ACP client and harness, reverse-call mediation, target validation, `harness.acp` config, `AcpHarnessRegistrar` | The CLI composes it. The runtime never imports it, and it sits beside the runtime at the same tier |
+| `dartclaw_acp` | ACP client and harness, reverse-call mediation, `harness.acp` config, `AcpHarnessRegistrar` | The CLI composes it. The runtime never imports it, and it sits beside the runtime at the same tier |
 | `dartclaw_workflow` | `WorkflowService`, `WorkflowExecutor`, parser and validator, registry, `SkillIntrospector`, workflow-run persistence | Framework-agnostic engine shared by server and CLI; kernel and core only |
 | `dartclaw_whatsapp`, `_signal`, `_google_chat`, `_slack` | One channel adapter each, with its sidecar or transport client and config parsing | Heavy transitive dependencies stay out of core. Google Chat and Slack ship fakes behind an opt-in `lib/testing.dart` |
 | `dartclaw_bridge` | Framed bridge protocol and the executable delivered into `network:none` containers | Standing zero-dependency leaf: `dart compile exe` rejects build-hook graphs ([ADR-051](../adrs/051-container-bridge-binary-packaging.md)) |
@@ -429,7 +415,7 @@ constructs and wires every service and returns a `DartclawRuntime` carrying the 
 - `headless: true` composes the same guarded execution, task and workflow stacks but no `DartclawServer`, channel
   manager, schedule service or token service. It omits the personal-memory corpus, search backends, knowledge graph and
   self-improvement service, and keeps session, task and turn state in files under `<data_dir>/standalone/` guarded by a
-  `StandaloneExecutionLease`; no PostgreSQL connection is opened unless a backend factory is injected. The standalone
+  `StandaloneExecutionLease`. Standalone execution opens no server database. The standalone
   workflow CLI uses it, and `DartclawRuntime.stageHeadless` pauses it after base assembly so the CLI can resolve a
   definition and gate provider authentication before any execution capacity exists.
 - `harnessRegistrars` lets the composer contribute provider families the runtime does not name. `serve` passes
@@ -438,11 +424,12 @@ constructs and wires every service and returns a `DartclawRuntime` carrying the 
 ### Construction Order (connected runtime, simplified)
 
 ```
+Admission (InstallationOpener)
+     writer lock → pair and schema verification → domain recovery → ownership confirmation
 Base (wireBase)
  1.  subscription credential store, EventBus, ConfigNotifier
  2.  projects (ProjectService)
- 3.  storage: file services, memory preflight, turn-state store, orphan-turn scan,
-              PostgreSQL pool → serving interlock → schema gate → derived-index reconciliation
+ 3.  storage: verified PostgreSQL services, memory preflight, derived-index reconciliation
  4.  workflow registry
 Execution (completeWithExecution)
  5.  security: container posture, ContainerManagers + HostGateway, GuardChain, audit
@@ -450,7 +437,7 @@ Execution (completeWithExecution)
  7.  task wiring (TaskService, TaskExecutor, review)
  8.  channels and AlertRouter (not headless)
  9.  provider status, TurnManager and TurnRunner, orphan-turn acknowledgement
-10.  WorkflowService, WorkflowRunControl, thread-binding lifecycle, run notifications
+10.  WorkflowService, WorkflowRunControl, run thread reconcile, run notifications
 11.  credential health, scheduling (ScheduleService), group-session initialization
 12.  DartclawServer composition and MCP tool registration
 13.  start: primary harness, TaskExecutor, ScheduleService
@@ -471,7 +458,7 @@ and single-threaded; isolates are used only for blocking git clone, fetch and pu
 | [Security Architecture](security-architecture.md) | Threat model, guards, container isolation, credentials, audit chain, runtime governance |
 | [Data Model & Persistence](data-model.md) | Stores, schemas, entities, write safety, retention, backup |
 | [Session & State](session-state-architecture.md) | Sessions, keys, locking, event bus, maintenance, conversation attempts |
-| [Channel & Messaging](channel-messaging-architecture.md) | Adapters, inbound pipeline, thread binding, outbound delivery |
+| [Channel & Messaging](channel-messaging-architecture.md) | Adapters, inbound pipeline, run threads, outbound delivery |
 | [Task & Execution](task-execution-architecture.md) | Task pipeline, worktrees, review, budgets, execution lanes |
 | [Workflow Architecture](workflow-architecture.md) | Definitions, executor, step types, gates, loops |
 | [Configuration](configuration-architecture.md) | Config model, loading, validation, hot reload, settings UI |
@@ -487,7 +474,7 @@ and single-threaded; isolates are used only for blocking git clone, fetch and pu
 | ADR | Decision |
 |-----|----------|
 | [001](../adrs/001-sdk-integration-and-security-architecture.md) | Dart spawns `claude` directly over JSONL; the Deno middle layer was dropped |
-| [002](../adrs/002-file-based-storage.md) | File-based storage for sessions and messages; the search index is derived |
+| [073](../adrs/073-server-storage-and-recovery.md) | Server conversations and receipts in PostgreSQL, protected attachment payloads on disk |
 | [009](../adrs/009-internal-mcp-server.md) | Internal MCP server at `/mcp` as the tool extension point |
 | [011](../adrs/011-event-driven-architecture.md) | Lightweight event bus with a sealed event hierarchy |
 | [012](../adrs/012-per-type-container-isolation.md), [064](../adrs/064-container-isolation-opt-in.md) | Security-profile containers per execution owner; opt-in container isolation |

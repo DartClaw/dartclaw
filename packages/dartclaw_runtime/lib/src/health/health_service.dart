@@ -35,7 +35,7 @@ class HealthService {
   static const _cacheTtl = Duration(seconds: 60);
 
   final AgentHarness _worker;
-  final String _sessionsDir;
+  final Future<int> Function()? _countSessions;
   final String _tasksDir;
   final UsageTracker? _usageTracker;
   PubSubHealthReporter? _pubsubReporter;
@@ -49,14 +49,14 @@ class HealthService {
 
   new({
     required AgentHarness worker,
-    required String sessionsDir,
-    String? tasksDir,
+    Future<int> Function()? countSessions,
+    required String tasksDir,
     UsageTracker? usageTracker,
     PubSubHealthReporter? pubsubReporter,
     DateTime? startedAt,
   }) : _worker = worker,
-       _sessionsDir = sessionsDir,
-       _tasksDir = tasksDir ?? p.join(p.dirname(sessionsDir), 'tasks'),
+       _countSessions = countSessions,
+       _tasksDir = tasksDir,
        _usageTracker = usageTracker,
        _pubsubReporter = pubsubReporter,
        _startedAt = startedAt ?? DateTime.now();
@@ -74,8 +74,8 @@ class HealthService {
   /// Returns the current Pub/Sub health status, or null if not configured.
   Map<String, dynamic>? get pubsubHealth => _pubsubReporter?.status;
 
-  Future<Map<String, dynamic>> getStatus() async {
-    _refreshCacheIfNeeded();
+  Future<Map<String, dynamic>> getStatus({bool includeUsage = true}) async {
+    await _refreshCacheIfNeeded();
 
     final status = healthStatusForWorkerState(_worker.state);
 
@@ -89,7 +89,7 @@ class HealthService {
     };
 
     final tracker = _usageTracker;
-    if (tracker != null) {
+    if (includeUsage && tracker != null) {
       try {
         final daily = await tracker.dailySummary();
         if (daily != null) result['daily_usage'] = daily;
@@ -116,22 +116,21 @@ class HealthService {
     return result;
   }
 
-  void _refreshCacheIfNeeded() {
+  Future<void> _refreshCacheIfNeeded() async {
     final now = DateTime.now();
     if (now.isBefore(_cacheExpiry)) return;
 
-    _cachedSessionCount = _countSessions();
+    if (_countSessions case final count?) {
+      try {
+        // A public readiness probe must not wait behind a stalled writer transaction.
+        _cachedSessionCount = await count().timeout(const Duration(milliseconds: 500));
+      } catch (error) {
+        // Keep diagnostics available while a recovering writer fences ordinary reads.
+        _log.fine('Session count unavailable: $error');
+      }
+    }
     _cachedArtifactDiskBytes = _artifactDiskBytes();
     _cacheExpiry = now.add(_cacheTtl);
-  }
-
-  int _countSessions() {
-    try {
-      return Directory(_sessionsDir).listSync().whereType<Directory>().length;
-    } catch (e) {
-      _log.fine('Failed to count sessions: $e');
-      return 0;
-    }
   }
 
   int _artifactDiskBytes() {

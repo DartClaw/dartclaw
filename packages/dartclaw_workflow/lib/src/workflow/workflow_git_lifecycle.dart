@@ -7,14 +7,22 @@ import 'workflow_run_repository.dart';
 import 'package:logging/logging.dart';
 
 import 'workflow_context.dart';
+import 'workflow_context_persistence.dart';
+import 'workflow_effect_result.dart';
+import 'workflow_git_effects.dart';
 import 'workflow_execution_surface_hold.dart';
 import 'workflow_gate_feedback.dart' show workflowRunProjectId;
 import 'workflow_git_port.dart' show WorkflowGitException;
 import 'workflow_publish_choice.dart';
 import 'workflow_pull_request.dart';
 import 'workflow_turn_adapter.dart';
+import 'workflow_view_helpers.dart' show workflowContextValue;
 
 final _log = Logger('WorkflowGitLifecycle');
+const _integrationBranchKey = '_workflow.git.integration_branch';
+
+/// The local branch a retry reuses when Git initialization is already confirmed.
+String? workflowIntegrationBranch(WorkflowRun run) => workflowContextValue(run, _integrationBranchKey) as String?;
 
 /// Initializes workflow-owned git state when configured.
 Future<String?> initializeWorkflowGit({
@@ -37,13 +45,13 @@ Future<String?> initializeWorkflowGit({
   final baseRef = (context.variables['BRANCH']?.trim().isNotEmpty ?? false) ? context.variables['BRANCH']!.trim() : '';
 
   try {
-    final result = await initializeGit(
-      runId: run.id,
-      projectId: projectId,
-      baseRef: baseRef,
-      perMapItem: requiresPerMapItemGitIsolation(definition, context),
-    );
-    context['_workflow.git.integration_branch'] = result.integrationBranch;
+    final perMapItem = requiresPerMapItemGitIsolation(definition, context);
+    final initialized = await repository.dispatch(run.id, 'initialize', [projectId, baseRef, perMapItem], (_) async {
+      final result = await initializeGit(runId: run.id, projectId: projectId, baseRef: baseRef, perMapItem: perMapItem);
+      return {'branch': result.integrationBranch, 'note': result.note};
+    });
+    final result = WorkflowEffectResult.initialize(initialized);
+    context[_integrationBranchKey] = result.integrationBranch;
     if (result.note != null && result.note!.isNotEmpty) {
       context['_workflow.git.note'] = result.note!;
     }
@@ -74,6 +82,7 @@ Future<WorkflowGitPublishResult> publishWorkBranch({
   required WorkflowTurnAdapter? turnAdapter,
   required String? Function(WorkflowRun run, WorkflowContext context) workflowProjectId,
   required String branch,
+  required WorkflowRunRepository repository,
   required bool pushOnly,
   WorkflowPullRequest? pullRequest,
 }) async {
@@ -97,14 +106,47 @@ Future<WorkflowGitPublishResult> publishWorkBranch({
   } else {
     _log.info("Workflow '${run.id}': ${pushOnly ? 'pushing' : 'publishing'} branch '$branch' for project '$projectId'");
     try {
-      result = await publish(
-        runId: run.id,
-        projectId: projectId,
-        branch: branch,
-        pullRequestBase: definition.variables.containsKey('BASE_BRANCH') ? context.variables['BASE_BRANCH'] : null,
-        pushOnly: pushOnly,
-        pullRequest: pullRequest,
+      final candidate = workflowApprovedCandidate((await repository.getById(run.id) ?? run).contextJson);
+      final pullRequestBase = definition.variables.containsKey('BASE_BRANCH') ? context.variables['BASE_BRANCH'] : null;
+      final saved = await repository.dispatch(
+        run.id,
+        'publish:$candidate',
+        [
+          projectId,
+          branch,
+          pullRequest?.title,
+          pullRequest?.body,
+          pullRequest?.handoff?.digest,
+          pullRequestBase,
+          pushOnly,
+          candidate,
+        ],
+        (_) async {
+          final result = await publish(
+            runId: run.id,
+            projectId: projectId,
+            branch: branch,
+            pullRequestBase: pullRequestBase,
+            pushOnly: pushOnly,
+            pullRequest: pullRequest,
+          );
+          return {
+            'status': result.status.name,
+            'branch': result.branch,
+            'remote': result.remote,
+            'prUrl': result.prUrl,
+            'error': result.error,
+            'heldPaths': result.heldPaths,
+            'heldCandidate': result.heldCandidate,
+            'heldDestination': result.heldDestination,
+            'heldWorktreePath': result.heldWorktreePath,
+            'warnings': result.warnings,
+          };
+        },
       );
+      result = WorkflowEffectResult.publish(saved);
+    } on WorkflowRunOwnershipLost {
+      rethrow;
     } catch (e, st) {
       _log.severe("Workflow '${run.id}': publish threw exception for branch '$branch'", e, st);
       result = failed('$e');
@@ -159,6 +201,7 @@ Future<String?> runDeterministicPublish({
       turnAdapter: turnAdapter,
       workflowProjectId: workflowProjectId,
       branch: branch,
+      repository: repository,
       pushOnly: false,
       pullRequest: pullRequest,
     );
@@ -186,6 +229,10 @@ Future<String?> runDeterministicPublish({
     if (result.status == WorkflowPublishStatus.failed) {
       _log.warning("Workflow '${run.id}': publish failed for branch '$branch': ${result.error ?? 'unknown error'}");
       return 'publish failed: ${result.error ?? 'unknown error'}';
+    }
+    if (result.status == WorkflowPublishStatus.unchanged) {
+      _log.info("Workflow '${run.id}': branch '$branch' changes nothing, so nothing was published");
+      return null;
     }
     _log.info(
       "Workflow '${run.id}': publish succeeded — branch '${result.branch}' pushed to '${result.remote}'"
@@ -243,7 +290,7 @@ Future<String?> runLocalEnding({
   required String workBranch,
 }) async {
   final baseRef = context.variables['BRANCH']?.trim() ?? '';
-  final integrationBranch = (context['_workflow.git.integration_branch'] as String?)?.trim() ?? '';
+  final integrationBranch = (context[_integrationBranchKey] as String?)?.trim() ?? '';
   final inline = integrationBranch.isEmpty && isInlineWorkflowRun(run);
   var branch = workBranch;
   if (inline && branch.isEmpty) context[workflowPublishLocalReasonKey] = workflowDetachedLocalReason;
@@ -251,15 +298,25 @@ Future<String?> runLocalEnding({
     final land = turnAdapter?.landWorkflowBranch;
     final String? keptReason;
     try {
-      keptReason = land == null
-          ? 'this runtime cannot move "$baseRef" forward to the result'
-          : (await land(
-              runId: run.id,
-              projectId: workflowProjectId(run, context) ?? '',
-              branch: branch,
-              baseRef: baseRef,
-              moveBase: integrationBranch.isNotEmpty,
-            )).keptReason;
+      if (land == null) {
+        keptReason = 'this runtime cannot move "$baseRef" forward to the result';
+      } else {
+        final projectId = workflowProjectId(run, context) ?? '';
+        final moveBase = integrationBranch.isNotEmpty;
+        final saved = await repository.dispatch(run.id, 'land', [projectId, branch, baseRef, moveBase], (_) async {
+          final result = await land(
+            runId: run.id,
+            projectId: projectId,
+            branch: branch,
+            baseRef: baseRef,
+            moveBase: moveBase,
+          );
+          return {'keptReason': result.keptReason};
+        });
+        keptReason = WorkflowEffectResult.land(saved).keptReason;
+      }
+    } on WorkflowRunOwnershipLost {
+      rethrow;
     } catch (e, st) {
       _log.severe("Workflow '${run.id}': local ending threw for branch '$branch'", e, st);
       return 'local ending failed: $e';
@@ -284,6 +341,7 @@ Future<String?> runLocalEnding({
 
 /// Cleans up workflow-owned git worktrees through the host adapter.
 Future<void> cleanupWorkflowGit({
+  required WorkflowRunRepository repository,
   required WorkflowRun run,
   required WorkflowTurnAdapter? turnAdapter,
   required bool preserveWorktrees,
@@ -293,7 +351,7 @@ Future<void> cleanupWorkflowGit({
   final projectId = workflowRunProjectId(run);
   if (projectId == null) return;
   try {
-    await cleanup(runId: run.id, projectId: projectId, status: run.status.name, preserveWorktrees: preserveWorktrees);
+    await repository.cleanupGit(run, projectId, preserveWorktrees, cleanup);
   } on WorkflowGitException catch (e, st) {
     _log.warning("Workflow '${run.id}' cleanup callback failed: $e", e, st);
   } on FormatException catch (e, st) {

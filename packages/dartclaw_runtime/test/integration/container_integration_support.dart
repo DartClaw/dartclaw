@@ -776,6 +776,7 @@ final class ContainerSurface {
 /// mode. Only those identifiers are normalized: a file one mode has and the
 /// other does not still fails a set comparison.
 String withoutRunIdentifiers(String name) => name
+    .replaceAll(RegExp(r'^sessions/\d+\.[0-9a-f]{64}\.key$'), 'sessions/<n>.<id>.key')
     .replaceAll(RegExp(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'), '<id>')
     .replaceAll(RegExp(r'\d+'), '<n>');
 

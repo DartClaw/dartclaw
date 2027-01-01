@@ -82,7 +82,7 @@ void registerSessionAttachmentRoutes(
     try {
       final lifetime = await sessionMutations.run(id, () async {
         if (await sessions.getSession(id) == null) return null;
-        return (await sessions.getConversationState(id)).lifetime;
+        return (await sessions.getConversationState(id, withRecords: false)).lifetime;
       });
       if (lifetime == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
       final parsed = await parseJsonObjectBody(request, maxBytes: _maxAttachmentJsonBytes);
@@ -93,7 +93,7 @@ void registerSessionAttachmentRoutes(
       return await sessionMutations.run(id, () async {
         final session = await sessions.getSession(id);
         if (session == null) return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
-        final state = await sessions.getConversationState(id);
+        final state = await sessions.getConversationState(id, withRecords: false);
         if (state.lifetime != lifetime) {
           return errorResponse(
             409,
@@ -111,6 +111,20 @@ void registerSessionAttachmentRoutes(
             return errorResponse(409, 'TEMPORARY_ENDING', 'Temporary conversation is ending');
           }
           processAttachments.put(id, attachment, bytes);
+        } else if (messages.conversations?.attachments case final store?) {
+          try {
+            await store.stage(
+              id,
+              attachment,
+              bytes,
+              expectedLifetime: lifetime,
+              afterWrite: failpoint == null ? null : (key) async => failpoint('attachment_data', key),
+            );
+          } on StateError catch (error) {
+            return errorResponse(409, 'UNRESOLVED_ATTACHMENT', error.message);
+          } on FileSystemException {
+            return errorResponse(503, 'ATTACHMENT_STORAGE_UNAVAILABLE', 'Attachment storage unavailable');
+          }
         } else {
           await writeStagedAttachment(
             p.join(messages.baseDir, id, 'attachments'),
@@ -148,7 +162,7 @@ void registerSessionAttachmentRoutes(
         if (session == null) {
           return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
         }
-        final state = await sessions.getConversationState(id);
+        final state = await sessions.getConversationState(id, withRecords: false);
         final claimed = state.submissions.any(
           (submission) => submission.attachments.any((attachment) => attachment.id == attachmentId),
         );
@@ -160,6 +174,12 @@ void registerSessionAttachmentRoutes(
         }
         if (session.retention == ConversationRetention.process) {
           if (!processAttachments.remove(id, attachmentId)) {
+            return errorResponse(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found');
+          }
+          return jsonResponse(200, {'status': 'removed', 'id': attachmentId});
+        }
+        if (messages.conversations?.attachments case final store?) {
+          if (!await store.discard(id, attachmentId, state.lifetime)) {
             return errorResponse(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found');
           }
           return jsonResponse(200, {'status': 'removed', 'id': attachmentId});

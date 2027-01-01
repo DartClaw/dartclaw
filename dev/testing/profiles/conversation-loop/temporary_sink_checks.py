@@ -69,13 +69,27 @@ def postgres_rows(query):
     return [json.loads(line) for line in completed.stdout.splitlines() if line]
 
 
-ordinary_dir = data_dir / 'sessions' / ordinary_id
-temporary_dir = data_dir / 'sessions' / temporary_id
-meta = text(ordinary_dir / 'meta.json')
-messages_path = ordinary_dir / 'messages.ndjson'
-messages = text(messages_path)
-message_rows = [json.loads(line) for line in messages.splitlines() if line.strip()]
-ordinary_message_ids = [row['id'] for row in message_rows if row.get('role') in ('user', 'assistant')]
+session_ids = {row['id'] for row in postgres_rows("SELECT json_build_object('id', id)::text FROM sessions")}
+message_rows = postgres_rows(
+    "SELECT json_build_object('session_id', session_id, 'id', id, 'role', role, 'content', content)::text "
+    'FROM messages ORDER BY session_id, cursor'
+)
+submissions = postgres_rows(
+    "SELECT json_build_object('session_id', session_id, 'submission_id', submission_id)::text "
+    'FROM conversation_attempts'
+)
+attachment_rows = postgres_rows(
+    "SELECT json_build_object('session_id', u.session_id, 'id', f.id, 'manifest', f.manifest)::text "
+    'FROM attachment_uses u JOIN attachment_files f ON f.id = u.attachment_id'
+)
+usage_keys = {
+    row['key']
+    for row in postgres_rows(
+        "SELECT json_build_object('key', key)::text FROM server_kv WHERE starts_with(key, 'session_cost:')"
+    )
+}
+ordinary_messages = [row for row in message_rows if row['session_id'] == ordinary_id]
+ordinary_message_ids = [row['id'] for row in ordinary_messages if row['role'] in ('user', 'assistant')]
 temporary_rows = json.loads(text(pathlib.Path(sys.argv[4]).parent / 'temporary-messages.json'))
 branch_session = json.loads(text(pathlib.Path(sys.argv[4]).parent / 'temporary-branch-session.json'))
 branch_rows = json.loads(text(pathlib.Path(sys.argv[4]).parent / 'temporary-branch-messages.json'))
@@ -86,13 +100,38 @@ temporary_message_ids = [
     if row.get('role') in ('user', 'assistant')
 ]
 
-require(ordinary_dir.is_dir() and ordinary_id in meta and not temporary_dir.exists(), 'session-meta', 'ordinary meta present; temporary directory absent')
-require('ORDINARY_TURN_CONTROL' in messages and not any(marker in tree_text(data_dir / 'sessions') for marker in temporary_markers), 'messages', 'ordinary transcript present; temporary transcript absent')
-require('conversationState' in meta and 'ordinary-replay-control' in meta, 'conversation-state', 'ordinary submission state persisted')
-attachments = tree_text(ordinary_dir / 'attachments')
-require('ORDINARY_ATTACHMENT_CONTROL' in attachments and 'ordinary-control.txt' in attachments, 'attachments', 'ordinary attachment bytes and metadata persisted')
-kv = text(data_dir / 'kv.json')
-require(f'session_cost:{ordinary_id}' in kv and f'session_cost:{temporary_id}' not in kv, 'usage-kv', 'ordinary usage key present; temporary key absent')
+require(ordinary_id in session_ids and not session_ids & temporary_session_ids, 'session-meta', 'ordinary session row present; temporary rows absent')
+require(
+    any('ORDINARY_TURN_CONTROL' in row['content'] for row in ordinary_messages)
+    and not any(marker in row['content'] for row in message_rows for marker in temporary_markers),
+    'messages',
+    'ordinary transcript present; temporary transcript absent',
+)
+require(
+    {'session_id': ordinary_id, 'submission_id': 'ordinary-replay-control'} in submissions
+    and all(row['session_id'] not in temporary_session_ids for row in submissions),
+    'conversation-state',
+    'ordinary submission persisted; temporary submissions absent',
+)
+attachment_files = data_dir / 'attachments'
+require(
+    any(
+        row['session_id'] == ordinary_id
+        and 'ordinary-control.txt' in row['manifest']
+        and 'ORDINARY_ATTACHMENT_CONTROL' in text(attachment_files / row['id'])
+        for row in attachment_rows
+    )
+    and all(row['session_id'] not in temporary_session_ids for row in attachment_rows)
+    and not any(marker in tree_text(attachment_files) for marker in temporary_markers),
+    'attachments',
+    'ordinary attachment bytes and metadata persisted; temporary attachments absent',
+)
+require(
+    f'session_cost:{ordinary_id}' in usage_keys
+    and not any(f'session_cost:{session_id}' in usage_keys for session_id in temporary_session_ids),
+    'usage-kv',
+    'ordinary usage key present; temporary keys absent',
+)
 
 if backend == 'postgres':
     lexical = postgres_rows(

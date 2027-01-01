@@ -41,7 +41,7 @@ final class AdmittedHistoryFixture {
       baseDir: root.path,
       retentionForSession: (id) async => (await sessions.getSession(id))?.retention,
     );
-    memory = MemoryFileService(baseDir: root.path);
+    memory = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: root.path));
     harness = FakeAgentHarness();
     TurnRunner makeRunner(FakeAgentHarness worker) => TurnRunner(
       harness: worker,
@@ -92,7 +92,7 @@ final class AdmittedHistoryFixture {
     await coordinator.dispose();
     await conversation.drain();
     await messages.dispose();
-    await memory.dispose();
+    await memory.corpusService.close();
   }
 
   Future<void> restart() async {

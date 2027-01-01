@@ -64,27 +64,6 @@
               <p class="pairing-hint">Scan this QR code with WhatsApp on your phone</p>
             </div>
 
-            <!-- Pairing code entry (hidden — TD-035: phone-number pairing not tested yet) -->
-            <div tl:if="${showPairingCode}">
-              <div class="pairing-or-divider">or</div>
-              <div class="pairing-qr-wrapper">
-                <form method="post" action="/whatsapp/pairing/code" class="pairing-code-form">
-                  <div class="pairing-code-row">
-                    <label class="sr-only" for="pairing-phone">Phone number</label>
-                    <input id="pairing-phone" type="tel" name="phone" class="pairing-input" placeholder="+1234567890" required="">
-                    <button type="submit" class="btn btn-primary">Link with Phone Number</button>
-                  </div>
-                </form>
-                <p class="pairing-hint-detail">Enter your phone number to get a pairing code, then enter the code in WhatsApp &gt; Linked Devices &gt; Link a Device.</p>
-
-                <div tl:if="${pairingCode}" class="pairing-code-display">
-                  Pairing code:
-                  <code tl:text="${pairingCode}">XXXX-XXXX</code>
-                  <span class="pairing-code-note text-xs text-overlay">Enter this code in WhatsApp</span>
-                </div>
-              </div>
-            </div>
-
             <div class="pairing-expiry-timer">Expires in <span class="pairing-countdown" data-dc-whatsapp-target="countdown">--:--</span></div>
 
             <!-- Lightweight poll: 204 while waiting, full page swap on connect. -->

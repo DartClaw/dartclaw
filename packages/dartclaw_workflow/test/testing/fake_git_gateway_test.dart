@@ -4,18 +4,11 @@ import 'package:test/test.dart';
 
 void main() {
   group('FakeGitGateway', () {
-    test('supports stash, checkout, merge, add, and commit round trip', () async {
+    test('supports checkout, merge, add, and commit round trip', () async {
       final fake = FakeGitGateway();
       fake.initWorktree('/repo', files: {'README.md': 'hello'});
 
       fake.addUntracked('/repo', 'notes.md', content: 'draft');
-      expect((await fake.status('/repo', projectDir: '/repo')).untracked, ['notes.md']);
-
-      expect(await fake.stashPush('/repo', projectDir: '/repo'), isTrue);
-      expect((await fake.status('/repo', projectDir: '/repo')).untracked, isEmpty);
-
-      await fake.stashPop('/repo', projectDir: '/repo');
-      expect(fake.stashPopAttempts, 1);
       expect((await fake.status('/repo', projectDir: '/repo')).untracked, ['notes.md']);
 
       await fake.add('/repo', ['notes.md'], projectDir: '/repo');

@@ -36,7 +36,7 @@ class WorkflowCommand extends Command<void> {
 
 List<Command<void>> workflowSubcommands({required bool standaloneOnly, WorkflowConnection? connection}) => [
   WorkflowListCommand(standaloneOnly: standaloneOnly),
-  WorkflowCleanupSkillsCommand(),
+  WorkflowCleanupSkillsCommand(standaloneOnly: standaloneOnly),
   WorkflowShowCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowRunCommand(standaloneOnly: standaloneOnly, connection: connection),
   WorkflowRunsCommand(standaloneOnly: standaloneOnly, connection: connection),

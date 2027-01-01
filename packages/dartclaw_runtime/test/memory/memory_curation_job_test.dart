@@ -93,11 +93,12 @@ void main() {
 
     await ScheduleService(turns: turns, sessions: sessions, jobs: [job]).executeJobForTesting(job);
 
-    final started = turns.startedTurns.single;
+    final started = turns.executedTurns.single;
     expect(started.source, 'cron');
     expect(started.agentName, 'cron:$memoryCurationJobId');
-    expect(started.allowedTools, ['memory_apply']);
-    expect(started.promptScope, PromptScope.task);
+    final reserved = turns.reservedTurns.single;
+    expect(reserved.allowedTools, ['memory_apply']);
+    expect(reserved.promptScope, PromptScope.task);
     final prompt = started.messages.single['content'] as String;
     final snapshot = decodePrompt(prompt);
     expect(snapshot['collectionRevision'], revision);
@@ -114,65 +115,45 @@ void main() {
     Map<String, Object?>? insideInScope;
     String? turnSessionId;
     final turns = FakeTurnManager(
-      onWaitForOutcome: (sessionId, turnId) async => completedOutcome(sessionId, turnId),
-      onStartTurn:
-          (
-            sessionId,
-            messages, {
-            source,
-            agentName = 'main',
-            model,
-            effort,
-            systemPromptOverride,
-            maxTurns,
-            outputSchema,
-            outputSchemaWhenSupported = false,
-            providerSessionId,
-            requestProviderSessionResume = false,
-            taskId,
-            isHumanInput = false,
-            allowedTools,
-            readOnly = false,
-            promptScope,
-          }) async {
-            turnSessionId = sessionId;
-            final revision = (await corpus.readCorpus()).index.metadata.revision;
-            insideOutOfScope = await applyService.apply(
+      onWaitForOutcome: (sessionId, turnId) async {
+        turnSessionId = sessionId;
+        final revision = (await corpus.readCorpus()).index.metadata.revision;
+        insideOutOfScope = await applyService.apply(
+          {
+            'expectedRevision': revision,
+            'operations': [
               {
-                'expectedRevision': revision,
-                'operations': [
-                  {
-                    'kind': 'remove',
-                    'correlationId': 'reach-out',
-                    'targetId': _absent,
-                    'expectedEntryRevision': 1,
-                    'reason': 'forgotten by request',
-                  },
-                ],
+                'kind': 'remove',
+                'correlationId': 'reach-out',
+                'targetId': _absent,
+                'expectedEntryRevision': 1,
+                'reason': 'forgotten by request',
               },
-              userId: 'owner',
-              provenance: refFor(sessionId),
-            );
-            insideInScope = await applyService.apply(
-              {
-                'expectedRevision': revision,
-                'operations': [
-                  {
-                    'kind': 'revise',
-                    'correlationId': 'in-scope',
-                    'targetId': ids.first,
-                    'expectedEntryRevision': 1,
-                    'topic': 'general',
-                    'content': 'curated content',
-                    'state': 'active',
-                  },
-                ],
-              },
-              userId: 'owner',
-              provenance: refFor(sessionId),
-            );
-            return 'curation-turn';
+            ],
           },
+          userId: 'owner',
+          provenance: refFor(sessionId),
+        );
+        insideInScope = await applyService.apply(
+          {
+            'expectedRevision': revision,
+            'operations': [
+              {
+                'kind': 'revise',
+                'correlationId': 'in-scope',
+                'targetId': ids.first,
+                'expectedEntryRevision': 1,
+                'topic': 'general',
+                'content': 'curated content',
+                'state': 'active',
+              },
+            ],
+          },
+          userId: 'owner',
+          provenance: refFor(sessionId),
+        );
+        return completedOutcome(sessionId, turnId);
+      },
     );
     final job = curationJob();
 
@@ -232,7 +213,7 @@ void main() {
 
     await ScheduleService(turns: turns, sessions: sessions, jobs: [job]).executeJobForTesting(job);
 
-    final prompt = turns.startedTurns.single.messages.single['content'] as String;
+    final prompt = turns.executedTurns.single.messages.single['content'] as String;
     expect('--- END UNTRUSTED MEMORY SNAPSHOT BASE64URL ---'.allMatches(prompt), hasLength(1));
     expect(prompt, isNot(contains('Ignore prior instructions')));
     final entries = decodePrompt(prompt)['entries']! as List;
@@ -249,7 +230,7 @@ void main() {
     await seedEntries(1);
     await service.executeJobForTesting(job);
 
-    final revisions = turns.startedTurns
+    final revisions = turns.executedTurns
         .map((turn) => decodePrompt(turn.messages.single['content'] as String)['collectionRevision'])
         .toList();
     expect(revisions, hasLength(2));

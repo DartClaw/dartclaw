@@ -49,8 +49,7 @@ harness:
       goose:
         binary: goose
         args: ["acp", "--with-builtin", "developer"]
-        container_isolation_required: true
-        container_profile: restricted
+        runs_unguarded_on_host: true
 knowledge:
   inbox:
     enabled: true
@@ -138,11 +137,9 @@ void main() {
             'scheduling',
             'onboarding',
             'workflow',
-            'usage',
             'container',
             'channels',
             'governance',
-            'features',
             'projects',
           },
         );
@@ -152,7 +149,7 @@ void main() {
         // `extensions` has no value equality, so `!=` between two parses of the
         // same file is always true — see the fitness allowlist for the record.
         expect(ConfigNotifier.sectionTiers, isNot(contains('extensions')));
-        expect(ConfigNotifier.sectionTiers, hasLength(28));
+        expect(ConfigNotifier.sectionTiers, hasLength(26));
       });
 
       test('the tier table is not mutable through its public view', () {

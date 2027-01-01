@@ -7,7 +7,8 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'scheduling.heartbeat.enabled',
     type: ConfigFieldType.bool_,
     mutability: ConfigMutability.live,
-    description: 'Run the periodic unattended turn. Off means nothing fires from the schedule.',
+    description:
+        'Run the periodic heartbeat turn. Off pauses only the heartbeat; every other scheduled job keeps firing.',
   ),
   'memory.max_bytes': FieldMeta(
     yamlPath: 'memory.max_bytes',
@@ -47,7 +48,7 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'agent.maxTurns',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Ceiling on assistant turns inside one exchange. Null leaves the harness default.',
+    description: 'Ceiling on assistant turns inside one exchange. Only Claude enforces it; Codex and ACP agents run without it, and startup warns when one is configured. Null leaves the harness default.',
     nullable: true,
     min: 1,
   ),
@@ -65,7 +66,10 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'tasks.artifactRetentionDays',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Days a finished task keeps its artifacts before maintenance deletes them. 0 keeps them indefinitely.',
+    description:
+        'Days a finished task keeps its artifacts before session maintenance deletes them. Deletion needs '
+        'sessions.maintenance.mode: enforce (the default, warn, only reports), and failed tasks are skipped. '
+        '0 keeps them indefinitely.',
     min: 0,
     max: 3650,
   ),
@@ -112,7 +116,8 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'tasks.worktree.baseRef',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Git ref a task worktree branches from.',
+    description:
+        'Git ref a task worktree of the _local project branches from. A configured project uses its own branch.',
   ),
   'tasks.worktree.stale_timeout_hours': FieldMeta(
     yamlPath: 'tasks.worktree.stale_timeout_hours',
@@ -120,8 +125,8 @@ const Map<String, FieldMeta> _agentFields = {
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
     description:
-        'Age in hours past which startup removes a task worktree whose task is missing or finished. Worktrees of '
-        'active tasks are kept.',
+        'Age in hours past which startup removes the worktree of a finished task. Worktrees of active tasks '
+        'and workflow runs, and those that match no task, are kept with a warning.',
     min: 1,
     max: 168,
   ),
@@ -165,7 +170,10 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'sessions.dmScope',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.live,
-    description: 'How direct messages map onto sessions: one shared, one per contact, or one per contact per channel.',
+    description:
+        'How direct messages map onto sessions: one shared, one per sender ID, or one per sender per channel. '
+        'per-contact matches the sender ID each app reports, so one person on two apps normally gets two '
+        'conversations.',
     allowedValues: ['shared', 'per-contact', 'per-channel-contact'],
   ),
   'sessions.group_scope': FieldMeta(
@@ -200,14 +208,6 @@ const Map<String, FieldMeta> _agentFields = {
     description: 'Cap on retained sessions, oldest pruned first. 0 means uncapped.',
     min: 0,
   ),
-  'sessions.maintenance.max_disk_mb': FieldMeta(
-    yamlPath: 'sessions.maintenance.max_disk_mb',
-    jsonKey: 'sessions.maintenance.maxDiskMb',
-    type: ConfigFieldType.int_,
-    mutability: ConfigMutability.restart,
-    description: 'Disk budget in megabytes for stored sessions. 0 means unbudgeted.',
-    min: 0,
-  ),
   'sessions.maintenance.cron_retention_hours': FieldMeta(
     yamlPath: 'sessions.maintenance.cron_retention_hours',
     jsonKey: 'sessions.maintenance.cronRetentionHours',
@@ -221,7 +221,9 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'sessions.maintenance.schedule',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Cron expression driving the automatic maintenance run. An empty string disables it.',
+    description:
+        'Cron expression driving the automatic maintenance run, which also removes old guard audit files and task '
+        'artifacts. disabled turns it off, as does an empty string in the YAML file.',
   ),
   'scheduling.mutation.approval': FieldMeta(
     yamlPath: 'scheduling.mutation.approval',
@@ -258,7 +260,7 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'context.maxResultBytes',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.reloadable,
-    description: 'Outer cap in bytes on every successful tool result the MCP endpoint returns. An oversized one arrives as head and tail around a truncation marker.',
+    description: 'Largest successful tool result in bytes that the MCP endpoint returns whole. A larger one is cut to at most its first and last 2 KiB around a truncation marker.',
     min: 1,
   ),
   'context.compact_instructions': FieldMeta(
@@ -540,7 +542,8 @@ const Map<String, FieldMeta> _agentFields = {
     mutability: ConfigMutability.restart,
     description:
         'Logical agents keyed by the id the session tools address them with. Each configured id receives the managed '
-        'workspace data_dir/agents/<id>/workspace; the built-in search agent is defined here too.',
+        'workspace data_dir/agents/<id>/workspace. The built-in search agent exists only while none is configured, '
+        'so list search as well to keep it.',
     entry: ObjectEntry(
       fields: {
         'description': EntryFieldMeta(
@@ -607,9 +610,11 @@ const Map<String, FieldMeta> _agentFields = {
     yamlPath: 'harness.acp.agents',
     jsonKey: 'harness.acp.agents',
     type: ConfigFieldType.objectMap,
+    providerKeyed: true,
     mutability: ConfigMutability.restart,
-    description: 'ACP provider identities keyed by id. Each registration defines a spawn and its security classification; ACP runs on the host only.',
+    description: 'ACP agents keyed by provider id. Each runs unguarded on the host and must say so.',
     entry: ObjectEntry(
+      requiredFields: ['binary', 'runs_unguarded_on_host'],
       fields: {
         'binary': EntryFieldMeta(
           type: ConfigFieldType.string,
@@ -619,41 +624,9 @@ const Map<String, FieldMeta> _agentFields = {
           type: ConfigFieldType.stringList,
           description: 'Arguments passed to the executable, e.g. the ACP subcommand and its builtins.',
         ),
-        'topology': EntryFieldMeta(
-          type: ConfigFieldType.enum_,
-          description: 'How the client reaches its model. Omitted means unverified, which claims no guard mediation.',
-          nullable: true,
-          allowedValues: ['direct', 'relay', 'unverified'],
-        ),
-        'model_provider': EntryFieldMeta(
-          type: ConfigFieldType.string,
-          description: 'Vendor whose model the client talks to. It selects validation and routing, never a credential.',
-          nullable: true,
-        ),
-        'verification': EntryFieldMeta(
-          type: ConfigFieldType.string,
-          description:
-              'Evidence backing a guard-mediation claim, e.g. startup_probe. Required once mediation is claimed.',
-          nullable: true,
-        ),
-        'requires_guard_mediation': EntryFieldMeta(
+        'runs_unguarded_on_host': EntryFieldMeta(
           type: ConfigFieldType.bool_,
-          description: 'Operator declaration that the guard chain sees this client tool calls. It demands a direct topology plus evidence.',
-        ),
-        'required_builtins': EntryFieldMeta(
-          type: ConfigFieldType.stringList,
-          description: 'Builtins the client must load, e.g. developer for a guarded Goose registration.',
-        ),
-        'container_isolation_required': EntryFieldMeta(
-          type: ConfigFieldType.bool_,
-          description:
-              'Demands a container, which ACP has no runnable execution for — a true here is refused at startup.',
-        ),
-        'container_profile': EntryFieldMeta(
-          type: ConfigFieldType.enum_,
-          description: 'Container posture the execution policy would resolve to. Leaving it set on a container-enabled deployment pins the agent to a refused policy.',
-          nullable: true,
-          allowedValues: ['restricted', 'workspace'],
+          description: 'Accepts that this agent runs directly on the host, where it can read or write any file, run any command and use the network outside DartClaw guards and containers. Required: startup is refused unless it is true.',
         ),
         'credential': EntryFieldMeta(
           type: ConfigFieldType.string,
@@ -669,9 +642,11 @@ const Map<String, FieldMeta> _agentFields = {
     yamlPath: 'providers',
     jsonKey: 'providers',
     type: ConfigFieldType.objectMap,
+    providerKeyed: true,
     mutability: ConfigMutability.restart,
     description: 'Harness providers keyed by id. Keys beyond the ones declared here are forwarded verbatim as provider-specific options.',
     entry: ObjectEntry(
+      isOpen: true,
       fields: {
         'executable': EntryFieldMeta(
           type: ConfigFieldType.string,
@@ -773,9 +748,7 @@ const Map<String, FieldMeta> _agentFields = {
     jsonKey: 'projects',
     type: ConfigFieldType.objectMap,
     mutability: ConfigMutability.restart,
-    description:
-        'Absolute directories a local-path project may live under. Empty bounds nothing, which is why it gates the API '
-        'flag. Read-only for the same reason: widening it through the API would lift its own bound.',
+    description: 'Projects tasks and workflows run against, keyed by id: a remote to clone or a local path.',
     entry: ObjectEntry(
       fields: {
         'name': EntryFieldMeta(
@@ -791,7 +764,8 @@ const Map<String, FieldMeta> _agentFields = {
         'localPath': EntryFieldMeta(
           type: ConfigFieldType.string,
           description:
-              'Existing checkout used directly. Must be absolute, free of traversal, inside the allowlist, and outside '
+              'Existing checkout used directly. A relative path resolves against the config file directory; an absolute '
+              'one must be free of traversal. The result must be inside the allowlist, when one is set, and outside '
               '`<data_dir>/workspace/` and every `<data_dir>/agents/<id>/workspace/`, which agents can write (a path '
               'there is skipped with a warning).',
           nullable: true,
@@ -812,7 +786,7 @@ const Map<String, FieldMeta> _agentFields = {
         'clone.strategy': EntryFieldMeta(
           type: ConfigFieldType.enum_,
           description: 'How much history is fetched. shallow is cheapest; full is needed for history-dependent work.',
-          allowedValues: ['shallow', 'full', 'sparse'],
+          allowedValues: ['shallow', 'full'],
         ),
         'pr.strategy': EntryFieldMeta(
           type: ConfigFieldType.enum_,
@@ -921,7 +895,9 @@ const Map<String, FieldMeta> _agentFields = {
         ),
         'schedule.type': EntryFieldMeta(
           type: ConfigFieldType.enum_,
-          description: 'Map form: which schedule kind the entry carries. Omitted inside a map means cron.',
+          description:
+              'Map form: which schedule kind the entry carries. Omitted inside a map means cron, the only kind a task '
+              'job supports.',
           allowedValues: ['cron', 'interval', 'once'],
         ),
         'schedule.expression': EntryFieldMeta(
@@ -967,12 +943,12 @@ const Map<String, FieldMeta> _agentFields = {
         ),
         'model': EntryFieldMeta(
           type: ConfigFieldType.string,
-          description: 'Model override for this job turn. Null inherits the primary lane setting.',
+          description: 'Model override for a prompt job turn. Null inherits the primary lane setting. A task job reads task.model instead.',
           nullable: true,
         ),
         'effort': EntryFieldMeta(
           type: ConfigFieldType.string,
-          description: 'Reasoning-effort override for this job turn. Null inherits the primary lane setting.',
+          description: 'Reasoning-effort override for a prompt job turn. Null inherits the primary lane setting. A task job reads task.effort instead.',
           nullable: true,
         ),
         'task': EntryFieldMeta(

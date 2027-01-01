@@ -6,7 +6,7 @@ integrate them. This document owns context **ids**, used by architecture/domain 
 [System Architecture](system-architecture.md); this map says where each context lives, not how packages depend on each
 other.
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 > **Contexts are linguistic boundaries, not packages.** DartClaw has 14 packages, one app and 15 contexts, mapped
 > many-to-many. `dartclaw_runtime` alone hosts eight contexts, while `dartclaw_core` hosts runtime fragments and the
@@ -64,7 +64,7 @@ unless noted.
 | `conversation-session` | Own conversation identity, retention, submissions, attempts, history, effective context, inbox state, and the rules deciding which conversation a message belongs to | Conversation & session routing | `dartclaw_core/lib/src/{storage,scoping}/`, `dartclaw_runtime/lib/src/{session,conversation,maintenance}/`, conversation API and web routes | Distinct lifecycle and snapshot authority, consumed by turn orchestration and projected into operator surfaces |
 | `channel-integration` | Normalize external messaging platforms into one inbound/outbound contract | Channel integration | `dartclaw_core/lib/src/channel/`, `dartclaw_{whatsapp,signal,google_chat,slack}/`, webhook and pairing routes in `dartclaw_runtime` | Naturally partitioned per platform behind one interface. A new platform adds an adapter, not context surface |
 | `task-review` | Run discrete reviewable units of work against a project checkout, with a git-backed review flow | Task & review lifecycle | `dartclaw_runtime/lib/src/{task,scheduling}/`, `dartclaw_core/lib/src/task/` | The largest context inside `dartclaw_runtime`. Absorbs scheduling, which is too thin to stand alone |
-| `workflow-orchestration` | Execute declarative multi-step pipelines deterministically, including git branch topology and conflict resolution | Workflow orchestration | `dartclaw_workflow/`, workflow glue and `improvement/` in `dartclaw_runtime`, `dartclaw_core/lib/src/improvement/`, workflow commands in `apps/dartclaw_cli` | Sized by its own vocabulary (Run, Step, Promotion, Story Branch), which shares almost no terms with `task-review` |
+| `workflow-orchestration` | Execute declarative multi-step pipelines deterministically, including git branch topology and conflict resolution | Workflow orchestration | `dartclaw_workflow/`, workflow glue and `improvement/` in `dartclaw_runtime`, workflow commands in `apps/dartclaw_cli` | Sized by its own vocabulary (Run, Step, Promotion, Story Branch), which shares almost no terms with `task-review` |
 | `knowledge-memory` | Retain, curate and synthesize durable knowledge; serve citation-backed context to agents | Durable knowledge & memory | `dartclaw_core/lib/src/{memory,search,knowledge,storage}/`, `dartclaw_search/`, `dartclaw_runtime/lib/src/{memory,knowledge}/`, `memory_handlers.dart` | Persistence and search contracts share a package with the corpus owners; the runtime owns curation and presentation |
 | `tool-surface` | Publish host-owned tools to provider binaries and consume external MCP servers under guard | (shared: guarding, knowledge) | `dartclaw_runtime/lib/src/mcp/` | Kept apart from `provider-mediation` because it is the mirror direction (host serves the provider) with its own trust boundary (ADR-039) |
 | `project-registry` | Manage the git checkouts that tasks and workflows execute against | Project & source control | `dartclaw_runtime/lib/src/project/`, `ProjectConfig` and `Project` in `dartclaw_kernel` | Small, but a shared upstream of two contexts. Folding it into either would hide a cross-context dependency |
@@ -158,7 +158,7 @@ carries the full disambiguation.
 | `turn-orchestration` | **Turn**, **Worker**, **Context** (context window vs. Workflow Context vs. Context Engine), Execution Lease, Execution Fingerprint, Logical Agent |
 | `runtime-governance` | **Budget** (governance daily tokens vs. workflow step budget), Emergency Control, Loop Detector |
 | `conversation-session` | **Session** (record vs. platform chat thread), **Waiting on you** (chats vs. work), Session Key, Session Scope, Cursor, Workspace Binding, Conversation Attempt, Effective Context, Attention Event, Action Availability, Temporary Conversation |
-| `channel-integration` | **Thread** (platform thread vs. Dart threading), **Message** (channel DTO vs. persisted record), Thread Binding, Sender Attribution |
+| `channel-integration` | **Thread** (platform thread vs. Dart threading), **Message** (channel DTO vs. persisted record), Run Thread, Sender Attribution |
 | `task-review` | **Merge** (task-to-main vs. workflow Promotion), **Waiting on you** (work vs. chats), Worktree, Task Project ID, Scheduled Job (not a Task), Review Feedback (written by tasks and gates alike) |
 | `workflow-orchestration` | **Context**, **Drain**, **Project** (Workflow Project vs. Task Project ID), Promotion Conflict, Serialize-remaining, Run Origin (tasks and runs alike) |
 | `knowledge-memory` | **Context Engine** (synthesis layer, explicitly not the turn context assembler), Canonical Memory Entry, Memory Locator, Search Index, citation packet |
@@ -178,7 +178,7 @@ Packages are the observed modules; contexts are the linguistic boundaries. Where
 |---|---|---|
 | `dartclaw_runtime` | `turn-orchestration`, `execution-isolation`, `task-review`, `tool-surface`, `operator-interface`, `observability-alerting`, `runtime-governance`, `project-registry` (+ parts of 4 more) | Eight contexts in one package with no intra-package boundary enforcement. The only structural signal is directory naming, and two directories are misnamed (D-2) |
 | `dartclaw_core` | Claude/Codex `provider-mediation`, `conversation-session`, `channel-integration` (interfaces), plus fragments of `turn-orchestration`, `task-review`, `knowledge-memory`, `observability-alerting`, `runtime-governance` | "Core" is a dependency-position name, not a context. Runtime contracts and the PostgreSQL persistence adapter share one owner where aggregate hydration requires it |
-| `dartclaw_acp` | ACP `provider-mediation` | Clean protocol-family owner: runtime, config parser, validation and registrar live together; the CLI composes it through the server's generic registrar seam |
+| `dartclaw_acp` | ACP `provider-mediation` | Clean protocol-family owner: runtime, config parser and registrar live together; the CLI composes it through the server's generic registrar seam |
 | `dartclaw_kernel` | shared kernel, `configuration-platform`, `guarding-audit` (partial) | One bottom-tier package for contracts consumed together; EventBus and runtime wiring stay above it |
 | `dartclaw_workflow` | `workflow-orchestration` | Clean 1:1, the only large context with its own package |
 | `dartclaw_bridge` | `execution-isolation` (wire contract) | Clean 1:1, and the strictest boundary in the repo (zero dependencies) |

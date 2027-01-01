@@ -99,13 +99,14 @@ no shared record and one audited refusal.
 ### Read decisions and research coverage
 
 Ask a question containing the entity name, including multiword names such as Northern Platform. Research retrieves up
-to eight graph facts in one database read. It admits the reader's labels before ranking and gives currently effective
-facts priority over other versions. Each request retrieves fresh sources.
+to eight graph facts in one database read. It admits the reader's labels before ranking and gives facts effective at
+the requested time priority over other versions. Each request retrieves fresh sources.
 
-Use `kg_query` to check which facts are effective now. Set `as_of` to check a past date or use `kg_timeline` to compare
-all visible versions. Research receives the graph's effective dates and invalidation timestamps. An imported proposal
-has a source time and remains third-party evidence. Check each conflict against its own source and date before acting
-on a decision.
+Use `kg_query` or `context_research` for current decisions. Set `as_of` to an ISO date or timestamp for a historical read.
+Use `kg_timeline` to compare all visible versions. Graph citations carry `valid_from` and, when recorded, `valid_to`
+and `invalidated_at`. Research omits claims citing a fact outside its effective interval. The validity end is inclusive.
+Invalidation takes effect at the recorded instant. For a third-party proposal, match its locator to the stored
+author and `sourceTime` in the packet’s `sourceList`.
 
 An empty result describes the sources available for that call. `no_sources_found` means there was no admitted
 synthesis input. `no_relevant_sources` means the supplied sources yielded no relevant statement. A nonempty
@@ -148,8 +149,14 @@ to a stored entry while DartClaw is stopped can also block reversal. The source 
 facts retain their own lifecycle.
 
 Reverse changes **before** clearing, archiving or deleting the source conversation. Those actions retire
-the review and its reversal data. Saved entries remain in **Memory → Overview**, where you can edit or remove
-them individually.
+an approved review and its reversal data. Saved entries remain in **Memory → Overview**, where you can edit or remove
+them individually. A reset that archives the conversation also expires the reversal, but keeps proposals still waiting for review. Check automatic archive
+and cleanup settings before relying on a later reversal.
+
+After an interrupted approval or reversal, check the original review. PostgreSQL stores the decision and the
+workspace journal proves whether the change took effect. If the result stays unknown, retain the operation ID
+and both stores. Other edits to that private workspace wait for recovery. A verified rollback lets you confirm
+the current preview again.
 
 If the reversal stops before reporting an outcome, reopen the applied review and check the same reversal. Its saved
 receipt and the current search readiness are separate. While search is catching up, exact memory reads and fresh chat

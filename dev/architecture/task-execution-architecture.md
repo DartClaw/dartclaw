@@ -4,7 +4,7 @@ How DartClaw creates, schedules, executes, reviews, and observes tasks: the task
 
 Execution allocation (`ExecutionCoordinator`) and the turn lifecycle (`TurnManager`/`TurnRunner`) belong to [Control Protocol](control-protocol.md); this document covers only how tasks use them. Workflow-owned tasks are summarized where they share the task path; the workflow engine is in [Workflow Architecture](workflow-architecture.md). For *using* tasks (creating them, review flow, budgets, scheduling examples) read [`docs/guide/tasks.md`](../../docs/guide/tasks.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -28,8 +28,8 @@ Design invariants:
 
 | Package | Task-related contents |
 |---|---|
-| `dartclaw_kernel` | `AgentExecution`, `WorkflowStepExecution`, `Project`/`PrConfig`/`ProjectStatus`, `TaskConfig`/`TaskBudgetConfig`, legacy-category refusals (`task_legacy_compatibility.dart`), `ScheduledTaskDefinition` |
-| `dartclaw_core` | `Task`, `TaskStatus`, `TaskArtifact`, `Goal`, `TaskEvent`/`TaskEventKind` (`lib/src/task/`); repositories (`storage/database_task_repository.dart`, `file_task_repository.dart`); `TaskEventService`, `TurnTraceService` (`storage/`); `TurnOutcome`, `ToolCallRecord`, `TurnTrace` (`turn/`); `ProjectService` interface |
+| `dartclaw_kernel` | `AgentExecution`, `WorkflowStepExecution`, `Project`/`PrConfig`/`ProjectStatus`, `TaskConfig`/`TaskBudgetConfig`, retired-category input refusals (`task_legacy_compatibility.dart`), `ScheduledTaskDefinition` |
+| `dartclaw_core` | `Task`, `TaskStatus`, `TaskArtifact`, `TaskEvent`/`TaskEventKind` (`lib/src/task/`); repositories (`storage/database_task_repository.dart`, `file_task_repository.dart`); `TaskEventService`, `TurnTraceService` (`storage/`); `TurnOutcome`, `ToolCallRecord`, `TurnTrace` (`turn/`); `ProjectService` interface |
 | `dartclaw_runtime` | `TaskService`, `TaskExecutor`, `TaskReviewService`, worktree/merge/push/PR services, `TaskBudgetPolicy`, observers (`lib/src/task/`); `ProjectServiceImpl` (`project/`); scheduling (`scheduling/`); wiring (`runtime/task_wiring.dart`) |
 
 The server stores tasks in PostgreSQL; a standalone (no-server) run stores them in `FileExecutionStore`. Both are behind the same repository interfaces. Schemas, the standalone checkpoint, and write safety are in [Data Model](data-model.md).
@@ -59,7 +59,7 @@ Keys starting with `_` are internal; `TaskCreationService` refuses them from cal
 
 ### 2.3 Execution declarations
 
-Worktree isolation, artifact collection, review routing, prompt scope, and security profile each come from their own declaration (`needsWorktree`, `reviewMode`, `securityProfile`, `readOnly`), not from a task "type". The legacy `tasks.type` column survives only for compatibility: new rows get a neutral placeholder, and pre-upgrade `research` rows or `coding` rows without a `needsWorktree` declaration are refused with migration guidance (`TaskLegacyRefusal`, failed non-retryably by the poller).
+Worktree isolation, artifact collection, review routing, prompt scope, and security profile each come from their own declaration (`needsWorktree`, `reviewMode`, `securityProfile`, `readOnly`), not from a task "type". The `tasks.type` column holds a neutral placeholder that nothing reads. Task and schedule input naming the retired `research` or `coding` category is refused with a message naming the declaration to use.
 
 Workflow-owned tasks (`task.workflowStepExecution != null`) share this path. Their authored step type stays on the `WorkflowStepExecution` row, and write intent is `configJson.readOnly`. They branch inside `_executeCore` (see [3.4](#34-execution-core)).
 
@@ -84,15 +84,25 @@ The figure and the table carry the same edges; a chip inside a box is an edge dr
 
 `TaskStatus.terminal` is true for `accepted`, `rejected`, `cancelled`, and `failed`, even though `failed` has a retry edge. `updateFields` refuses terminal tasks, so retry bookkeeping is written while the task is still `running`.
 
-The serving process holds the PostgreSQL interlock and moves orphaned `running` tasks to `interrupted` before channel admission or workflow recovery. The timeline records `restart` as the trigger. Checkout proves neither dispatch nor completion, so recovery leaves the completion time unset and never requeues the task. [Workflow recovery](workflow-architecture.md#55-crash-recovery) holds an affected run before dispatch. Headless clients leave server work alone.
+The installation writer calls `TaskEffects.reconcile` before intake on both open and session replacement.
+A running task without a dispatch claim becomes interrupted. A known turn receipt settles its status and execution
+through `TaskService` with trigger `restart`. An answer alone leaves a worker with a read-only or token limit held
+until a task receipt proves the applicable checks ran. An unconfirmed dispatch stays visible by operation ID and holds the
+task and its target. A confirmed attempt from the conversation owner can supply the original outcome.
+[Workflow recovery](workflow-architecture.md#55-crash-recovery) must clear the connected run before its child can advance.
+The bound checkout stays available while a Git or shell effect is outstanding.
+
+`TaskEffects.pending` and `inspect` expose the task, admitted version, target, phase, state and evidence revision.
+The operator opens `TaskEffects.offline` under the installation interlock to resolve an uncertain dispatch.
+Resolution compares those coordinates, records a receipt or evidence excluding late completion, and never dispatches.
+A version resolves competing edits to one task. The writer admission retires every old callback on session loss.
+Neither mechanism substitutes for the other.
 
 `cancelled → failed` exists for one case: a workflow turn failure that raced a dispose-cancel must win over the cancel. `TaskFailureHandler` checks the version at each retry write. Only `correctCancelled` allows a fresh read to correct a cancellation after a conflict. That correction never schedules a retry.
 
-### 2.5 TaskArtifact and Goal
+### 2.5 TaskArtifact
 
 `TaskArtifact` (`task_artifact.dart`) is a named output with `kind` in `diff`, `document`, `data`, `branch`, `pr` and a `path` that is a file path or, for `pr`/`branch` artifacts, a URL or branch name.
-
-`Goal` (`goal.dart`) groups tasks and may carry `maxTokens` as an inherited budget. `GoalService` allows two levels only (a parent may not itself have a parent) and renders goal context for the prompt: title and mission, plus the parent's, truncated to 800 characters.
 
 ### 2.6 Optimistic locking
 
@@ -124,13 +134,12 @@ Create and link of the `AgentExecution` row share one `ExecutionRepositoryTransa
 
 `TaskExecutor` (`task/task_executor.dart`, helpers in `task_executor_helpers.dart`) polls every `pollInterval` (2 s). One poll (`_pollOnceInner`), per queued task or pending revision in `createdAt` then `id` order:
 
-1. Fail legacy-category rows (`TaskLegacyRefusal`), non-retryably.
-2. `_prepareQueuedTask`: unknown project fails, `cloning` waits (task stays queued), `error` fails.
-3. Hydrate the `WorkflowStepExecution`; create the task session with `SessionKey.taskSession(taskId:)` (or continue `_continueSessionId`; a missing or archived session fails the task) and link it to the `AgentExecution`.
-4. Resolve provider (task, then `agent.provider`, then the primary runner's) and execution policy from `securityProfile` through `ExecutionPolicyResolver`; a policy refusal fails the task.
-5. `ExecutionCoordinator.acquire` with `ExecutionAdmission.failFast`. Capacity is taken first and admission second (daily budget, session lock, loop pre-check, rate window), so a full lane leaves no admission side effects. A `null` lease (provider lane full) leaves the task queued; `BusyTurnException` (global session cap) leaves it queued and ends the pass; `LoopDetectedException` and `BudgetExhaustedException` fail the task non-retryably; worker-creation failures record a `taskError` event once and leave it queued.
-6. `_checkout` conditionally moves queued work to running or claims a pending revision at its current version. A lost race releases the lease.
-7. Run `_executeCore` unawaited, tracked in `_activeExecutionTasks`; `finally` releases the lease.
+1. `_prepareQueuedTask`: unknown project fails, `cloning` waits (task stays queued), `error` fails.
+2. Hydrate the `WorkflowStepExecution`; create the task session with `SessionKey.taskSession(taskId:)` (or continue `_continueSessionId`; a missing or archived session fails the task) and link it to the `AgentExecution`.
+3. Resolve provider (task, then `agent.provider`, then the primary runner's) and execution policy from `securityProfile` through `ExecutionPolicyResolver`; a policy refusal fails the task.
+4. `ExecutionCoordinator.acquire` with `ExecutionAdmission.failFast`. Capacity is taken first and admission second (daily budget, session lock, loop pre-check, rate window), so a full lane leaves no admission side effects. A `null` lease (provider lane full) leaves the task queued; `BusyTurnException` (global session cap) leaves it queued and ends the pass; `LoopDetectedException` and `BudgetExhaustedException` fail the task non-retryably; worker-creation failures record a `taskError` event once and leave it queued.
+5. `_checkout` conditionally moves queued work to running or claims a pending revision at its current version. A lost race releases the lease.
+6. Run `_executeCore` unawaited, tracked in `_activeExecutionTasks`; `finally` releases the lease.
 
 `workflowOnly: true` (zero-server workflow runs) restricts polling to workflow-owned tasks. `stop()` stops the timer, cancels active tasks (transition to `cancelled`, then `cancelTurn`), and drains.
 
@@ -151,14 +160,14 @@ Tasks and workflow steps are polled, so they never block inside `acquire`. `Exec
 3. **Execution directory.** `taskExecutionDirectory`: worktree path, else the project clone for a project-bound task, else the execution's workspace directory, else the process working directory. This is the checkout choice only; it does not assign an agent workspace principal or grant memory or skills.
 4. **Preconditions.** `requiredInputPath` must exist; read-only tasks snapshot `git status`; the task session must exist and not be archived.
 5. **Pre-turn budget check** ([Budgets](#10-budgets)); a warning becomes a system message.
-6. **Prompt.** `_composePendingMessage`: retry context from `lastError` when `retryCount > 0`, or the push-back prompt when `pushBackComment` is set; then title, description, working directory, goal context, acceptance criteria.
+6. **Prompt.** `_composePendingMessage`: retry context from `lastError` when `retryCount > 0`, or the push-back prompt when `pushBackComment` is set; then title, description, working directory, acceptance criteria.
 7. **Workflow branch.** `WorkflowOneShotRunner` drives the initial prompt, follow-ups and optional no-tools finalizer on one leased worker through `StepTurnRunner`. It checks the budget before each prompt, records token usage and emits `WorkflowCliTurnProgressEvent`. It records the provider session ID when the harness returns one. Each turn calls `TaskExecutor._persistTrace` before advancing. Workflow turns record structured-output events and omit `tokenUpdate` and `toolCalled` events. [Finalizer and execution envelope](workflow-architecture.md#73-one-shot-execution-and-the-finalizer-envelope)
 8. **Turn (ordinary tasks).** Insert the user message and clear `pushBackComment`. A task-scoped `BehaviorFileService` is used for workflow workspaces and project-bound tasks. Prompt scope is `restricted` for the `restricted` container profile, otherwise `task`. Then `reserveAdmittedTurn` (agent name `task`), `executeTurn`, `waitForOutcome`, `waitForExecutionSettled`. Turn internals are in [Control Protocol §6.3](control-protocol.md#63-reserve-execute-settle).
 9. **Record.** Awaited: one `tokenUpdate` event and one `toolCalled` event per retained `ToolCallRecord`. Then `unawaited` trace persistence ([Turn Traces](#8-turn-traces)).
-10. **Settle a completed turn.** Fail if a read-only task mutated its checkout (compared against the step-4 snapshot, taken in the execution directory so a worktree task is checked in its worktree); skip if the task was cancelled meanwhile; collect artifacts and record `artifactCreated`; fail non-retryably if `outcome.totalTokens` exceeds the task's token budget; transition to the post-completion status; call `onAutoAccept` when it is set, the status is `review`, and the task is not workflow-owned (workflow git promotion owns publish and merge there).
+10. **Settle a completed turn.** Fail if a read-only task mutated its checkout (compared against the step-4 snapshot, taken in the execution directory so a worktree task is checked in its worktree); skip if the task was cancelled meanwhile; collect artifacts and record `artifactCreated`; fail non-retryably if `outcome.totalTokens` exceeds the task's token budget; then `_settleCompletion`, shared with the workflow branch, transitions to the post-completion status and decides whether to call `onAutoAccept`.
 11. **Settle a failed turn.** A loop detection on the outcome fails non-retryably; anything else is a retryable `turnFailure`.
 
-`tasks.completion_action: accept` wires `onAutoAccept` with trigger `auto_accept`. It takes the [accept flow](#62-accept-flow), so an execution-surface hold, merge conflict or push failure leaves the task in `review`.
+`TaskWiring` always supplies `onAutoAccept` (`buildAutoAcceptCallback`, trigger `auto_accept`), and `_settleCompletion` is the one place that decides to call it: the task reached `review`, no workflow owns it, and either `tasks.completion_action` is `accept` or its own `reviewMode: auto-accept` covers a worktree ([6.4](#64-review-mode)). The callback takes the [accept flow](#62-accept-flow), so an execution-surface hold, merge conflict or push failure leaves the task in `review`, and a thrown error is logged there.
 
 ### 3.5 Failure and retry
 
@@ -196,6 +205,12 @@ Tasks run through the same `TurnRunner` as every other surface; the runner is th
 
 ## 5. Worktrees and Git Delivery
 
+A task-owned checkout records the repository, path, branch and base commit before Git writes. Publication checks
+the registered checkout, symbolic branch, HEAD, clean index and working tree. A workspace artifact records its
+file ID, path and SHA-256 digest before copying. The writer publishes a matching reference under the admitted
+task version and verifies the digest on subsequent reads. Missing or edited contents leave a conflict for inspection.
+The workflow owns shared worktree bindings and promotion.
+
 Tasks with `needsWorktree: true` get a git worktree, a structured diff for review, and a merge or push on accept. Tasks without one run in the execution directory from 3.4 and collect modified files instead.
 
 ### 5.1 WorktreeManager
@@ -207,7 +222,7 @@ Tasks with `needsWorktree: true` get a git worktree, a structured diff for revie
 - **Attach mode** (`createBranch: false`, workflow-shared worktrees): checks out an existing local branch. When another worktree holds that branch, or the ref is no local branch, it cuts a `dartclaw/task-<taskId>` branch from the ref, because a detached `HEAD` leaves the commits made there to no branch-keeping rule. `WorktreeInfo.branch` names the branch checked out. With `ownBranchWhenHeld: false`, which the binder passes for a run's integration branch, a held branch is Git's refusal: a second branch would split the run's work.
 - Branch name `dartclaw/task-<taskId>`, suffixed `-2`…`-100` on collision. `create` first reconciles existing state (adopts a matching registered worktree, removes a mismatched one, prunes a dangling one).
 - `cleanup` attempts to remove the worktree and branch (warnings, no throw). Default non-force cleanup, including on cancel, keeps unmerged commits on the branch and uncommitted files in the task's worktree. After a successful local squash accept, `forceDeleteBranch` force-deletes only the exact `dartclaw/task-<taskId>` branch and skips other branch names on that path. `cleanupWorktree` passes this option through and deregisters the `TaskFileGuard` entry.
-- `detectStaleWorktrees` runs once at startup (`tasks.worktree.stale_timeout_hours`, default 24). A directory older than the threshold whose task is missing or terminal is reaped, unless its workflow run has not ended, or failed and left uncommitted changes there, or no task owns it and it holds uncommitted changes; one whose task is still active is left with a warning.
+- `detectStaleWorktrees` runs once at startup (`tasks.worktree.stale_timeout_hours`, default 24). A directory older than the threshold is reaped only when its task is found, terminal and not part of a workflow run. Any other stays with a warning that names its path: a run's worktrees (`wf-<token>`, or named after a step's task) may hold a paused run's only copy of its work, and that run's own terminal cleanup removes them.
 
 ### 5.2 TaskFileGuard
 
@@ -228,11 +243,13 @@ Tasks with `needsWorktree: true` get a git worktree, a structured diff for revie
 
 `task/merge_executor.dart`, operating on the server's own checkout through `WorkflowGitPort`:
 
-1. `_assertPreMergeInvariants`: clean index, no untracked files that overlap the stash, and, when `expectedBaseSha` is given, an unmoved target. Violations throw `PreMergeInvariantException`.
-2. Record `HEAD` and branch, stash local changes, check out the base ref.
+1. Check that the merge can run: no uncommitted change to a tracked file, an unmoved target when `expectedBaseSha` is given, and no untracked file, ignored ones included (Git replaces those without asking), where the checkout of the base ref or the merge would write. A violation throws `PreMergeInvariantException` with the repository untouched.
+2. Record `HEAD` and branch, check out the base ref. If Git refuses this or the merge without a content conflict, the same exception carries Git's message.
 3. Squash (default: `merge --squash` then commit `task(<id>): <title>`) or merge commit (`--no-ff`), per `tasks.worktree.merge_strategy`.
 4. On conflict: collect the conflicting files, restore (`reset --hard HEAD` after squash, `merge --abort` otherwise), return `MergeConflict`.
-5. Always restore the original branch or detached `HEAD` and pop the stash; a stash pop that collides with untracked files the merge produced resets and drops the stash.
+5. Always restore the original branch or detached `HEAD`. Nothing is stashed, so untracked files never move.
+
+`TaskReviewService` turns `PreMergeInvariantException` into a failed review action that carries its detail, releases the merge claim, and leaves the task in review. Workflow promotion commits both sides' pending files before it merges, so two map items that generate the same file meet as an ordinary merge conflict.
 
 ### 5.5 RemotePushService and PrCreator (external projects)
 
@@ -243,8 +260,6 @@ Credentials are referenced, never copied: a project stores `credentialsRef`, and
 `PrCreator.create` calls the GitHub REST API directly: `POST /repos/{owner}/{repo}/pulls` (title from the task, body from description, acceptance criteria and any notes, base `project.defaultBranch` for a task and the [Pull-Request Base](workflow-architecture.md#105-publish-artifact-auto-commit-and-cleanup) for a workflow run, `draft` from `project.pr`), then `POST …/issues/{n}/labels` for `project.pr.labels`. It returns `PrCreated`, or `PrCreationFailed` for an incompatible credential, non-GitHub remote, missing token, or API error. A label failure after the PR exists still reports `PrCreationFailed` and names the PR URL.
 
 A workflow pull request from an AndThen `pull-request.json` handoff carries attachments, which the REST API cannot upload. After the labels, `uploadPullRequestAttachments` (`pr_attachment_upload.dart`) stages the final body and copies of the attachments at their relative paths in a fresh host temp directory. It checks each copy against the approved digest and checks `gh --version` for 2.99 or later, then runs `gh pr edit <n> --repo github.com/{owner}/{repo} --body-file <it> --attach <path>#<alt>` there through `SafeProcess`, with the token in `GH_TOKEN` and `GH_HOST=github.com`. It removes the temp directory after the attempt. `gh` missing, older or failing leaves the PR in place: the files still referenced by path in the PR body (re-read after a failed `gh`) are unlinked with `PATCH …/pulls/{n}`, and each becomes a warning on `PrCreated`, as does a handoff `head` other than the PR's.
-
-`PrCreator.readPullRequestState` reads one PR for the improvement inbox: it parses `https://github.com/{owner}/{repo}/pull/{n}` and sends `GET /repos/{owner}/{repo}/pulls/{n}` with the headers `create` sends and the project's token, checked by the same rule. 200 with `merged: true` reads `PullRequestStateRead('merged')`, with `state: closed` `closed`, with `state: open` `open`; 404, or a URL that is no github.com pull request URL, reads `not_found`, the latter with no request. A missing or unusable credential (no request), 401, 403, any other status, a malformed body, a connection error or the read timeout (5 seconds, a constructor parameter, applied to the connection and each response step) read `PullRequestStateUnavailable`, so the caller keeps the last known state.
 
 ---
 
@@ -280,7 +295,13 @@ The HTTP route refuses any other `surface` value with 400 `INVALID_INPUT` before
 
 Before delivery or any commit sweep, `TaskReviewService` checks automatic accepts for non-workflow-owned task worktrees. The triggers are `auto_accept` and `agent_tool` (from `task_review`). An [execution-surface change](../../docs/guide/tasks.md#review-workflow), including an added or changed symlink, returns `ReviewExecutionSurfaceHold` and keeps the task in `review`. The task's detail and API read the paths from `configJson._executionSurfaceHold.paths`. A person's accept (`user` or `channel`) clears the hold and proceeds to delivery. Host commit sweeps in agent worktrees run with Git hooks disabled.
 
-Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, a failed transition, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. Both paths clean the worktree only after the transition commits, because Git side effects cannot roll back with it: a retried accept merges again (an already-merged squash commits nothing and counts as success) or pushes the same branch again and keeps the pull request URL the earlier attempt stored instead of requesting another.
+Which path runs is decided by `taskTargetsExternalProject(task)`: `taskProjectId` is non-null and not `_local`. A merge conflict returns `ReviewMergeConflict` (HTTP 409 `MERGE_CONFLICT`); no diff, a push or PR failure, missing merge or push infrastructure, a failed transition, or a concurrent modification returns `ReviewActionFailed` (HTTP 500 `INTERNAL_ERROR`). Both leave the task in `review`. Both paths first commit what the agent left uncommitted in the worktree as `task(<id>): <title>`, and clean the worktree only after the transition commits.
+
+For hosted tasks, the reviewed version owns a separate claim before each local merge, pinned remote push and PR
+request. The claim carries the revision, target and review intent. A successful response survives failure of the
+following status transaction. Recovery reuses the saved feedback and receipt. After a confirmed push, a review
+can continue at the PR step for that same commit and destination. The PR creator records the URL before applying
+labels. A missing response leaves the claim unresolved even when a remote read currently finds nothing.
 
 ### 6.3 Push-back
 
@@ -295,8 +316,9 @@ The worktree stays attached.
   conversation. After reserving its own turn, the revision rechecks running status, task version and channel
   authority. It uses the original Reader and agent binding and runs as delegated work without a human sender.
   Cancellation stops only the reserved turn and blocks unsent replies even if the session has moved on.
-  `TaskReviewService` returns the same version to `review` on completion or marks it `interrupted` if dispatch
-  or the turn fails. A failed or refused post logs a body-free delivery warning separately.
+  A completed revision commits `review` before the reply is sent. An interrupted or refused turn leaves
+  `interrupted` with no post. The existing channel delivery owner handles transport outcomes independently.
+  The original grant is checked again after reservation and at delivery.
 
 ### 6.4 Review mode
 
@@ -304,11 +326,11 @@ The worktree stays attached.
 
 | Mode | Status after completion |
 |---|---|
-| `auto-accept` | `accepted` |
+| `auto-accept` | `review`, then an automatic accept, if `needsWorktree` and no workflow owns the task; else `accepted` |
 | `worktree-only` | `review` if `needsWorktree`, else `accepted` |
 | `mandatory`, absent, or unknown | `review` |
 
-`reviewMode: auto-accept` settles the task status without Git delivery. A post-completion `accepted` commits a `system` `accept` row in the same transition, so every workflow child task (always `auto-accept`) records one row per run carrying its run id; a row that cannot be written fails the transition and the executor's failure handling takes the task, with the error in its summary. For tasks arriving in `review`, `tasks.completion_action: accept` attempts automatic delivery through `TaskReviewService`. Workflow-owned Git tasks deliver through workflow promotion or publish.
+A worktree's changes reach the base branch or remote only through the [accept flow](#62-accept-flow), so a worktree task with its own `reviewMode: auto-accept` enters `review` and is accepted from there whatever `tasks.completion_action` says. A restart between the turn and that accept leaves it in `review` for a person. A post-completion `accepted` has no Git work of its own to deliver. It commits a `system` `accept` row in the same transition, so every workflow child task (always `auto-accept`) records one row per run carrying its run id; a row that cannot be written fails the transition and the executor's failure handling takes the task, with the error in its summary. `tasks.completion_action: accept` attempts the same automatic delivery for every task arriving in `review`. Workflow-owned Git tasks deliver through workflow promotion or publish.
 
 ---
 
@@ -325,11 +347,9 @@ The worktree stays attached.
 | `tokenUpdate` | `inputTokens`, `outputTokens`, `tokenUsageComplete`, `cacheReadTokens?`, `cacheWriteTokens?` | after an ordinary task turn |
 | `artifactCreated` | `name`, `kind` | artifact collection |
 | `pushBack` | `comment` | review push-back |
-| `taskError` | `message` | failure or provider-unavailable (`'error'` is the legacy name) |
+| `taskError` | `message` | failure or provider-unavailable |
 | `compaction` | `trigger`, `sessionId`, `preTokens?` | context compaction in the task's session |
 | `structuredOutputFinalizerUsed`, `…ValidationFailed`, `…FallbackUsed` | `stepId`, `outputKey`, reason | workflow structured-output finalization |
-
-`structuredOutputInlineUsed` is retained only so historical rows still parse; nothing produces it.
 
 ### 7.2 Persistence and recorder
 
@@ -394,7 +414,7 @@ One engine, two scopes. `BudgetEngine` (`governance/budget_engine.dart`) owns th
 
 ### 10.1 Per-task scope
 
-`TaskBudgetPolicy` (`task/task_budget_policy.dart`) resolves the limit through the five-rung ladder in the figure (`resolveTokenBudget`, first positive value wins). The figure marks the two rungs the post-turn check does not see as `not post-turn` (see Known divergence below).
+`TaskBudgetPolicy` (`task/task_budget_policy.dart`) resolves the limit through the four-rung ladder in the figure (`resolveTokenBudget`, first positive value wins). The figure marks the rung the post-turn check does not see as `not post-turn` (see Known divergence below).
 
 `checkBudget` runs before each turn (and before each workflow prompt). It reads cumulative session cost from `KvService` (`session_cost:<sessionId>`, written only for durable sessions; no reading counts as under budget):
 
@@ -402,7 +422,7 @@ One engine, two scopes. `BudgetEngine` (`governance/budget_engine.dart`) owns th
 - At 100%: writes a `budget-exceeded` artifact and fails the task non-retryably. A terminal breach does not consume the warn-once cell.
 - Any exception: proceeds. The fail-open wrapper lives here, not in the engine, because the daily scope shares the engine and must not fail open.
 
-**Known divergence.** `TaskConfigView.tokenBudget` stops before `Goal.maxTokens` and the config default, and `TaskExecutor` uses it for the post-turn overrun check. A task budgeted only by its goal or the config default is therefore checked before a turn but not after it. Three display-only readers are shorter still and read `configJson` alone: `TaskProgressTracker._resolveTokenBudget`, `server.dart` (progress seeding), and `web/pages/tasks_page.dart`. Add no further truncated copy. Unifying the post-turn check changes behavior (goal-budgeted tasks that complete today would start failing) and needs its own decision.
+**Known divergence.** `TaskConfigView.tokenBudget` stops before the config default, and `TaskExecutor` uses it for the post-turn overrun check. A task budgeted only by the config default is therefore checked before a turn but not after it. Three display-only readers are shorter still and read `configJson` alone: `TaskProgressTracker._resolveTokenBudget`, `server.dart` (progress seeding), and `web/pages/tasks_page.dart`. Add no further truncated copy. Unifying the post-turn check changes behavior (default-budgeted tasks that complete today would start failing) and needs its own decision.
 
 ### 10.2 Global daily scope
 

@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, TaskRepository;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ProviderAuthPreflight,
@@ -14,7 +14,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowContext,
         WorkflowPreflightException,
         WorkflowRun,
-        WorkflowRunRepository,
         WorkflowStep,
         WorkflowTaskType,
         resolveEffectiveStepConfig,
@@ -101,13 +100,6 @@ class StandaloneLifecycleSession {
 /// mapping so engine guard violations (and stale-`running` resumes) never
 /// surface a stack trace.
 abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedCommand {
-  final DatabaseBackendFactory? taskBackendFactory;
-  final bool taskBackendIsPrepared;
-  final TaskRepository Function(DatabaseBackend)? taskRepositoryFactory;
-  final WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory;
-  final AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory;
-  final WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory;
-  final ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory;
   final HarnessFactory? harnessFactory;
   final Map<String, String>? environment;
   final Stream<void> Function() interrupts;
@@ -124,13 +116,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
     super.connection,
     super.writeLine,
     super.exitFn,
-    this.taskBackendFactory,
-    this.taskBackendIsPrepared = false,
-    this.taskRepositoryFactory,
-    this.workflowRunRepositoryFactory,
-    this.agentExecutionRepositoryFactory,
-    this.workflowStepExecutionRepositoryFactory,
-    this.executionRepositoryTransactorFactory,
     this.harnessFactory,
     this.environment,
     super.stderrLine,
@@ -224,13 +209,6 @@ abstract class StandaloneWorkflowLifecycleCommand extends WorkflowConnectedComma
         dataDir: dataDir,
         environment: env,
         harnessFactory: harnessFactory ?? HarnessFactory(),
-        taskBackendFactory: taskBackendFactory,
-        taskBackendIsPrepared: taskBackendIsPrepared,
-        taskRepositoryFactory: taskRepositoryFactory,
-        workflowRunRepositoryFactory: workflowRunRepositoryFactory,
-        agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
-        workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
-        executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
         stderrLine: stderrLine,
         exitFn: exitStandaloneAfterCleanup,
         skillIntrospector: skillIntrospector,

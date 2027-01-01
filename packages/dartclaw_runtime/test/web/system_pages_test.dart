@@ -1,10 +1,9 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show ImprovementProposalRepository, SessionService;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DatabaseBackend;
+import 'package:dartclaw_core/dartclaw_core.dart' show SessionService;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/dashboard_page.dart' show DashboardNavigationExclusion, DashboardPage;
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/run_metrics_page.dart';
-import 'package:dartclaw_runtime/src/improvement/improvement_inbox.dart';
-import 'package:dartclaw_runtime/src/web/pages/improvements_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/runs_page.dart';
 import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
@@ -21,9 +20,9 @@ void main() {
     test('defaults register the functional pages without duplicating the Knowledge timeline in nav', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(registry);
+      registerSystemDashboardPages(registry, hasTaskService: true);
 
-      expect(registry.pages, hasLength(7));
+      expect(registry.pages, hasLength(8));
       expect(_labels(registry), ['Health', 'Settings', 'Memory', 'Knowledge', 'Scheduling', 'Runs']);
       expect(_labels(registry), isNot(contains('Timeline')));
       expect(registry.resolve('/knowledge/timeline'), isNotNull);
@@ -33,25 +32,18 @@ void main() {
     test('all flags false keep Settings and knowledge pages', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(
-        registry,
-        showHealth: false,
-        showMemory: false,
-        showScheduling: false,
-        showTasks: false,
-      );
+      registerSystemDashboardPages(registry, showHealth: false, showMemory: false, showScheduling: false);
 
       expect(registry.pages, hasLength(3));
       expect(_labels(registry), ['Settings', 'Knowledge']);
     });
 
-    test('S12 the task pages register wherever the task service exists, shown or hidden, and never in nav', () {
-      for (final showTasks in const [true, false]) {
-        final registry = PageRegistry();
-        registerSystemDashboardPages(registry, showTasks: showTasks, hasTaskService: true);
-        expect(registry.resolve('/tasks'), isA<TasksPage>(), reason: 'showTasks=$showTasks');
-        expect(_labels(registry), isNot(contains('Tasks')), reason: 'showTasks=$showTasks');
-      }
+    test('S12 the task pages and New task come with the task service, and Tasks is never in nav', () async {
+      final registry = PageRegistry();
+      registerSystemDashboardPages(registry, hasTaskService: true);
+      expect(registry.resolve('/tasks'), isA<TasksPage>());
+      expect(await _render(registry.resolve('/runs')!), contains('hx-get="/tasks/new"'));
+      expect(_labels(registry), isNot(contains('Tasks')));
 
       final withoutService = PageRegistry();
       registerSystemDashboardPages(withoutService, hasTaskService: false);
@@ -61,12 +53,7 @@ void main() {
     test('S03 the Work group follows the visibility flags, with no Tasks entry under any of them', () {
       List<String> work({required bool showTasks, required bool showWorkflows}) {
         final registry = PageRegistry();
-        registerSystemDashboardPages(
-          registry,
-          showTasks: showTasks,
-          hasTaskService: true,
-          showWorkflows: showWorkflows,
-        );
+        registerSystemDashboardPages(registry, hasTaskService: showTasks, showWorkflows: showWorkflows);
         final items = registry.navItems(activePage: '');
         expect(items.map((item) => item.label), isNot(contains('Tasks')));
         return [
@@ -80,47 +67,10 @@ void main() {
       expect(work(showTasks: false, showWorkflows: false), isEmpty);
     });
 
-    test('S11 Improvements follows Workflows in the Work group wherever the inbox and the workflow service exist', () {
-      final inbox = ImprovementInbox(proposals: ImprovementProposalRepository(_NoBackend()), pullRequests: PrCreator());
-      PageRegistry registered({required ImprovementInbox? improvementInbox, required bool showWorkflows}) {
-        final registry = PageRegistry();
-        registerSystemDashboardPages(
-          registry,
-          hasTaskService: true,
-          showWorkflows: showWorkflows,
-          improvementInbox: improvementInbox,
-        );
-        return registry;
-      }
-
-      final shown = registered(improvementInbox: inbox, showWorkflows: true);
-      expect(
-        [
-          for (final item in shown.navItems(activePage: ''))
-            if (item.navGroup == 'work') item.label,
-        ],
-        ['Runs', 'Workflows', 'Improvements'],
-      );
-      final page = shown.resolve('/improvements');
-      expect(page, isA<ImprovementsPage>());
-      expect(page!.declaredRoutes.map((route) => '${route.method} ${route.path}'), [
-        'GET /improvements/<id>',
-        'POST /improvements/<id>/filed',
-        'POST /improvements/<id>/applied',
-        'POST /improvements/<id>/dismiss',
-      ]);
-
-      for (final (improvementInbox, showWorkflows) in [(null, true), (inbox, false)]) {
-        final registry = registered(improvementInbox: improvementInbox, showWorkflows: showWorkflows);
-        expect(registry.resolve('/improvements'), isNull, reason: 'inbox=$improvementInbox workflows=$showWorkflows');
-        expect(_labels(registry), isNot(contains('Improvements')));
-      }
-    });
-
     test('showHealth false and showMemory false keep Settings, knowledge pages, Scheduling, and Runs', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(registry, showHealth: false, showMemory: false);
+      registerSystemDashboardPages(registry, showHealth: false, showMemory: false, hasTaskService: true);
 
       expect(_labels(registry), containsAll(<String>['Settings', 'Knowledge', 'Scheduling', 'Runs']));
       expect(_labels(registry), isNot(contains('Health')));
@@ -129,17 +79,17 @@ void main() {
 
     test('Runs is registered with tasks shown or with only workflows, and absent with neither', () async {
       final withTasks = PageRegistry();
-      registerSystemDashboardPages(withTasks);
+      registerSystemDashboardPages(withTasks, hasTaskService: true);
       expect(withTasks.resolve('/runs'), isA<RunsPage>());
 
       final workflowsOnly = PageRegistry();
-      registerSystemDashboardPages(workflowsOnly, showTasks: false, showWorkflows: true);
+      registerSystemDashboardPages(workflowsOnly, showWorkflows: true);
       expect(workflowsOnly.resolve('/runs'), isA<RunsPage>());
       expect(await _render(withTasks.resolve('/runs')!), contains('hx-get="/tasks/new"'));
       expect(await _render(workflowsOnly.resolve('/runs')!), isNot(contains('/tasks/new')));
 
       final neither = PageRegistry();
-      registerSystemDashboardPages(neither, showTasks: false);
+      registerSystemDashboardPages(neither);
       expect(neither.resolve('/runs'), isNull);
     });
 
@@ -149,21 +99,21 @@ void main() {
         final query = _StubRunMetricsQuery();
 
         final withQuery = PageRegistry();
-        registerSystemDashboardPages(withQuery, runMetrics: query);
+        registerSystemDashboardPages(withQuery, hasTaskService: true, runMetrics: query);
         expect(withQuery.resolve('/runs/metrics'), isA<RunMetricsPage>());
         expect(await _render(withQuery.resolve('/runs')!), contains('aria-label="Runs views"'));
 
         final workflowsOnly = PageRegistry();
-        registerSystemDashboardPages(workflowsOnly, showTasks: false, showWorkflows: true, runMetrics: query);
+        registerSystemDashboardPages(workflowsOnly, showWorkflows: true, runMetrics: query);
         expect(workflowsOnly.resolve('/runs/metrics'), isA<RunMetricsPage>());
 
         final withoutQuery = PageRegistry();
-        registerSystemDashboardPages(withoutQuery);
+        registerSystemDashboardPages(withoutQuery, hasTaskService: true);
         expect(withoutQuery.resolve('/runs/metrics'), isNull);
         expect(await _render(withoutQuery.resolve('/runs')!), isNot(contains('aria-label="Runs views"')));
 
         final neither = PageRegistry();
-        registerSystemDashboardPages(neither, showTasks: false, runMetrics: query);
+        registerSystemDashboardPages(neither, runMetrics: query);
         expect(neither.resolve('/runs'), isNull);
         expect(neither.resolve('/runs/metrics'), isNull);
       },
@@ -199,13 +149,7 @@ void main() {
     test('knowledge parent and timeline routes coexist while exact duplicate collides', () {
       final registry = PageRegistry();
 
-      registerSystemDashboardPages(
-        registry,
-        showHealth: false,
-        showMemory: false,
-        showScheduling: false,
-        showTasks: false,
-      );
+      registerSystemDashboardPages(registry, showHealth: false, showMemory: false, showScheduling: false);
 
       expect(registry.resolve('/knowledge'), isNotNull);
       expect(registry.resolve('/knowledge/research'), isNull);
@@ -215,9 +159,9 @@ void main() {
 
     test('Settings is always present', () {
       final combinations = <Map<String, bool>>[
-        {'showHealth': false, 'showMemory': false, 'showScheduling': false, 'showTasks': false},
-        {'showHealth': false, 'showMemory': true, 'showScheduling': false, 'showTasks': true},
-        {'showHealth': true, 'showMemory': false, 'showScheduling': true, 'showTasks': false},
+        {'showHealth': false, 'showMemory': false, 'showScheduling': false, 'hasTaskService': false},
+        {'showHealth': false, 'showMemory': true, 'showScheduling': false, 'hasTaskService': true},
+        {'showHealth': true, 'showMemory': false, 'showScheduling': true, 'hasTaskService': false},
       ];
 
       for (final flags in combinations) {
@@ -228,7 +172,7 @@ void main() {
           showHealth: flags['showHealth']!,
           showMemory: flags['showMemory']!,
           showScheduling: flags['showScheduling']!,
-          showTasks: flags['showTasks']!,
+          hasTaskService: flags['hasTaskService']!,
         );
 
         expect(_labels(registry), contains('Settings'));
@@ -275,7 +219,3 @@ class _StubSessionService implements SessionService {
 }
 
 /// Registration never touches the backend; any call is a test bug.
-final class _NoBackend implements DatabaseBackend {
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('registration read the proposal backend');
-}

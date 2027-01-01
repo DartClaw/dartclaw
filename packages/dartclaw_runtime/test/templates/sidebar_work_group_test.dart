@@ -1,4 +1,6 @@
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/dashboard_page.dart' show DashboardPage;
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/system_pages.dart';
 import 'package:shelf/shelf.dart';
@@ -19,7 +21,7 @@ void main() {
     void Function(PageRegistry registry)? extend,
   }) {
     final registry = PageRegistry();
-    registerSystemDashboardPages(registry, showTasks: showTasks, hasTaskService: true, showWorkflows: showWorkflows);
+    registerSystemDashboardPages(registry, hasTaskService: showTasks, showWorkflows: showWorkflows);
     extend?.call(registry);
     return registry.navItems(activePage: activePage);
   }
@@ -93,24 +95,10 @@ void main() {
     expect(neither, contains('<details class="sidebar-system-menu">'));
   });
 
-  test('S04 a page registered in the work group follows Waiting on you; another group renders under Extensions', () {
-    final html = rail(
-      registeredNav(
-        extend: (registry) => registry
-          ..register(_Page('/improvements', 'Improvements', 'work'))
-          ..register(_Page('/reports', 'Reports', 'reports')),
-      ),
-    );
+  test('S04 a page registered in the work group follows Waiting on you', () {
+    final html = rail(registeredNav(extend: (registry) => registry.register(_Page('/audits', 'Audits', 'work'))));
 
-    expect(_entries(_workNav(html)).map((entry) => entry.label), [
-      'Runs',
-      'Workflows',
-      'Waiting on you',
-      'Improvements',
-    ]);
-    final extensions = html.substring(html.indexOf('aria-label="Extension navigation"'));
-    expect(extensions, contains('>Reports</a>'));
-    expect(extensions.substring(0, extensions.indexOf('</nav>')), isNot(contains('Improvements')));
+    expect(_entries(_workNav(html)).map((entry) => entry.label), ['Runs', 'Workflows', 'Waiting on you', 'Audits']);
   });
 
   test('S05 the current entry is marked once: Runs, or Waiting on you instead of it, or none on a System page', () {

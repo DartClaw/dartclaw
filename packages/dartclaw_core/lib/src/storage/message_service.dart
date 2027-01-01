@@ -1,3 +1,5 @@
+import '../channel/channel.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -10,6 +12,7 @@ import 'package:uuid/uuid.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'atomic_write.dart';
+import 'postgres_conversations.dart';
 import 'uuid_validation.dart';
 import 'write_op.dart';
 
@@ -30,6 +33,7 @@ class MessageService {
   static final _log = Logger('MessageService');
 
   final String baseDir;
+  final PostgresConversations? conversations;
   static const _uuid = Uuid();
   final Map<String, _TranscriptPosition> _positions = {};
   var _nextReplayRevision = 0;
@@ -41,6 +45,7 @@ class MessageService {
 
   new({
     required this.baseDir,
+    this.conversations,
     MessageServiceObserver? observer,
     this.retentionForSession,
     this.maxProcessMessagesPerSession = 500,
@@ -76,19 +81,16 @@ class MessageService {
     if (!isValidUuid(sessionId)) throw ArgumentError('Invalid session ID');
     if (role.trim().isEmpty) throw ArgumentError('role must not be empty');
 
-    if (await _retention(sessionId) == ConversationRetention.process) {
-      final entries = _processMessages.putIfAbsent(sessionId, () => []);
-      return _appendProcessMessage(
-        entries,
-        messageId: _uuid.v4(),
+    if (conversations != null || await _retention(sessionId) == ConversationRetention.process) {
+      return insertMessageWithIdentity(
         sessionId: sessionId,
+        messageId: _uuid.v4(),
         role: role,
         content: content,
         metadata: metadata,
         createdAt: DateTime.now(),
       );
     }
-
     late final Message message;
     final op = WriteOp(() async {
       final file = _messagesFile(sessionId);
@@ -126,6 +128,10 @@ class MessageService {
     String? metadata,
     required DateTime createdAt,
     bool notifyObserver = true,
+    int? expectedLifetime,
+    ConversationAdmissionRecord? admission,
+    List<ChannelMessage> channelInputs = const [],
+    ConversationSettlementRecord? settlement,
   }) async {
     if (!isValidUuid(sessionId)) throw ArgumentError('Invalid session ID');
     if (!isValidUuid(messageId)) throw ArgumentError('Invalid message ID');
@@ -152,6 +158,26 @@ class MessageService {
       );
     }
 
+    if (conversations case final store?) {
+      final (:message, :inserted) = await store.append(
+        sessionId: sessionId,
+        messageId: messageId,
+        role: role,
+        content: content,
+        metadata: metadata,
+        createdAt: createdAt,
+        expectedLifetime: expectedLifetime,
+        admission: admission,
+        channelInputs: channelInputs,
+        settlement: settlement,
+      );
+      if (!inserted) return message;
+      if (role == 'assistant') {
+        _advanceReplayRevision(_positions.putIfAbsent(sessionId, _TranscriptPosition.new), answerId: message.id);
+      }
+      if (notifyObserver) publishMessage(message);
+      return message;
+    }
     Message? inserted;
     var appended = false;
     final op = WriteOp(() async {
@@ -212,6 +238,7 @@ class MessageService {
     required String content,
     String? metadata,
     bool queuedEdit = false,
+    int? expectedLifetime,
   }) async {
     if (await _retention(sessionId) == ConversationRetention.process) {
       final entries = _processMessages[sessionId] ?? const [];
@@ -221,6 +248,12 @@ class MessageService {
       entries[index] = updated;
       if (!queuedEdit) _advanceReplayRevision(_positions.putIfAbsent(sessionId, _TranscriptPosition.new));
       return updated;
+    }
+    if (conversations case final store?) {
+      final result = await store.replace(sessionId, messageId, content, metadata, expectedLifetime: expectedLifetime);
+      publishMessage(result);
+      if (!queuedEdit) _advanceReplayRevision(_positions.putIfAbsent(sessionId, _TranscriptPosition.new));
+      return result;
     }
     Message? replaced;
     final op = WriteOp(() async {
@@ -251,7 +284,14 @@ class MessageService {
 
   /// Reads at most [count] originals without loading the complete transcript.
   Future<List<Message>> getMessagesPrefix(String sessionId, {required int count}) =>
-      _streamMessages(sessionId).take(count).toList();
+      conversations != null ? _prefix(sessionId, count) : _streamMessages(sessionId).take(count).toList();
+
+  Future<List<Message>> _prefix(String sessionId, int count) async {
+    if (await _retention(sessionId) == ConversationRetention.process) {
+      return (_processMessages[sessionId] ?? const <Message>[]).take(count).toList();
+    }
+    return conversations!.readMessages(sessionId, count: count, newestFirst: false);
+  }
 
   /// Limits automatic recovery to 1 MiB of durable transcript data.
   Future<({List<Message> head, List<Message> tail, bool complete})> getRecoveryOriginals(String sessionId) =>
@@ -268,6 +308,26 @@ class MessageService {
   ) async {
     if (await _retention(sessionId) == ConversationRetention.process) {
       return (head: List<Message>.of(_processMessages[sessionId] ?? const []), tail: const <Message>[], complete: true);
+    }
+    if (conversations case final store?) {
+      final head = <Message>[];
+      final lifetime = await store.currentLifetime(sessionId);
+      var middle = 0;
+      var remaining = maxBytes;
+      await for (final row in store.scanOriginals(sessionId, lifetime, maxBytes)) {
+        if (row == null || (remaining -= _lineBytes(row)) < 0) {
+          final tail = <Message>[];
+          var budget = maxBytes ~/ 2;
+          await for (final last in store.scanOriginals(sessionId, lifetime, budget, backwards: true)) {
+            if (last == null || (budget -= _lineBytes(last)) < 0) break;
+            tail.add(last);
+          }
+          return (head: head.take(middle).toList(), tail: tail.reversed.toList(), complete: false);
+        }
+        head.add(row);
+        if (remaining >= maxBytes ~/ 2) middle = head.length;
+      }
+      return (head: head, tail: const <Message>[], complete: true);
     }
     final file = _messagesFile(sessionId);
     if (!await file.exists()) return (head: const <Message>[], tail: const <Message>[], complete: true);
@@ -303,6 +363,7 @@ class MessageService {
     if (await _retention(sessionId) == ConversationRetention.process) {
       return List.unmodifiable((_processMessages[sessionId] ?? const []).skip(startLine - 1));
     }
+    if (conversations case final store?) return store.readMessages(sessionId, from: startLine);
     final ndjsonFile = _messagesFile(sessionId);
     if (!ndjsonFile.existsSync()) return [];
 
@@ -327,6 +388,7 @@ class MessageService {
       final entries = cursor == null ? originals : originals.where((message) => message.cursor < cursor).toList();
       return List.unmodifiable(entries.skip(entries.length > count ? entries.length - count : 0));
     }
+    if (conversations case final store?) return store.readMessages(sessionId, before: cursor, count: count);
     final ndjsonFile = _messagesFile(sessionId);
     if (!ndjsonFile.existsSync()) return [];
     final lines = await _transcriptLines(ndjsonFile).toList();
@@ -340,6 +402,9 @@ class MessageService {
     int count = 200,
   }) async {
     if (count <= 0) return const [];
+    if (conversations case final store? when await _retention(sessionId) != ConversationRetention.process) {
+      return store.window(sessionId, count: count, include: include);
+    }
     final result = <Message>[];
     await for (final message in _streamMessages(sessionId)) {
       if (!include(message)) continue;
@@ -356,6 +421,9 @@ class MessageService {
     int count = 100,
   }) async {
     if (cursor <= 1 || count <= 0) return const [];
+    if (conversations case final store? when await _retention(sessionId) != ConversationRetention.process) {
+      return store.window(sessionId, before: cursor, count: count, include: include);
+    }
     final result = <Message>[];
     await for (final message in _streamMessages(sessionId)) {
       if (message.cursor >= cursor) break;
@@ -375,6 +443,23 @@ class MessageService {
   }) async {
     if (!isValidUuid(messageId)) throw ArgumentError('Invalid message ID');
     if (before < 0 || after < 0) throw ArgumentError('Window sizes must not be negative');
+    if (conversations case final store? when await _retention(sessionId) != ConversationRetention.process) {
+      final lifetime = await store.currentLifetime(sessionId);
+      final centre = (await store.readMessages(sessionId, lifetime: lifetime, messageId: messageId)).firstOrNull;
+      if (centre == null || !include(centre)) return const [];
+      return [
+        ...await store.window(sessionId, lifetime: lifetime, before: centre.cursor, count: before, include: include),
+        centre,
+        ...await store.window(
+          sessionId,
+          lifetime: lifetime,
+          from: centre.cursor + 1,
+          count: after,
+          include: include,
+          backwards: false,
+        ),
+      ];
+    }
     final leading = <Message>[];
     final result = <Message>[];
     var found = false;
@@ -400,6 +485,9 @@ class MessageService {
 
   Future<Message?> getMessage(String sessionId, String messageId) async {
     if (!isValidUuid(messageId)) throw ArgumentError('Invalid message ID');
+    if (conversations case final store? when await _retention(sessionId) != ConversationRetention.process) {
+      return (await store.readMessages(sessionId, messageId: messageId)).firstOrNull;
+    }
     await for (final message in _streamMessages(sessionId)) {
       if (message.id == messageId) return message;
     }
@@ -410,9 +498,21 @@ class MessageService {
   Stream<Message> scanMessages(String sessionId, {required int maxBytes}) =>
       _streamMessages(sessionId, maxBytes: maxBytes);
 
+  static int _lineBytes(Message message) => utf8.encode(jsonEncode(message.toJson())).length + 1;
+
   Stream<Message> _streamMessages(String sessionId, {int? maxBytes}) async* {
     if (await _retention(sessionId) == ConversationRetention.process) {
       yield* Stream.fromIterable(_processMessages[sessionId] ?? const []);
+      return;
+    }
+    if (conversations case final store?) {
+      final lifetime = await store.currentLifetime(sessionId);
+      await for (final message in store.scanOriginals(sessionId, lifetime, maxBytes)) {
+        if (message == null || maxBytes != null && (maxBytes -= _lineBytes(message)) < 0) {
+          throw StateError('Transcript scan reached its byte limit');
+        }
+        yield message;
+      }
       return;
     }
     final file = _messagesFile(sessionId);
@@ -454,7 +554,13 @@ class MessageService {
     }
   }
 
-  /// Clears all messages for [sessionId] by truncating the NDJSON file.
+  /// Drops volatile replay evidence after the durable clear transaction commits.
+  void publishClear(String sessionId) {
+    _positions.remove(sessionId);
+    _notify((observer) => observer.onMessagesCleared(sessionId, const []));
+  }
+
+  /// Truncates the local transcript. Server history retires with its lifetime.
   Future<void> clearMessages(String sessionId) async {
     if (await _retention(sessionId) == ConversationRetention.process) {
       final cleared = _processMessages.remove(sessionId) ?? const [];
@@ -462,6 +568,7 @@ class MessageService {
       _notify((observer) => observer.onMessagesCleared(sessionId, cleared.map((message) => message.id).toList()));
       return;
     }
+    if (conversations != null) throw StateError('Clear the durable conversation with its session');
     final ndjsonFile = _messagesFile(sessionId);
     var clearedIds = const <String>[];
     final op = WriteOp(() async {

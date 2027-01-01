@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show atomicWriteBytes, atomicWriteJson;
+import 'package:dartclaw_core/dartclaw_core.dart' show PostgresAttachments, atomicWriteBytes, atomicWriteJson;
 import 'package:path/path.dart' as p;
 
 import 'conversation_service.dart' show ConversationMutationException;
@@ -76,31 +76,49 @@ Future<Map<String, dynamic>> readStagedAttachment(String attachmentsDir, String 
         metadata['state'] != 'ready') {
       throw const ConversationMutationException(400, 'UNRESOLVED_ATTACHMENT', 'Attachment is incomplete or mismatched');
     }
-    final mediaType = metadata['mediaType'] as String;
-    final result = <String, dynamic>{
-      'id': attachmentId,
-      'filename': metadata['filename'],
-      'mediaType': mediaType,
-      'size': bytes.length,
-      'digest': digest,
-      'state': 'ready',
-    };
-    if (_isTextMediaType(mediaType)) {
-      try {
-        final text = utf8.decode(bytes);
-        result['contentText'] = text.length <= _maxAttachmentContextChars
-            ? text
-            : '${text.substring(0, _maxAttachmentContextChars)}\n[Attachment content truncated]';
-      } on FormatException {
-        // Binary bytes with a text-like media type remain a valid opaque attachment.
-      }
-    }
-    return result;
-  } on ConversationMutationException {
-    rethrow;
+    return _turnInput(metadata, bytes);
   } on FormatException {
     throw const ConversationMutationException(400, 'UNRESOLVED_ATTACHMENT', 'Attachment metadata is invalid');
   }
+}
+
+/// Resolves only verified bytes for this dispatch, leaving payloads out of persisted history.
+Future<Map<String, dynamic>> readProtectedAttachment(PostgresAttachments store, String sessionId, String id) async {
+  try {
+    final (:metadata, :bytes) = await store.open(sessionId, id);
+    final result = _turnInput(metadata, bytes);
+    if (_turnImageMediaTypes.contains(metadata['mediaType']) && bytes.length <= _maxTurnImageBytes) {
+      result['bytes'] = bytes;
+    }
+    return result;
+  } on StateError catch (error) {
+    throw ConversationMutationException(409, 'UNRESOLVED_ATTACHMENT', error.message);
+  } on FileSystemException {
+    throw const ConversationMutationException(409, 'UNRESOLVED_ATTACHMENT', 'Attachment storage unavailable');
+  }
+}
+
+Map<String, dynamic> _turnInput(Map<String, dynamic> metadata, List<int> bytes) {
+  final mediaType = metadata['mediaType'] as String;
+  final result = <String, dynamic>{
+    'id': metadata['id'],
+    'filename': metadata['filename'],
+    'mediaType': mediaType,
+    'size': bytes.length,
+    'digest': metadata['digest'],
+    'state': 'ready',
+  };
+  if (_isTextMediaType(mediaType)) {
+    try {
+      final text = utf8.decode(bytes);
+      result['contentText'] = text.length <= _maxAttachmentContextChars
+          ? text
+          : '${text.substring(0, _maxAttachmentContextChars)}\n[Attachment content truncated]';
+    } on FormatException {
+      // Binary bytes with a text-like media type remain a valid opaque attachment.
+    }
+  }
+  return result;
 }
 
 bool _isTextMediaType(String mediaType) =>
@@ -146,7 +164,9 @@ String withRichInputContext(String content, Map<String, dynamic> metadata) {
 Map<String, dynamic> metadataWithoutAttachmentContent(Map<String, dynamic> metadata) {
   final copy = Map<String, dynamic>.from(metadata);
   final attachments = (metadata['attachments'] as List?)?.whereType<Map<String, dynamic>>().map((attachment) {
-    return Map<String, dynamic>.from(attachment)..remove('contentText');
+    return Map<String, dynamic>.from(attachment)
+      ..remove('contentText')
+      ..remove('bytes');
   }).toList();
   if (attachments != null) copy['attachments'] = attachments;
   return copy;

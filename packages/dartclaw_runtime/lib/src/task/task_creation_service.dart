@@ -39,7 +39,6 @@ final class TaskCreationService {
     final retiredCategory = _retiredCategoryRefusal(body);
     if (retiredCategory != null) return retiredCategory;
     for (final field in const [
-      ('goalId', false),
       ('acceptanceCriteria', false),
       ('provider', true),
       ('model', false),
@@ -116,7 +115,6 @@ final class TaskCreationService {
       title: title,
       description: description,
       autoStart: autoStart,
-      goalId: body['goalId'] as String?,
       acceptanceCriteria: body['acceptanceCriteria'] as String?,
       createdBy: createdByRaw?.trim().isNotEmpty == true ? createdByRaw!.trim() : 'operator',
       provider: _trimmedStringOrNull(body['provider']),

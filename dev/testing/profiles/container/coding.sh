@@ -42,6 +42,11 @@ done
 for fixture in "${FIXTURES[@]}"; do
   case "$fixture" in dart|node|python|rust|go) ;; *) echo "Unknown fixture: $fixture" >&2; exit 2 ;; esac
 done
+# An installation owns its database, and every provider and fixture pair is its own installation.
+if [ -n "${DARTCLAW_POSTGRES_URL:-}" ] && [ "$((${#PROVIDERS[@]} * ${#FIXTURES[@]}))" -gt 1 ]; then
+  echo 'FAIL: DARTCLAW_POSTGRES_URL serves one scenario; select one provider and one fixture, or unset it.' >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
@@ -88,6 +93,7 @@ cleanup_server() {
     names="$("$RUNTIME" ps -aq --filter "label=dartclaw.data-dir=$DATA_DIR")" || return 1
     [ -z "$names" ] || return 1
   fi
+  profile_postgres_stop
 }
 cleanup() {
   local status=$?
@@ -108,7 +114,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 FIXTURE_STATE="$(fixture_state)"
 printf '%s\n' "$FIXTURE_STATE" > "$RESULT_DIR/fixture-state.json"
-profile_postgres_start
 cd "$REPO_ROOT"
 dart run dev/tools/embed_assets.dart >/dev/null
 if [ ! -x "$REPO_ROOT/build/bridge/dartclaw-bridge-linux-x64" ]; then
@@ -129,9 +134,10 @@ for provider in "${PROVIDERS[@]}"; do
   for fixture in "${FIXTURES[@]}"; do
     NAME="$provider-$fixture"
     DATA_DIR="$RUN_ROOT/$NAME/data"
+    SEED="$RUN_ROOT/$NAME/seed"
     PROJECT="$RUN_ROOT/$NAME/project"
     REMOTE="$RUN_ROOT/$NAME/origin.git"
-    mkdir -p "$DATA_DIR" "$PROJECT"
+    mkdir -p "$DATA_DIR" "$SEED" "$PROJECT"
     cp -R "$SCRIPT_DIR/fixtures/$fixture/." "$PROJECT/"
     for instructions in AGENTS.md CLAUDE.md; do
       cp "$SCRIPT_DIR/fixtures/project-instructions.md" "$PROJECT/$instructions"
@@ -152,8 +158,10 @@ for provider in "${PROVIDERS[@]}"; do
       fi
     fi
     IMAGE="${DARTCLAW_CODING_IMAGE:-dartclaw-agent-coding-$fixture:latest}"
-    dart "$SCRIPT_DIR/coding_config.dart" "$provider" "$DATA_DIR" "$REMOTE" "$IMAGE" "$fixture" \
+    dart "$SCRIPT_DIR/coding_config.dart" "$provider" "$DATA_DIR" "$SEED" "$REMOTE" "$IMAGE" "$fixture" \
       >"$RESULT_DIR/$NAME-definition-proof.json"
+    profile_postgres_start
+    profile_install "$SEED" "$DATA_DIR"
     (exec dart run apps/dartclaw_cli/bin/dartclaw.dart --config "$DATA_DIR/dartclaw.yaml" \
       serve --data-dir "$DATA_DIR" --source-dir "$REPO_ROOT") >"$RESULT_DIR/$NAME-server.log" 2>&1 &
     SERVER_PID=$!

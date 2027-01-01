@@ -188,6 +188,41 @@ void main() {
     expect(html, isNot(contains('No wiki pages yet.')));
   });
 
+  test('pagination names the page alone and offers Next only when a further page exists', () async {
+    // 30 wiki pages with the seeded one, 12 per page: three pages.
+    for (var i = 0; i < 29; i++) {
+      _writeFile(tempDir, 'wiki/page-$i.md', 'Wiki page $i.');
+    }
+
+    for (final (page, previous, next) in [(1, false, true), (2, true, true), (3, true, false)]) {
+      final html = await _renderHtml(tempDir, sessions, memory, kg, path: '/knowledge?layer=wiki&page=$page');
+      final pager = RegExp(r'<nav class="pager"[\s\S]*?</nav>').stringMatch(html)!;
+      expect(pager, contains('>Page $page<'), reason: 'page $page');
+      expect(pager.contains('>Previous<'), previous, reason: 'Previous on page $page');
+      expect(pager.contains('>Next<'), next, reason: 'Next on page $page');
+    }
+
+    final single = await _renderHtml(tempDir, sessions, memory, kg, path: '/knowledge?layer=memory');
+    expect(single, isNot(contains('class="pager"')));
+  });
+
+  test('every wiki page is reachable by paging, and a layer count that was cut short says so', () async {
+    for (var i = 0; i < 99; i++) {
+      _writeFile(tempDir, 'wiki/page-$i.md', 'Wiki page $i.');
+    }
+
+    final seen = <String>{};
+    var pages = 0;
+    for (var html = ''; pages == 0 || html.contains('>Next<');) {
+      pages++;
+      html = await _renderHtml(tempDir, sessions, memory, kg, path: '/knowledge?layer=wiki&page=$pages');
+      seen.addAll(RegExp('href="/knowledge/wiki/(wiki/[^"]+)"').allMatches(html).map((match) => match[1]!));
+      expect(html, contains(pages >= 8 ? '>100<' : '>${pages * 12 + 12}+<'), reason: 'wiki count on page $pages');
+    }
+    expect(pages, 9);
+    expect(seen, hasLength(100));
+  });
+
   test('S04 renders no write controls while keeping read-only search and attribution controls', () async {
     final html = await _renderHtml(tempDir, sessions, memory, kg, path: '/knowledge?q=merge');
     final hubHtml = html.substring(html.indexOf('knowledge-hub-page'));

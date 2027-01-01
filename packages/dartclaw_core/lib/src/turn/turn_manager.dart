@@ -48,6 +48,7 @@ abstract interface class TurnManager {
     Duration? turnTimeout,
     bool isHumanInput = false,
     PromptScope? promptScope,
+    List<String>? allowedTools,
     TurnOrigin? origin,
     TurnProvenance? provenance,
   });

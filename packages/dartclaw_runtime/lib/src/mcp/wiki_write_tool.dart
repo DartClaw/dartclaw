@@ -2,7 +2,6 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
 
 import '../knowledge/knowledge_read_authority.dart';
-import '../knowledge/wiki_page_store.dart';
 import 'mcp_server.dart';
 import 'tool_schema.dart';
 

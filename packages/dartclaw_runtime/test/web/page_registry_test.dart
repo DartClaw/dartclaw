@@ -1,4 +1,7 @@
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/dashboard_page.dart'
+    show DashboardNavigationExclusion, DashboardPage, PageRouteDeclaration;
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -122,7 +125,7 @@ void main() {
     test('a declaration shadowed by a hand-registered route is refused, not silently shadowed', () {
       // shelf_router answers with the first matching handler, so a page
       // declaring one of these would register cleanly and never be reached.
-      const shadowed = [(method: 'POST', path: '/settings'), (method: 'POST', path: '/pairing/code')];
+      const shadowed = [(method: 'POST', path: '/settings'), (method: 'POST', path: '/pairing/disconnect')];
 
       for (final route in shadowed) {
         expect(

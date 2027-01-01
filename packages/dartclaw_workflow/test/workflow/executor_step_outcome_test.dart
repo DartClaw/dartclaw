@@ -757,7 +757,7 @@ void main() {
       expect(workflowTasks, hasLength(1));
     });
 
-    test('Task.configJson has no _workflow* keys except the retained token/artifact fields', () async {
+    test('Task.configJson has no _workflow* keys except the retained artifacts env', () async {
       // Proves ADR-023: workflow-owned state stays in WorkflowStepExecution side-table.
       final definition = h.makeDefinition(
         steps: [
@@ -785,9 +785,6 @@ void main() {
       expect(task, isNotNull);
 
       final allowedWorkflowKeys = {
-        '_workflowInputTokensNew',
-        '_workflowCacheReadTokens',
-        '_workflowOutputTokens',
         // Host-owned per-step artifacts dir env, exported on every workflow task.
         '_workflowStepArtifactsEnv',
       };

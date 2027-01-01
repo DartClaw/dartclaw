@@ -76,24 +76,28 @@ Field mapping is defined by `GoogleChatConfig` in `packages/dartclaw_google_chat
 | `audience.type` | `app-url` or `project-number` |
 | `audience.value` | Audience value that matches the Chat app config |
 | `webhook_path` | Inbound callback path |
-| `bot_user` | Google Chat bot user resource name |
+| `bot_user` | Google Chat bot user resource name. Lets DartClaw recognize a mention of the bot in Space Events traffic and drop the bot's own messages |
 | `typing_indicator` | `true`/`message` for a placeholder indicator, `emoji` for the emoji typing state, or `false`/`disabled` to turn it off |
-| `quote_reply` | `true`/`sender` prefixes a text attribution line (`*@Sender* – `) in multi-user spaces, `native` sends a native quoted reply (needs user-level auth; falls back to the attribution line when the API refuses it), or `false`/`disabled` (the default) to turn it off |
+| `quote_reply` | `true`/`sender` prefixes a text attribution line (`*@Sender* – `) in multi-user spaces, or `false`/`disabled` (the default) to turn it off |
 | `reactions_auth` | `disabled` or `user`; `user` enables emoji reactions through user OAuth |
 | `dm_access` | DM access policy |
 | `dm_allowlist` | Allowed DM sender IDs |
 | `group_access` | Group/space access policy |
 | `group_allowlist` | Allowed group/space IDs |
-| `require_mention` | Only respond when mentioned in group spaces |
+| `require_mention` | In spaces, only respond when mentioned or in a thread the bot takes part in (default `true`). `false` answers every message Google delivers; with [Space Events](#space-events-full-participation) that is every message in the space |
 
 ## DM Access Control
 
 `dm_access` uses the same policy model as other channels:
 
-- `pairing`: the first DM gets a pairing code and must be approved before the user can chat
-- `allowlist`: only users in `dm_allowlist` can DM the bot
-- `open`: any Google Chat user who can reach the app can DM it
+- `pairing`: the first DM gets a pairing code and waits for approval at `/settings/channels/google_chat`
+- `allowlist`: only users in `dm_allowlist` are admitted
+- `open`: any Google Chat user who can reach the app is admitted, but an unlisted sender can never chat
 - `disabled`: direct messages are ignored
+
+Admission alone does not let anyone chat. A contact or group also needs [development access or a bound restricted agent](configuration.md#channel-development-access) on its allowlist row; without it every message is answered with a refusal.
+
+Approving a pairing asks whether to grant development access: chatting and starting work on the host. Granting it works at once. Without it, and without a bound restricted agent, the approved contact cannot chat.
 
 ### Contact Identifiers
 
@@ -107,7 +111,7 @@ For `dm_allowlist`, use Google Chat user resource names:
 For rooms and spaces:
 
 - `group_access: disabled` ignores all non-DM traffic
-- `group_access: open` accepts any allowed space
+- `group_access: open` admits any space, but an unlisted space can never chat
 - `group_access: allowlist` restricts traffic to `group_allowlist`
 
 For `group_allowlist`, use Google Chat space resource names:
@@ -126,14 +130,14 @@ channels:
         model: sonnet            # per-group model override
         effort: medium
         project: proj-eng        # tasks from this group go to this project
-      - "spaces/AAAARm2k9Q8"     # plain string — same as before
+      - "spaces/AAAARm2k9Q8"     # plain string: admitted, but cannot chat
 ```
 
 See the [crowd coding recipe](recipes/08-crowd-coding.md#per-group-configuration) for full details.
 
 `dm_allowlist` takes the same structured entries as `group_allowlist`, and both accept `agent: <name>`, which binds that
 conversation to the `agent.agents.<name>` definition: its own tools, model, effort and `prompt`, on the owner's one
-workspace. Entries without `agent` keep talking to the primary agent.
+workspace. Entries without `agent` use the primary agent and need `development: true` to chat.
 
 ```yaml
 channels:
@@ -141,7 +145,8 @@ channels:
     dm_allowlist:
       - id: "users/12345678901234567890"
         agent: ana                # this contact talks to the `ana` persona
-      - "users/10987654321098765432"              # plain string — the primary agent, as before
+      - id: "users/10987654321098765432"
+        development: true         # this contact talks to the primary agent
     group_allowlist:
       - id: "spaces/AAAAJ7bWv0Y"
         agent: ana
@@ -150,7 +155,7 @@ channels:
 A row naming an agent that `agent.agents` does not declare refuses the config load. What a bound conversation inherits
 and costs is in [Agents § Binding a channel conversation to an agent](agents.md#binding-a-channel-conversation-to-an-agent).
 
-When `require_mention: true`, DartClaw only responds when the bot is explicitly mentioned in group spaces. Registered slash commands are exempt from that check — a slash command names the app explicitly — but they are still subject to `dm_access` and `group_access`; see [Slash Commands](#slash-commands).
+When `require_mention: true`, DartClaw only responds in group spaces when the bot is explicitly mentioned, or in a thread it already takes part in. Google delivers replies that do not mention the bot only through [Space Events](#space-events-full-participation). Registered slash commands are exempt from that check — a slash command names the app explicitly — but they are still subject to `dm_access` and `group_access`; see [Slash Commands](#slash-commands).
 
 ### Reader domains
 
@@ -200,7 +205,7 @@ Save the configuration.
 3. Configure the Chat app in the Google Cloud Console (see above) with the same webhook path and audience mode.
 4. Add the app to a DM or a space.
 5. Send a test message.
-6. If `dm_access: pairing`, approve the pairing code in the DartClaw UI before retrying.
+6. If `dm_access: pairing`, approve the pairing code with development access in the DartClaw UI before retrying.
 
 ## Conversations in threads
 
@@ -223,9 +228,9 @@ conversation keyed to their thread, so DartClaw never guesses which legacy messa
 conversation needs cold recovery, it supplies the successful exchanges it can link to their stored requests and
 speakers. Earlier messages with uncertain outcomes remain available in the transcript.
 
-Messages in either ingress path can include up to five files uploaded to Chat, with a 20 MB limit per file. DartClaw
-fetches admitted uploads through the Chat media API. Each file stays with the message and thread that supplied it.
-[Google Chat media downloads](https://developers.google.com/workspace/chat/api/reference/rest/v1/media/download)
+Messages in either ingress path can include up to five files uploaded to Chat, with a 20 MiB limit per file. DartClaw
+fetches admitted uploads through the Chat media API. Each file stays with its original sender and thread.
+DartClaw uses the [web attachment rules](web-ui-and-api.md#upload-an-attachment) for inline content. It includes up to 20,000 characters of UTF-8 text, JSON or XML. Claude Code and Codex also receive active PNG, JPEG, GIF and WebP files up to 5 MiB as images. Other files stay named. [Google Chat media downloads](https://developers.google.com/workspace/chat/api/reference/rest/v1/media/download)
 
 Typing and replies stay in the original thread, including when a failed edit requires a replacement post. Removing a
 group or DM sender through DartClaw’s channel access controls withholds subsequent direct replies to that route.
@@ -269,29 +274,15 @@ reader and its `domains`. [Channel readers](context-engine.md#channel-members)
 
 This guide documents the supported Console-based setup flow for slash commands. If you automate Chat app configuration by API or Terraform, keep the command IDs aligned with the mapping above.
 
-## Thread Binding
-
-Use `/bind <taskId>` to associate the current thread with a task. Use `/unbind` in the same thread to remove the
-binding. The agent's `task_bind` tool takes the task ID, channel type and thread ID explicitly.
-[Task binding tools](tasks.md#agent-tool-surface)
-
-Binding is thread-scoped and opt-in through `features.thread_binding.enabled`. It works on every channel that carries a
-per-message thread identity, which is what a binding is keyed by: Google Chat (the thread resource name, such as
-`spaces/AAAA/threads/CCCC`) and Slack. A message with no thread, or on a channel with none (WhatsApp and Signal),
-answers `Cannot bind — this message is not in a thread.` rather than binding the group. Slack registers no `/bind` or
-`/unbind`, because its slash payload carries no thread. A thread opened at the configured notification destination is reserved for its run until the run ends.
-
-A reply continues the channel conversation and gives the channel agent the bound task ID. It uses the channel's
-history and permissions even when the task has yet to start or is already in review. Existing bindings work
-without rebinding.
+## Task and Run Notices
 
 Task status and review notices post back to the original thread, or to the original conversation when the request
-was unthreaded. The binding flag controls which threads carry task context on replies. DartClaw drops notices when
-the original route or Reader is no longer authorized. Cards already delivered remain visible.
+was unthreaded. DartClaw drops notices when the original route or Reader is no longer authorized. Cards already
+delivered remain visible.
 
 Workflow runs post to Google Chat too: a run started from a Chat thread posts its started, awaiting-approval and
 finished or failed messages into that thread. A run started elsewhere can post to a Chat space through
-`workflow.chat_notifications` (one thread per run); see
+`workflow.chat_notifications`, one thread per run, reserved for that run until it ends; see
 [Workflow run notifications](configuration.md#workflow-run-notifications).
 
 A task's review card has **Accept** and **Reject** buttons. A click requires the task's original authorized
@@ -331,26 +322,42 @@ Agent responses use Google Chat's native text markup. DartClaw converts standard
 - Confirm the webhook path you registered matches `channels.google_chat.webhook_path`.
 - Run `/new`, `/reset`, and `/status` from Google Chat after registering the command IDs above.
 
+## Message recovery
+
+The server uses the Chat message name as the identity across webhook and Space Events delivery.
+It sends the settled answer into the original thread and records the native message name for each acknowledged
+part. Check [Channel delivery evidence](postgresql.md#channel-delivery-evidence) before repeating a missing post.
+
 ## Troubleshooting
 
 | Issue | Likely cause |
 |------|--------------|
-| `401` on inbound webhook | `audience.type` / `audience.value` does not match the Chat app request JWT |
+| `401` on inbound webhook | `audience.type` / `audience.value` does not match the Chat app request JWT, or the server cannot fetch Google's certificates. Set `logging.level: FINE` to log the exact reason |
 | Bot cannot send replies | Invalid or unreadable service account credentials |
 | DMs are ignored | `dm_access` is `disabled`, `allowlist`, or waiting for pairing approval |
-| Room messages are ignored | `group_access` blocks the space or `require_mention` is filtering messages |
+| Every message is answered with "Channel chat requires development: true…" | The allowlist row grants neither development access nor a restricted agent; see [DM Access Control](#dm-access-control) |
+| Room messages are ignored | `group_access` blocks the space, `require_mention` is filtering messages, or `bot_user` names a different user than the bot |
 | A slash command does nothing | `dm_access` or `group_access` refuses the sender or space; `/stop`, `/pause` and `/resume` also need an admin sender |
 | App cannot be added to Chat | Workspace admin approval or app publication is still pending |
 
 ## Space Events (Full Participation)
 
-By default, DartClaw only sees messages where the bot is explicitly @mentioned in Spaces. The **Space Events** feature uses the Google Workspace Events API + Cloud Pub/Sub to receive **all messages** in subscribed Spaces — no @mention required.
+By default, DartClaw only sees messages where the bot is explicitly @mentioned in Spaces. The **Space Events** feature uses the Google Workspace Events API + Cloud Pub/Sub to receive **all messages** in subscribed Spaces. With it, a conversation the bot has joined continues without repeating the @mention.
 
 ### How It Works
 
 Google Chat's standard webhook model only pushes `MESSAGE` events when the bot is @mentioned in multi-person Spaces. The Workspace Events API is a separate subscription-based event system that delivers all messages via Cloud Pub/Sub. DartClaw runs both paths simultaneously — webhooks for @mentions/slash commands/card clicks, and Pub/Sub for full message visibility — with automatic deduplication for messages that arrive via both.
 
-`group_access` and `group_allowlist` apply to Space Events traffic exactly as they do to webhook traffic: a message from a space the policy refuses is dropped before it reaches the agent, even though the subscription still delivers it. `require_mention` is the one check Space Events skips — receiving un-mentioned traffic is the point of the feature.
+`group_access` and `group_allowlist` apply to Space Events traffic exactly as they do to webhook traffic: a message from a space the policy refuses is dropped before it reaches the agent, even though the subscription still delivers it. `require_mention` decides which of the delivered messages are answered:
+
+- With `require_mention: true` (the default), a message that mentions the bot opens its thread, and replies in that thread need no further mention. Threads the bot opened by posting, such as task and workflow notifications, take replies the same way. Any other message is dropped without a reply.
+- With `require_mention: false`, every message in an admitted space is answered.
+
+Earlier versions answered every message from Space Events whatever `require_mention` said. Set `require_mention: false` to keep that.
+
+After a restart, DartClaw recognizes a thread it takes part in by the conversation it stored for that thread or the unfinished run that opened it. A thread with neither needs a new mention: one the bot only posted an announcement in, one whose run has ended and which nobody replied in, or one whose conversation maintenance has archived as stale. `/reset` does not end participation. A space without threads needs a mention in every message.
+
+Set `bot_user` so that a mention is recognized in Space Events traffic. Without it, a mention is answered from the copy Google sends to the webhook, and replies in the thread still work.
 
 ### Authentication
 

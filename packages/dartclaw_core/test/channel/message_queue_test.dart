@@ -68,15 +68,8 @@ class FakeChannel extends Channel {
   }
 }
 
-enum _FakeQuoteReplyMode { native, sender }
-
 class _FakeGoogleChatChannel extends Channel {
-  new({required this.quoteReplyMode});
-
-  final _FakeQuoteReplyMode quoteReplyMode;
   final List<(String spaceName, String text)> sentMessages = [];
-  String? lastQuotedMessageName;
-  String? lastQuotedMessageLastUpdateTime;
 
   @override
   final String name = 'googlechat';
@@ -100,14 +93,10 @@ class _FakeGoogleChatChannel extends Channel {
   Future<void> sendMessage(String recipientJid, ChannelResponse response) async {
     var text = response.text;
     final senderDisplayName = response.metadata['senderDisplayName'];
-    if (quoteReplyMode == _FakeQuoteReplyMode.sender &&
-        response.metadata['spaceType'] == 'SPACE' &&
-        senderDisplayName is String) {
+    if (response.metadata['spaceType'] == 'SPACE' && senderDisplayName is String) {
       text = '*@$senderDisplayName* – $text';
     }
     sentMessages.add((recipientJid, text));
-    lastQuotedMessageName = response.metadata['messageName'] as String?;
-    lastQuotedMessageLastUpdateTime = response.metadata['messageCreateTime'] as String?;
   }
 }
 
@@ -296,7 +285,7 @@ void main() {
       fakeAsync((clock) {
         final queue = makeQueue(debounce: const Duration(milliseconds: 30));
         addTearDown(queue.dispose);
-        final channel = _FakeGoogleChatChannel(quoteReplyMode: _FakeQuoteReplyMode.native);
+        final channel = _FakeGoogleChatChannel();
         for (final (thread, text) in [('one', 'alpha'), ('two', 'beta'), ('one', 'gamma')]) {
           queue.enqueue(
             ChannelMessage(
@@ -877,35 +866,8 @@ void main() {
       expect(channel.sent.single.$1, 'spaces/AAAA');
     });
 
-    test('preserves Google Chat quote metadata through the queued path', () async {
-      final googleChatChannel = _FakeGoogleChatChannel(quoteReplyMode: _FakeQuoteReplyMode.native);
-      final queue = makeQueue();
-      addTearDown(queue.dispose);
-
-      queue.enqueue(
-        ChannelMessage(
-          channelType: ChannelType.googlechat,
-          senderJid: 'users/123',
-          text: 'hello',
-          metadata: const {
-            'spaceName': 'spaces/AAAA',
-            'messageName': 'spaces/AAAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-          },
-        ),
-        googleChatChannel,
-        'session-1',
-      );
-
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-
-      expect(googleChatChannel.sentMessages, [('spaces/AAAA', 'response')]);
-      expect(googleChatChannel.lastQuotedMessageName, 'spaces/AAAA/messages/source');
-      expect(googleChatChannel.lastQuotedMessageLastUpdateTime, '2024-03-15T10:30:00.260127Z');
-    });
-
     test('preserves senderDisplayName for sender attribution through the queued path', () async {
-      final googleChatChannel = _FakeGoogleChatChannel(quoteReplyMode: _FakeQuoteReplyMode.sender);
+      final googleChatChannel = _FakeGoogleChatChannel();
       final queue = makeQueue();
       addTearDown(queue.dispose);
 

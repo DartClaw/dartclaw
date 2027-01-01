@@ -9,7 +9,7 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRu
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart' show Request;
 import 'package:test/test.dart';
-import 'package:dartclaw_runtime/src/server.dart' show ServerCoreDeps, ServerTurnDeps;
+import 'package:dartclaw_runtime/src/server.dart' show ServerCoreDeps, ServerObservabilityDeps, ServerTurnDeps;
 import 'package:dartclaw_runtime/src/server_composition.dart';
 
 // ---------------------------------------------------------------------------
@@ -188,9 +188,26 @@ void main() {
 
   // Regression: setRuntimeServices() must be called BEFORE server.handler
   // is evaluated. If not, _runtimeConfig is null and config routes are
-  // skipped, causing /api/settings/runtime to 404.
+  // skipped and the heartbeat toggle answers 404.
   group('E2E: config routes initialization order', () {
-    test('GET /api/settings/runtime returns 200 when runtime services set before handler', () async {
+    ScheduleService heartbeatScheduler() {
+      final scheduler = ScheduleService(
+        turns: FakeTurnManager(),
+        sessions: InMemorySessionService(),
+        jobs: [buildHeartbeatJob(workspaceDir: '/tmp/nonexistent-dartclaw-test', intervalMinutes: 30)],
+      );
+      addTearDown(scheduler.stop);
+      return scheduler;
+    }
+
+    Request toggleRequest() => Request(
+      'POST',
+      Uri.parse('http://localhost/api/settings/heartbeat/toggle'),
+      headers: {'host': 'localhost', 'content-type': 'application/json'},
+      body: '{"enabled":true}',
+    );
+
+    test('the config routes answer when runtime services are set before handler', () async {
       final tempDir2 = Directory.systemTemp.createTempSync('dartclaw_e2e_cfg_');
       addTearDown(() {
         if (tempDir2.existsSync()) tempDir2.deleteSync(recursive: true);
@@ -208,6 +225,7 @@ void main() {
           authEnabled: false,
           runtimeConfig: RuntimeConfig(heartbeatEnabled: false, gitSyncEnabled: false),
         ),
+        observability: ServerObservabilityDeps(scheduleService: heartbeatScheduler()),
         turn: ServerTurnDeps(
           turns: composeServerTurns(
             sessions: sessions2,
@@ -221,15 +239,11 @@ void main() {
 
       final handler = server2.handler;
 
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/settings/runtime')));
+      final response = await handler(toggleRequest());
       expect(response.statusCode, equals(200));
-
-      final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-      expect(body, contains('heartbeat'));
-      expect(body, contains('gitSync'));
     });
 
-    test('GET /api/settings/runtime returns 404 when runtime services NOT set', () async {
+    test('the config routes are absent when runtime services are NOT set', () async {
       final tempDir3 = Directory.systemTemp.createTempSync('dartclaw_e2e_cfg_no_');
       addTearDown(() {
         if (tempDir3.existsSync()) tempDir3.deleteSync(recursive: true);
@@ -247,6 +261,7 @@ void main() {
           staticDir: _staticDir,
           authEnabled: false,
         ),
+        observability: ServerObservabilityDeps(scheduleService: heartbeatScheduler()),
         turn: ServerTurnDeps(
           turns: composeServerTurns(
             sessions: sessions3,
@@ -260,7 +275,7 @@ void main() {
 
       final handler = server3.handler;
 
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/settings/runtime')));
+      final response = await handler(toggleRequest());
       // Without runtime services, config routes are not mounted — expect 404.
       expect(response.statusCode, equals(404));
     });

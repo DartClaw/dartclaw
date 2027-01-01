@@ -7,13 +7,13 @@ import 'package:dartclaw_cli/src/commands/init/init_command.dart';
 import 'package:dartclaw_cli/src/commands/init/local_postgres_service.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_checks.dart';
 import 'package:dartclaw_cli/src/commands/init/setup_state.dart';
-import 'package:dartclaw_cli/src/commands/service/service_backend.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'init_test_support.dart';
+import '../../helpers/fake_installation_opener.dart';
 
 class _SetupPromptLogger extends Logger {
   final prompts = <String?>[];
@@ -46,7 +46,7 @@ class _SetupPromptLogger extends Logger {
 }
 
 SetupChecks _preflightFailureChecks() => SetupChecks(
-  databaseReadiness: readyInitDatabase,
+  openInstallation: FakeInstallationOpener(),
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.notFound, version: null),
   configParseable: (_) async => true,
   writeProbeFile: (_) {},
@@ -58,7 +58,7 @@ SetupChecks _preflightFailureChecks() => SetupChecks(
 /// touching preflight. An executable-keyed `probeBinary` would isolate the same
 /// way; `portFree` and `writeProbeFile` would fail preflight first.
 SetupChecks _postWriteFailureChecks() => SetupChecks(
-  databaseReadiness: readyInitDatabase,
+  openInstallation: FakeInstallationOpener(),
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
   configParseable: (_) async => false,
   writeProbeFile: (_) {},
@@ -67,7 +67,7 @@ SetupChecks _postWriteFailureChecks() => SetupChecks(
 );
 
 SetupChecks _unverifiedChecks() => SetupChecks(
-  databaseReadiness: readyInitDatabase,
+  openInstallation: FakeInstallationOpener(),
   probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
   configParseable: (_) async => true,
   writeProbeFile: (_) {},
@@ -75,29 +75,36 @@ SetupChecks _unverifiedChecks() => SetupChecks(
   providerVerified: (_, _, _, {required hostExecution}) async => 'not verified',
 );
 
+String _instanceDir() {
+  final directory = Directory.systemTemp.createTempSync('init_instance_');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  return directory.path;
+}
+
+/// Takes the manual database path, which ends before verification and launch unless [provision] is set. A
+/// provisioning run stores a credential, so it needs a disposable `--instance-dir`.
 InitCommand _nonInteractiveCmd({
+  bool provision = false,
   bool workflowOnly = false,
   List<SetupState>? captureInto,
   List<String>? outputCapture,
   SetupChecks? setupChecks,
   Future<void> Function(String, SetupState)? launchSetup,
-  ServiceBackend? serviceBackend,
   DartclawConfig? Function(String? configPath)? loadConfig,
 }) {
   return InitCommand(
-    environment: manualInitDatabaseEnvironment,
-    provisionDatabase: failIfInitProvisionsDatabase,
+    environment: provision ? const {} : manualInitDatabaseEnvironment,
+    provisionDatabase: provision ? _ProvisionRecorder().call : failIfInitProvisionsDatabase,
     workflowOnly: workflowOnly,
     hasTerminal: () => false,
     setupChecks: setupChecks ?? passingInitChecks(),
-    applySetup: (state, {databaseCredential}) async {
+    applySetup: (state, {databaseCredential, configurationOnly = false}) async {
       captureInto?.add(state);
       return [state.configPath];
     },
     launchSetup: launchSetup,
     writeLine: outputCapture != null ? outputCapture.add : (_) {},
-    serviceBackend: serviceBackend,
-    loadConfig: loadConfig ?? ((_) => null),
+    loadConfig: loadConfig ?? missingInitConfig,
   );
 }
 
@@ -114,7 +121,7 @@ class _RecordingChecks extends SetupChecks {
 
   new({ProviderCredentialCheck? providerVerified})
     : super(
-        databaseReadiness: readyInitDatabase,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         configParseable: (_) async => true,
         writeProbeFile: (_) {},
@@ -160,46 +167,6 @@ class _RecordingChecks extends SetupChecks {
       workflowTrack: workflowTrack,
       bootstrapDatabase: bootstrapDatabase,
     );
-  }
-}
-
-class _FakeServiceBackend implements ServiceBackend {
-  final List<String> ops = [];
-
-  @override
-  Future<ServiceResult> install({
-    required String binPath,
-    required String configPath,
-    required int port,
-    required String instanceDir,
-    required ServiceScope scope,
-    String? sourceDir,
-    String? serviceUser,
-  }) async {
-    ops.add('install:$instanceDir:${scope.name}');
-    return const ServiceResult(success: true, message: 'installed');
-  }
-
-  @override
-  Future<ServiceResult> uninstall({required String instanceDir, required ServiceScope scope}) async {
-    ops.add('uninstall:$instanceDir');
-    return const ServiceResult(success: true, message: 'uninstalled');
-  }
-
-  @override
-  Future<ServiceStatus> status({required String instanceDir, required ServiceScope scope}) async =>
-      ServiceStatus.stopped;
-
-  @override
-  Future<ServiceResult> start({required String instanceDir, required ServiceScope scope}) async {
-    ops.add('start:$instanceDir:${scope.name}');
-    return const ServiceResult(success: true, message: 'started');
-  }
-
-  @override
-  Future<ServiceResult> stop({required String instanceDir, required ServiceScope scope}) async {
-    ops.add('stop:$instanceDir');
-    return const ServiceResult(success: true, message: 'stopped');
   }
 }
 
@@ -355,9 +322,9 @@ void main() {
           hasTerminal: () => true,
           logger: logger,
           setupChecks: passingInitChecks(),
-          loadConfig: (_) => null,
+          loadConfig: missingInitConfig,
           writeLine: (_) {},
-          applySetup: (state, {databaseCredential}) async {
+          applySetup: (state, {databaseCredential, configurationOnly = false}) async {
             states.add(state);
             return [state.configPath];
           },
@@ -389,9 +356,10 @@ void main() {
           hasTerminal: () => true,
           logger: logger,
           setupChecks: passingInitChecks(),
-          loadConfig: (_) => existing == null ? null : DartclawConfig(container: ContainerConfig(enabled: existing)),
+          loadConfig: (_) =>
+              existing == null ? missingInitConfig() : DartclawConfig(container: ContainerConfig(enabled: existing)),
           writeLine: (_) {},
-          applySetup: (state, {databaseCredential}) async {
+          applySetup: (state, {databaseCredential, configurationOnly = false}) async {
             states.add(state);
             return [state.configPath];
           },
@@ -414,16 +382,16 @@ void main() {
         hasTerminal: () => true,
         logger: logger,
         setupChecks: SetupChecks(
-          databaseReadiness: readyInitDatabase,
+          openInstallation: FakeInstallationOpener(),
           probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
           configParseable: (_) async => true,
           writeProbeFile: (_) {},
           portFree: (_, port) async => port != 3333,
           providerVerified: (_, _, _, {required hostExecution}) async => null,
         ),
-        loadConfig: (_) => null,
+        loadConfig: missingInitConfig,
         writeLine: (_) {},
-        applySetup: (state, {databaseCredential}) async {
+        applySetup: (state, {databaseCredential, configurationOnly = false}) async {
           states.add(state);
           return [state.configPath];
         },
@@ -437,20 +405,16 @@ void main() {
 
     test('workflow init writes a discoverable .dartclaw config and allowlist gitignore', () async {
       final tempDir = Directory.systemTemp.createTempSync('init_workflow_dotdir_test_');
-      final savedCwd = Directory.current;
-      addTearDown(() {
-        Directory.current = savedCwd;
-        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      });
-      Directory.current = tempDir;
+      addTearDown(() => tempDir.deleteSync(recursive: true));
       final output = <String>[];
       final cmd = InitCommand(
+        currentDirectory: tempDir.path,
         environment: manualInitDatabaseEnvironment,
         provisionDatabase: failIfInitProvisionsDatabase,
         hasTerminal: () => false,
         setupChecks: passingInitChecks(),
         writeLine: output.add,
-        loadConfig: (_) => null,
+        loadConfig: missingInitConfig,
       );
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
 
@@ -601,7 +565,7 @@ void main() {
               hasTerminal: () => true,
               setupChecks: passingInitChecks(),
               logger: logger,
-              loadConfig: (_) => null,
+              loadConfig: missingInitConfig,
               writeLine: (_) {},
             ),
           );
@@ -686,7 +650,7 @@ void main() {
         security: const SecurityConfig(contentGuardModel: 'model-from-other-file'),
       );
       final runner = CommandRunner<void>('dartclaw', 'test')
-        ..addCommand(_nonInteractiveCmd(loadConfig: (path) => path == null ? otherFile : null));
+        ..addCommand(_nonInteractiveCmd(loadConfig: (path) => path == null ? otherFile : missingInitConfig(path)));
       await expectLater(
         runner.run([
           'init',
@@ -775,7 +739,7 @@ void main() {
       final captured = <SetupState>[];
       final checks = _RecordingChecks(providerVerified: (_, _, _, {required hostExecution}) async => null);
       final config = DartclawConfig(
-        server: const ServerConfig(name: 'Existing', dataDir: '/tmp/existing', port: 4444),
+        server: ServerConfig(name: 'Existing', dataDir: _instanceDir(), port: 4444),
         agent: const AgentConfig(provider: 'codex', model: 'gpt-5'),
         gateway: const GatewayConfig(authMode: 'none'),
         security: const SecurityConfig(contentGuardModel: 'existing-guard-model'),
@@ -785,7 +749,12 @@ void main() {
           },
         ),
       );
-      final cmd = _nonInteractiveCmd(captureInto: captured, setupChecks: checks, loadConfig: (_) => config);
+      final cmd = _nonInteractiveCmd(
+        provision: true,
+        captureInto: captured,
+        setupChecks: checks,
+        loadConfig: (_) => config,
+      );
       final runner = CommandRunner<void>('dartclaw', 'test')
         ..argParser.addOption('config')
         ..addCommand(cmd);
@@ -797,13 +766,15 @@ void main() {
     });
 
     test('preflight failure stops before apply', () async {
+      final instanceDir = Directory.systemTemp.createTempSync('init_preflight_failure_test_');
+      addTearDown(() => instanceDir.deleteSync(recursive: true));
       var applyCalled = false;
       final cmd = InitCommand(
         environment: manualInitDatabaseEnvironment,
         provisionDatabase: failIfInitProvisionsDatabase,
         hasTerminal: () => false,
         setupChecks: _preflightFailureChecks(),
-        applySetup: (_, {databaseCredential}) async {
+        applySetup: (_, {databaseCredential, configurationOnly = false}) async {
           applyCalled = true;
           return [];
         },
@@ -815,6 +786,8 @@ void main() {
         runner.run([
           'init',
           '--non-interactive',
+          '--instance-dir',
+          instanceDir.path,
           '--provider',
           'claude',
           '--auth-claude',
@@ -835,13 +808,15 @@ void main() {
 
     test('verification failure after apply returns UsageException', () async {
       final applied = <SetupState>[];
-      final cmd = _nonInteractiveCmd(captureInto: applied, setupChecks: _postWriteFailureChecks());
+      final cmd = _nonInteractiveCmd(provision: true, captureInto: applied, setupChecks: _postWriteFailureChecks());
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
 
       await expectLater(
         runner.run([
           'init',
           '--non-interactive',
+          '--instance-dir',
+          _instanceDir(),
           '--provider',
           'claude',
           '--auth-claude',
@@ -860,27 +835,7 @@ void main() {
       expect(applied, hasLength(1), reason: 'the post-write stage reports after the files are written');
     });
 
-    test('empty PostgreSQL schema refuses all immediate launch modes after configuring', () async {
-      final checks = SetupChecks(
-        databaseReadiness: (_, {required bootstrap, required environment}) async => const [
-          DiagnosticRow(
-            id: 'database.connection',
-            status: DiagnosticStatus.pass,
-            summary: 'PostgreSQL connection is ready.',
-          ),
-          DiagnosticRow(
-            id: 'database.schema',
-            status: DiagnosticStatus.fail,
-            summary: 'PostgreSQL application schema is empty.',
-            fixable: true,
-          ),
-        ],
-        probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
-        configParseable: (_) async => true,
-        writeProbeFile: (_) {},
-        portFree: (_, _) async => true,
-        providerVerified: (_, _, _, {required hostExecution}) async => null,
-      );
+    test('a manually provisioned database refuses all immediate launch modes after configuring', () async {
       for (final launch in ['foreground', 'background', 'service']) {
         final applied = <SetupState>[];
         final launched = <String>[];
@@ -888,7 +843,6 @@ void main() {
         final cmd = _nonInteractiveCmd(
           captureInto: applied,
           outputCapture: output,
-          setupChecks: checks,
           launchSetup: (mode, _) async => launched.add(mode),
         );
         final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
@@ -910,24 +864,26 @@ void main() {
             isA<UsageException>().having(
               (error) => error.message,
               'message',
-              allOf(contains('doctor --fix'), contains('retry --launch $launch')),
+              allOf(contains('doctor --fix'), contains('before launch')),
             ),
           ),
         );
         expect(applied, hasLength(1));
-        expect(output, contains('Status: configured but unverified'));
+        expect(output, contains(startsWith('Configuration saved to')));
         expect(launched, isEmpty);
       }
     });
 
     test('configured but unverified state is surfaced when provider verification fails', () async {
       final output = <String>[];
-      final cmd = _nonInteractiveCmd(outputCapture: output, setupChecks: _unverifiedChecks());
+      final cmd = _nonInteractiveCmd(provision: true, outputCapture: output, setupChecks: _unverifiedChecks());
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
 
       await runner.run([
         'init',
         '--non-interactive',
+        '--instance-dir',
+        _instanceDir(),
         '--provider',
         'claude',
         '--auth-claude',
@@ -945,12 +901,14 @@ void main() {
         providerVerified: (providerId, _, _, {required hostExecution}) async =>
             providerId == 'claude' ? null : 'not verified',
       );
-      final cmd = _nonInteractiveCmd(outputCapture: output, setupChecks: checks);
+      final cmd = _nonInteractiveCmd(provision: true, outputCapture: output, setupChecks: checks);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
 
       await runner.run([
         'init',
         '--non-interactive',
+        '--instance-dir',
+        _instanceDir(),
         '--provider',
         'claude',
         '--provider',
@@ -970,30 +928,6 @@ void main() {
       expect(checks.providerCalls.single, ['claude', 'codex']);
       expect(output.join('\n'), contains('configured but unverified'));
       expect(output.join('\n'), contains('codex'));
-    });
-
-    test('launch=service installs and starts the selected instance service', () async {
-      final backend = _FakeServiceBackend();
-      final cmd = _nonInteractiveCmd(serviceBackend: backend);
-      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(cmd);
-
-      await runner.run([
-        'init',
-        '--non-interactive',
-        '--provider',
-        'claude',
-        '--auth-claude',
-        'oauth',
-        '--model-claude',
-        'sonnet',
-        '--launch',
-        'service',
-        '--instance-dir',
-        '/tmp/service-instance',
-      ]);
-
-      expect(backend.ops, contains('install:/tmp/service-instance:user'));
-      expect(backend.ops, contains('start:/tmp/service-instance:user'));
     });
 
     test('full-track flags populate supported advanced fields', () async {
@@ -1136,9 +1070,9 @@ void main() {
       provisionDatabase: provisioner.call,
       readSecret: readSecret,
       localPostgres: localPostgres,
-      loadConfig: (_) => existingConfig,
+      loadConfig: (path) => existingConfig ?? missingInitConfig(path),
       writeLine: output.add,
-      applySetup: (state, {databaseCredential}) async {
+      applySetup: (state, {databaseCredential, configurationOnly = false}) async {
         appliedCredentials.add(databaseCredential);
         return [state.configPath];
       },
@@ -1197,7 +1131,7 @@ void main() {
 
       expect(provisioner.calls, isEmpty);
       expect(appliedCredentials, [null]);
-      expect(checks.verifyBootstrap, [false]);
+      expect(checks.verifyBootstrap, isEmpty, reason: 'the manual path stops at the saved configuration');
     });
 
     test('an existing database reference is left alone unless provisioning is requested', () async {

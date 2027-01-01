@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 910" width="1000" height="910" role="img" aria-labelledby="title desc">
   <title id="title">Crowd coding: the path of a message through a shared room</title>
-  <desc id="desc">A participant message passes the Google Chat access gate, pause check, reserved-command handler and per-sender limit before entering a shared-session turn. A task binding contributes its task ID to the turn.</desc>
+  <desc id="desc">A participant message passes the Google Chat access gate, pause check, reserved-command handler and per-sender limit before entering a shared-session turn.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -74,7 +74,6 @@
     svg:has(#appcmd:hover) .edges :is(.f-appcmd,.t-appcmd) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#pausedq:hover) .edges :is(.f-pausedq,.t-pausedq) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#reserved:hover) .edges :is(.f-reserved,.t-reserved) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#bound:hover) .edges :is(.f-bound,.t-bound) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#limits:hover) .edges :is(.f-limits,.t-limits) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#reply:hover) .edges :is(.f-reply,.t-reply) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
   </style>
@@ -106,7 +105,6 @@
     <g class="e dash f-webhook t-appcmd"><path d="M446,244 H538"/><text class="el" x="492" y="236" text-anchor="middle">app command</text></g>
     <g class="e dash f-pause t-pausedq"><path d="M446,350 H538"/><text class="el" x="492" y="342" text-anchor="middle">paused</text></g>
     <g class="e dash f-bridge t-reserved"><path d="M446,447 H538"/><text class="el" x="492" y="439" text-anchor="middle">reserved</text></g>
-    <g class="e  f-bound t-turn"><path d="M540,513 H476 V674 H446"/><text class="el" x="508" y="505" text-anchor="middle">task ID</text></g>
     <g class="e  f-limits t-turn"><path d="M540,606 H500 V690 H446"/><text class="el" x="508" y="658" text-anchor="start">every turn</text></g>
     <g class="e main f-turn t-reply"><path d="M446,722 H538"/><text class="el" x="492" y="714" text-anchor="middle">reply</text></g>
   </g>
@@ -128,7 +126,7 @@
     <text class="sub" x="62" y="275">a message also sent through Space Events counts once</text>
     <g class="d"><text class="p1" x="36" y="862"><tspan class="b">Google Chat webhook</tspan> · the webhook applies the access gate before anything else: group_access and the group allowlist, then require_mention</text><text class="p2" x="36" y="882">Without Space Events only @mentions arrive; a message that arrives both ways is processed once.</text></g>
   </g></a>
-  <a href="../08-crowd-coding.md#thread-binding"><g class="n tint k-host" id="pause">
+  <a href="../08-crowd-coding.md#deterministic-controls-all-scenarios"><g class="n tint k-host" id="pause">
     <rect class="box" x="24" y="312" width="420" height="76" rx="9"/>
     <g class="step"><circle cx="44" cy="334" r="10"/><text x="44" y="338">3</text></g>
     <text class="name" x="62" y="335">pause check</text>
@@ -143,7 +141,7 @@
     <text class="sub" x="62" y="455">reserved command: run or refused, then consumed</text>
     <text class="sub" x="62" y="471">per-sender rate limit, admins exempt</text>
     <text class="sub" x="62" y="487">a message consumed by a check stops here</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">bridge checks, in this order</tspan> · reserved commands, then the per-sender rate limit</text><text class="p2" x="36" y="882">A rate-limited sender gets a refusal. Task threads use the same limit.</text></g>
+    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">bridge checks, in this order</tspan> · reserved commands, then the per-sender rate limit</text><text class="p2" x="36" y="882">A rate-limited sender gets a refusal.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#rate-limits"><g class="n tint k-host" id="queue">
     <rect class="box" x="24" y="564" width="420" height="76" rx="9"/>
@@ -180,15 +178,9 @@
   <a href="../08-crowd-coding.md#deterministic-controls-all-scenarios"><g class="n tint k-sec" id="reserved">
     <rect class="box" x="540" y="414" width="436" height="66" rx="9"/>
     <text class="name" x="552" y="437">reserved commands</text>
-    <text class="sub" x="552" y="455">/stop /pause /resume /bind /unbind, matched exactly</text>
+    <text class="sub" x="552" y="455">/stop /pause /resume, matched exactly</text>
     <text class="sub" x="552" y="471">/stop cancels turns and tasks; non-admins refused, audited</text>
     <g class="d"><text class="p1" x="36" y="862"><tspan class="b">reserved commands</tspan> · consumed whether run or refused; a non-admin sender is refused and one audit entry is written when admin_senders is set</text><text class="p2" x="36" y="882">/stop cancels active turns and every running or queued task and broadcasts an emergency_stop event.</text></g>
-  </g></a>
-  <a href="../08-crowd-coding.md#thread-binding"><g class="n tint k-host" id="bound">
-    <rect class="box" x="540" y="488" width="436" height="50" rx="9"/>
-    <text class="name" x="552" y="507">task context</text>
-    <text class="sub" x="552" y="523">a bound thread gives the channel turn a task ID</text>
-    <g class="d"><text class="p1" x="36" y="862"><tspan class="b">task context</tspan> · features.thread_binding.enabled lets the current task binding supply its ID to the channel turn</text><text class="p2" x="36" y="882">Bindings come from /bind, task_bind and task notifications. The channel session supplies the history, reader and policy.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#governance-tuning-guide"><g class="n tint k-sec" id="limits">
     <rect class="box" x="540" y="564" width="436" height="84" rx="9"/>

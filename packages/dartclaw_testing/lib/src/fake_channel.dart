@@ -10,6 +10,7 @@ class FakeChannel extends Channel {
     this.ownedJids = const {},
     this.ownsAllJids = false,
     this.throwOnSend = false,
+    this.sendsFiles = false,
     this.responseFormatter,
     this.threadedNotifications,
   });
@@ -22,6 +23,9 @@ class FakeChannel extends Channel {
 
   @override
   final ThreadedNotifications? threadedNotifications;
+
+  @override
+  final bool sendsFiles;
 
   /// JIDs explicitly owned by this channel.
   final Set<String> ownedJids;

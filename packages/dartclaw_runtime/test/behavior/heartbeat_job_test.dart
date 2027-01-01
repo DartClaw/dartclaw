@@ -71,7 +71,7 @@ void main() {
       await service.executeJobForTesting(job);
       await pumpEventQueue();
 
-      expect(turns.startTurnCallCount, 0, reason: shape);
+      expect(turns.executeTurnCallCount, 0, reason: shape);
       expect(sessions.keys, isEmpty, reason: shape);
       expect(failures, isEmpty, reason: shape);
       expect(service.isJobPaused(heartbeatJobId), isFalse, reason: 'the fire must not disable the schedule');
@@ -87,13 +87,13 @@ void main() {
     await service.executeJobForTesting(job);
     await service.executeJobForTesting(job);
 
-    expect(turns.startTurnCallCount, 2);
+    expect(turns.executeTurnCallCount, 2);
     expect(sessions.keys, hasLength(2));
     expect(sessions.keys.every((key) => key.startsWith('agent:main:cron:heartbeat')), isTrue);
-    final started = turns.startedTurns.first;
+    final started = turns.executedTurns.first;
     expect(started.source, 'cron');
     expect(started.agentName, 'cron:$heartbeatJobId');
-    expect(started.promptScope, PromptScope.task);
+    expect(turns.reservedTurns.first.promptScope, PromptScope.task);
     expect(started.messages.single['content'], contains('- [ ] Check server health'));
     expect(failures, isEmpty);
   });
@@ -106,11 +106,11 @@ void main() {
 
     service.pauseJob(heartbeatJobId);
     await service.executeJobForTesting(job);
-    expect(turns.startTurnCallCount, 0);
+    expect(turns.executeTurnCallCount, 0);
 
     service.resumeJob(heartbeatJobId);
     await service.executeJobForTesting(job);
-    expect(turns.startTurnCallCount, 1);
+    expect(turns.executeTurnCallCount, 1);
   });
 }
 

@@ -59,6 +59,31 @@ void main() {
       }
     });
 
+    test('checks the address of a WebSocket watch and blocks one it cannot read', () async {
+      GuardContext watch(Object? ws) => GuardContext(
+        hookPoint: 'beforeToolCall',
+        toolName: 'shell',
+        rawProviderToolName: 'Monitor',
+        toolInput: {'ws': ws, 'description': 'events'},
+        timestamp: DateTime.now(),
+      );
+      expect((await guard.evaluate(watch({'url': 'wss://api.github.com/events'}))).isPass, isTrue);
+
+      final blocked = <({Object? ws, String message})>[
+        (ws: {'url': 'wss://evil.com/stream'}, message: 'evil.com'),
+        (ws: {'url': 'ws://10.0.0.1:8080/'}, message: 'IP address'),
+        (ws: {'url': 'wss:///no-host'}, message: 'not readable'),
+        (ws: {'url': 7}, message: 'not readable'),
+        (ws: const <String, dynamic>{}, message: 'not readable'),
+        (ws: 'wss://api.github.com/events', message: 'not readable'),
+      ];
+      for (final (:ws, :message) in blocked) {
+        final verdict = await guard.evaluate(watch(ws));
+        expect(verdict.isBlock, isTrue, reason: '$ws');
+        expect(verdict.message, contains(message), reason: '$ws');
+      }
+    });
+
     test('hint names the agent key for web fetch and shell without an override entry', () async {
       for (final context in [
         _fetch('https://evil.example/page', agentId: 'search'),

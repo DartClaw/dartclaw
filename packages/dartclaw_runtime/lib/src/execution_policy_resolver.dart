@@ -27,21 +27,9 @@ final class ExecutionPolicyResolver {
   ///
   /// [availableContainerProfiles] are the container profiles this deployment
   /// can actually run; an empty set means no container runtime is available.
-  ///
-  /// [declaredContainerProfileFor] resolves the container profile a
-  /// composer-supplied harness registration declares for a provider, or `null`
-  /// when it declares none. It is the only source of a provider-declared
-  /// profile — the registration reads it straight out of operator YAML, so
-  /// there is no second, code-declared default to rank against it. It is read
-  /// per resolution rather than snapshotted, because placement is resolved
-  /// before the runtime's effective provider entries exist.
-  new({
-    required DartclawConfig config,
-    required Set<String> availableContainerProfiles,
-    String? Function(String providerId)? declaredContainerProfileFor,
-  }) : _config = config,
-       _availableContainerProfiles = Set.unmodifiable(availableContainerProfiles),
-       _declaredContainerProfileFor = declaredContainerProfileFor;
+  new({required DartclawConfig config, required Set<String> availableContainerProfiles})
+    : _config = config,
+      _availableContainerProfiles = Set.unmodifiable(availableContainerProfiles);
 
   /// Creates the task-policy authority for standalone compositions whose only
   /// placement input is the primary runner's already-resolved policy.
@@ -65,7 +53,6 @@ final class ExecutionPolicyResolver {
 
   final DartclawConfig _config;
   final Set<String> _availableContainerProfiles;
-  final String? Function(String providerId)? _declaredContainerProfileFor;
 
   /// The deployment default, derived solely from whether containers are enabled.
   ///
@@ -80,9 +67,9 @@ final class ExecutionPolicyResolver {
   );
 
   /// Resolves the primary agent's policy.
-  ExecutionPolicy resolveForPrimary({required String providerId}) => _resolve(
+  ExecutionPolicy resolveForPrimary() => _resolve(
     explicitMode: _config.agent.execution,
-    containerProfile: _providerContainerProfile(providerId) ?? neutralContainerProfile,
+    containerProfile: neutralContainerProfile,
     subject: 'the primary agent',
     yamlPath: 'agent.execution',
   );
@@ -95,24 +82,14 @@ final class ExecutionPolicyResolver {
 
   /// Resolves a logical agent's policy, inheriting the primary agent's mode
   /// when [definition] declares none.
-  ///
-  /// A profile the agent does not declare itself falls back to the one its
-  /// provider's harness registration declares. That registration is operator
-  /// YAML as much as `security_profile` is, so an inherited host mode must
-  /// reject rather than discard it.
-  ExecutionPolicy resolveForAgent(AgentDefinition definition, {required String providerId}) {
-    final declaredProfile = _providerContainerProfile(providerId);
-    return _resolve(
-      explicitMode: definition.execution,
-      inheritedMode: _config.agent.execution,
-      profileIsOperatorConfigured: definition.securityProfile != null
-          ? definition.profileIsOperatorConfigured
-          : declaredProfile != null,
-      containerProfile: definition.securityProfile ?? declaredProfile ?? neutralContainerProfile,
-      subject: 'logical agent "${definition.id}"',
-      yamlPath: 'agent.agents.${definition.id}.execution',
-    );
-  }
+  ExecutionPolicy resolveForAgent(AgentDefinition definition) => _resolve(
+    explicitMode: definition.execution,
+    inheritedMode: _config.agent.execution,
+    profileIsOperatorConfigured: definition.securityProfile != null && definition.profileIsOperatorConfigured,
+    containerProfile: definition.securityProfile ?? neutralContainerProfile,
+    subject: 'logical agent "${definition.id}"',
+    yamlPath: 'agent.agents.${definition.id}.execution',
+  );
 
   /// Resolves the task lane, applying an explicit operator-declared profile.
   ExecutionPolicy resolveForTask({String? securityProfile}) {
@@ -200,9 +177,8 @@ final class ExecutionPolicyResolver {
   List<String> failClosedWarnings({Iterable<AgentDefinition>? agents}) {
     final warnings = <String>[];
     for (final definition in agents ?? _config.agent.definitions) {
-      final providerId = definition.provider ?? _config.agent.provider;
       try {
-        resolveForAgent(definition, providerId: providerId);
+        resolveForAgent(definition);
       } on ExecutionPolicyException catch (error) {
         warnings.add('Agent "${definition.id}" cannot run in this deployment: ${error.message}');
       }
@@ -243,18 +219,13 @@ final class ExecutionPolicyResolver {
       if (!verdict.isSupported) warnings.add(verdict.message);
     }
 
-    check(defaultProviderId, () => resolveForPrimary(providerId: defaultProviderId));
+    check(defaultProviderId, resolveForPrimary);
     for (final definition in agents ?? _config.agent.definitions) {
-      final providerId = definition.provider ?? defaultProviderId;
-      check(providerId, () => resolveForAgent(definition, providerId: providerId));
+      check(definition.provider ?? defaultProviderId, () => resolveForAgent(definition));
     }
     check(defaultProviderId, resolveForTask);
     return List.unmodifiable(warnings);
   }
-
-  /// The container profile a harness registration declares for [providerId],
-  /// or `null` when none does.
-  String? _providerContainerProfile(String providerId) => _declaredContainerProfileFor?.call(providerId);
 
   /// [explicitMode] is the mode selected at [yamlPath] — the subject's own key.
   /// [inheritedMode] is the deployment-level `agent.execution` a subject may

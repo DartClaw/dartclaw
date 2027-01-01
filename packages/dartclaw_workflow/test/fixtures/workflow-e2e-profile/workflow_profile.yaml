@@ -74,7 +74,3 @@ governance:
 
 tasks:
   completion_action: accept
-
-features:
-  thread_binding:
-    enabled: true

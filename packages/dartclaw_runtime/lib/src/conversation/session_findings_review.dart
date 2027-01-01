@@ -55,8 +55,12 @@ extension SessionFindingsReview on SessionFindings {
           'changes': const [],
         },
         ...status.toJson(),
+        if (status.status == MemoryReviewStatus.outcomeUnknown)
+          'operation_id': ?await messages.conversations?.pendingReview(selected.review.principal),
         'decision': _decisionFor(selected.review),
         'source_title': selected.source.session.title ?? 'Original conversation',
+        // Only a resumed conversation can prepare the fresh review a stale one needs.
+        if (SessionFindings._isArchived(selected.source)) 'archived': true,
         'summary': summary,
       };
     });
@@ -83,11 +87,14 @@ extension SessionFindingsReview on SessionFindings {
     required int page,
     required int pageSize,
   }) async {
+    if (messages.conversations case final store?) {
+      return _storedQueue(store, principal, page, pageSize);
+    }
     final rows = <Map<String, Object?>>[];
     for (final session in await sessions.listSessions()) {
       if (SessionService.persistedPrincipal(session) != principal) continue;
       final visible = await _readReview(() async {
-        final source = await _source(session.id, null);
+        final source = await _reviewSource(session.id);
         if (source == null || source.principal != principal || corpusFor(source.session) == null) return null;
         final store = await _read(source);
         final reviews = SessionFindings._section(store, 'reviews');
@@ -163,11 +170,11 @@ extension SessionFindingsReview on SessionFindings {
   }
 
   Future<_ReviewContext?> _reviewContext(String id, String reviewId, String? principal) async {
-    final source = await _source(id, null);
+    final source = await _reviewSource(id);
     if (source == null || source.principal == null || (principal != null && principal != source.principal)) return null;
     final corpus = corpusFor(source.session);
     if (corpus == null) return null;
-    final store = await _read(source);
+    final store = await _read(source, selectedId: reviewId);
     final record = _storedReview(store, reviewId);
     if (record == null) return null;
     final review = PrivateFindingsReview.fromJson(record);
@@ -176,6 +183,7 @@ extension SessionFindingsReview on SessionFindings {
         review.principal != source.principal) {
       return null;
     }
+    if (messages.conversations != null && !corpus.matchesReviewCollection(review.baseCollection)) return null;
     return (source: source, corpus: corpus, store: store, record: record, review: review);
   }
 
@@ -202,7 +210,7 @@ extension SessionFindingsReview on SessionFindings {
 
   Future<bool> _reviewOriginalsMatch(_ReviewContext selected) async {
     final originals = await _reviewOriginals(selected);
-    final source = await _source(selected.review.sourceSession, null);
+    final source = await _reviewSource(selected.review.sourceSession);
     return originals != null && _sameReviewDestination(selected, source);
   }
 
@@ -216,13 +224,11 @@ extension SessionFindingsReview on SessionFindings {
   Future<MemoryReviewDecision?> _approvalReceipt(_ReviewContext selected) async {
     final record = selected.record['approval'] as Map<String, dynamic>?;
     if (record == null) return null;
-    final sealed = await _readReview(
-      () => selected.corpus.hasCommitWitness(selected.review.baseCollection, _receiptWitness(record)),
-    );
+    final sealed = await _readReview(() => _witnessed(selected, record));
     if (sealed == null) return _unknown;
     if (!sealed) return null;
     final searchCurrent = await _readReview(() async => await projectionCurrent?.call(selected.source.session));
-    final source = await _source(selected.review.sourceSession, null);
+    final source = await _reviewSource(selected.review.sourceSession);
     if (!_sameReviewDestination(selected, source)) return _unavailable;
     return MemoryReviewDecision(
       MemoryReviewStatus.saved,
@@ -231,11 +237,19 @@ extension SessionFindingsReview on SessionFindings {
     );
   }
 
-  String _receiptWitness(Map<String, dynamic> record) => sha256.convert(utf8.encode(jsonEncode(record))).toString();
+  String _receiptWitness(Map<String, dynamic> record) => PostgresConversations.reviewWitness(record);
+
+  Future<bool?> _witnessed(_ReviewContext selected, Map<String, dynamic> record) async {
+    final witness = _receiptWitness(record);
+    final store = messages.conversations;
+    if (store == null) return selected.corpus.hasCommitWitness(selected.review.baseCollection, witness);
+    return store.resolveReview(selected.corpus, record['witness_nonce'] as String, witness);
+  }
 
   Future<MemoryReviewDecision> _reviewStatus(_ReviewContext selected) async {
     final receipt = await _approvalReceipt(selected);
     if (receipt != null) return receipt;
+    if (await messages.conversations?.pendingReview(selected.review.principal) != null) return _unknown;
     if (!await _reviewOriginalsMatch(selected)) return _unavailable;
     final status = await _sourceDecisionStatus(selected);
     if (status != MemoryReviewStatus.pending) return MemoryReviewDecision(status);
@@ -247,11 +261,11 @@ extension SessionFindingsReview on SessionFindings {
   }
 
   Future<MemoryReviewStatus> _sourceDecisionStatus(_ReviewContext selected) async {
-    final source = await _source(selected.review.sourceSession, null);
+    final source = await _reviewSource(selected.review.sourceSession);
     if (!_sameReviewDestination(selected, source)) return MemoryReviewStatus.unavailable;
     try {
       final latest = await _originals(source!, after: selected.review.reviewedPosition);
-      if (!_sameReviewDestination(selected, await _source(source.session.id, null))) {
+      if (!_sameReviewDestination(selected, await _reviewSource(source.session.id))) {
         return MemoryReviewStatus.unavailable;
       }
       if (!latest.completeAfter ||
@@ -277,6 +291,12 @@ extension SessionFindingsReview on SessionFindings {
     // A scheduled and a requested preview may already contain the same rejected change.
     for (final entry in reviews.entries.toList()) {
       final record = entry.value as Map<String, dynamic>;
+      if (record['approval'] == true) continue;
+      if (record['member_digests'] case final List<dynamic> digests) {
+        final candidate = (set: record['evidence'] as String, members: digests.cast<String>());
+        if (record['approval'] == null && candidate.rejectedBy(rejected)) reviews.remove(entry.key);
+        continue;
+      }
       final other = PrivateFindingsReview.fromJson(record);
       final candidate = _reviewEvidence(selected.source, other.changes, other.versions);
       if (!candidate.rejectedBy(rejected)) continue;
@@ -315,6 +335,7 @@ extension SessionFindingsReview on SessionFindings {
     generation: selected.store['generation'] as String?,
     next: {...selected.store, 'generation': SessionFindings._uuid.v4(), 'reviews': reviews, 'rejected': ?rejected},
     stillAllowed: () => true,
+    archived: SessionFindings._isArchived(selected.source),
   );
 
   Future<MemoryReviewDecision> _approveReview(_ReviewContext selected) async {

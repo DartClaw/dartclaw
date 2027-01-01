@@ -88,13 +88,8 @@ void main() {
     );
   });
 
-  test('an undeclared key inside an entry is still accepted', () async {
-    // Several entries are open on purpose — `ProviderEntry.options` absorbs
-    // unnamed `providers.<id>` keys and `dartclaw init` writes some itself —
-    // and no entry shape declares whether it is closed. Refusing here would
-    // refuse a config DartClaw wrote.
-    final router = createRouter();
-    await adminApi(router).expectJsonObject(
+  test('an undeclared key inside an entry is refused in the words of an unknown field', () async {
+    final json = await adminApi(createRouter()).expectJsonObject(
       'PATCH',
       '/api/config',
       json: {
@@ -102,7 +97,80 @@ void main() {
           'researcher': {'prompt': 'research things', 'not_a_declared_key': 'x'},
         },
       },
+      status: 400,
+    );
+
+    const path = 'agent.agents.researcher.not_a_declared_key';
+    expect(json['errors'], [
+      {'field': path, 'message': unknownConfigFieldMessage(path)},
+    ]);
+  });
+
+  test('a provider entry still takes an option DartClaw does not declare', () async {
+    await adminApi(createRouter()).expectJsonObject(
+      'PATCH',
+      '/api/config',
+      json: {
+        'providers': {
+          'claude': {'executable': 'claude', 'auth_method': 'oauth'},
+        },
+      },
       status: 200,
     );
+  });
+
+  test('a partial map keeps the entries it omits and null deletes one', () async {
+    File(configPath).writeAsStringSync('''
+agent:
+  agents:
+    writer: {prompt: write, tools: [Read]}
+    critic: {prompt: judge, tools: [Read]}
+    old: {prompt: gone, tools: [Read]}
+''');
+
+    await adminApi(createRouter()).expectJsonObject(
+      'PATCH',
+      '/api/config',
+      json: {
+        'agent.agents': {
+          'critic': {'prompt': 'judge harder'},
+          'old': null,
+        },
+      },
+      status: 200,
+    );
+
+    expect(ConfigWriter(configPath: configPath).readDocument()['agent'], {
+      'agents': {
+        'writer': {
+          'prompt': 'write',
+          'tools': ['Read'],
+        },
+        'critic': {'prompt': 'judge harder'},
+      },
+    });
+  });
+
+  test('a map write cannot delete or set a read-only field that sits beside the entries', () async {
+    const stored = 'projects:\n  localPathAllowlist: [/srv/repos]\n  app: {remote: "https://example.com/app.git"}\n';
+    for (final value in [
+      null,
+      ['/'],
+    ]) {
+      File(configPath).writeAsStringSync(stored);
+      final json = await adminApi(createRouter()).expectJsonObject(
+        'PATCH',
+        '/api/config',
+        json: {
+          'projects': {'localPathAllowlist': value},
+        },
+        status: 400,
+      );
+      expect((json['errors'] as List).single, {
+        'field': 'projects.localPathAllowlist',
+        'message': "Field 'projects.localPathAllowlist' is read-only",
+      });
+      expect(File(configPath).readAsStringSync(), stored);
+    }
   });
 }

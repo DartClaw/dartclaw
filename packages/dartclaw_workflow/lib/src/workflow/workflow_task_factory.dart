@@ -239,9 +239,6 @@ Map<String, dynamic> stripWorkflowStepConfig(Map<String, dynamic> taskConfig) {
     '_workflowProviderSessionId',
     '_workflowStructuredOutputPayload',
     '_workflowStepId',
-    '_workflowInputTokensNew',
-    '_workflowCacheReadTokens',
-    '_workflowOutputTokens',
     '_continueProviderSessionId',
     WorkflowTaskConfig.mapIterationIndex,
     '_mapIterationTotal',
@@ -261,7 +258,6 @@ WorkflowStepExecution buildWorkflowStepExecutionFromConfig({
   required WorkflowStep step,
   required Map<String, dynamic> taskConfig,
 }) {
-  final tokenBreakdown = buildTokenBreakdownJson(taskConfig);
   return WorkflowStepExecution(
     taskId: taskId,
     agentExecutionId: agentExecutionId,
@@ -276,7 +272,6 @@ WorkflowStepExecution buildWorkflowStepExecutionFromConfig({
     followUpPromptsJson: encodeJsonString(taskConfig['_workflowFollowUpPrompts']),
     mapIterationIndex: intOrNull(taskConfig[WorkflowTaskConfig.mapIterationIndex]),
     mapIterationTotal: intOrNull(taskConfig['_mapIterationTotal']),
-    stepTokenBreakdownJson: tokenBreakdown,
   );
 }
 
@@ -284,29 +279,6 @@ String? _trimmedString(Object? value) {
   if (value is! String) return null;
   final trimmed = value.trim();
   return trimmed.isEmpty ? null : trimmed;
-}
-
-String? buildTokenBreakdownJson(Map<String, dynamic> taskConfig) {
-  final inputTokensNew = intOrNull(taskConfig['_workflowInputTokensNew']);
-  final cacheReadTokens = intOrNull(taskConfig['_workflowCacheReadTokens']);
-  final outputTokens = intOrNull(taskConfig['_workflowOutputTokens']);
-  if (inputTokensNew == null && cacheReadTokens == null && outputTokens == null) {
-    return null;
-  }
-  return jsonEncode({
-    ...?switch (inputTokensNew) {
-      final value? => {'inputTokensNew': value},
-      null => null,
-    },
-    ...?switch (cacheReadTokens) {
-      final value? => {'cacheReadTokens': value},
-      null => null,
-    },
-    ...?switch (outputTokens) {
-      final value? => {'outputTokens': value},
-      null => null,
-    },
-  });
 }
 
 String? encodeJsonString(Object? value) => value == null ? null : jsonEncode(value);

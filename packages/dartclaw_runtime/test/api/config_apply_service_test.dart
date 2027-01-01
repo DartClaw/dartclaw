@@ -48,4 +48,37 @@ governance:
       expect(File(p.join(dataDir, 'restart.pending')).existsSync(), isFalse);
     }
   });
+
+  test('a change outside channels.slack that Slack could not start with is refused', () async {
+    const slackConfig = '''
+credentials:
+  slack-bot: {api_key: xoxb-private-bot-value}
+  slack-app: {api_key: xapp-private-app-value}
+knowledge:
+  inbox:
+    enabled: true
+channels:
+  slack:
+    enabled: true
+    webhook_path: /integrations/slack
+    bot_token_credential: slack-bot
+    app_token_credential: slack-app
+    dm_access: pairing
+    history_feed:
+      enabled: true
+      channels: [{id: C0ENG}]
+''';
+    for (final (updates, problem) in const [
+      ({'knowledge.inbox.enabled': false}, 'requires knowledge.inbox.enabled'),
+      ({'channels.google_chat.webhook_path': '/integrations/slack'}, 'collides with the Google Chat webhook path'),
+    ]) {
+      File(configPath).writeAsStringSync(slackConfig);
+
+      final result = await service.apply(updates);
+
+      expect(result.errors.single.message, contains(problem));
+      expect(result.errors.single.field, updates.keys.single);
+      expect(File(configPath).readAsStringSync(), slackConfig);
+    }
+  });
 }

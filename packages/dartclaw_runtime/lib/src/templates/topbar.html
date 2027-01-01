@@ -58,9 +58,11 @@
         <span class="palette-item-label">Export transcript</span>
       </button>
       <div class="pop-sep"></div>
-      <button type="button" class="palette-item" role="menuitem" data-chat-action="temporary-create">
+      <button type="button" class="palette-item" role="menuitem" data-chat-action="temporary-create"
+        tl:attr="aria-disabled=${temporaryDisabled}">
         <span class="icon icon-clock" aria-hidden="true"></span>
         <span class="palette-item-label">New temporary chat</span>
+        <span tl:if="${temporaryRefusal}" class="palette-item-context" tl:text="${temporaryRefusal}">reason</span>
       </button>
       <button tl:if="${showResume}" type="button" class="palette-item" role="menuitem"
         data-session-resume="true" tl:attr="data-session-id=${sessionId}">
@@ -84,8 +86,6 @@
       aria-label="Attention">
       <div class="pop-head">
         Attention
-        <button type="button" class="btn btn-icon-sm" data-attention-read-all
-          data-icon="check" aria-label="Mark all read"></button>
       </div>
       <div data-attention-list></div>
       <button type="button" class="btn btn-ghost btn-sm attention-next" data-attention-next hidden>Next page</button>
@@ -115,8 +115,6 @@
       aria-label="Attention">
       <div class="pop-head">
         Attention
-        <button type="button" class="btn btn-icon-sm" data-attention-read-all
-          data-icon="check" aria-label="Mark all read"></button>
       </div>
       <div data-attention-list></div>
       <button type="button" class="btn btn-ghost btn-sm attention-next" data-attention-next hidden>Next page</button>
@@ -149,8 +147,6 @@
       aria-label="Attention">
       <div class="pop-head">
         Attention
-        <button type="button" class="btn btn-icon-sm" data-attention-read-all
-          data-icon="check" aria-label="Mark all read"></button>
       </div>
       <div data-attention-list></div>
       <button type="button" class="btn btn-ghost btn-sm attention-next" data-attention-next hidden>Next page</button>

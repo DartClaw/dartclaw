@@ -98,13 +98,12 @@ DartclawConfig _config(Directory root) => DartclawConfig(
 );
 
 Future<StorageWiring> _wire(DartclawConfig config, EventBus eventBus, EmbeddingProvider provider) async {
-  final backend = PostgresVectorTestBackend();
   final indices = <PostgresFtsTable, InMemoryFullTextIndex>{};
+  final backend = PostgresVectorTestBackend(lexicalIndexes: indices);
   final wiring = StorageWiring(
     config: config,
     eventBus: eventBus,
     taskBackendFactory: (_) async => backend,
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     embeddingProviderFactory: () => provider,

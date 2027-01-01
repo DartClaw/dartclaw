@@ -58,7 +58,11 @@ void main() {
     for (final providerId in providerIds) {
       factory.register(
         providerId,
-        (_) => FakeAgentHarness(promptStrategy: PromptStrategy.append, supportsNoWorkTools: providerId == 'claude'),
+        (_) => FakeAgentHarness(
+          promptStrategy: PromptStrategy.append,
+          supportsNoWorkTools: providerId == 'claude',
+          supportsMaxTurns: providerId == 'claude',
+        ),
       );
     }
     return factory;
@@ -244,6 +248,48 @@ void main() {
       }
     });
   }
+
+  group('agent.max_turns', () {
+    Iterable<String> notices(Iterable<String> messages) =>
+        messages.where((message) => message.contains('agent.max_turns'));
+
+    void configureProviders(List<String> providerIds, {int? maxTurns}) {
+      config = config.copyWith(
+        agent: AgentConfig(provider: providerIds.first, maxTurns: maxTurns),
+        providers: ProvidersConfig(
+          entries: {
+            for (final id in providerIds)
+              id: ProviderEntry(
+                executable: Platform.resolvedExecutable,
+                options: const {'credentials_required': false, 'approval': 'on-request'},
+              ),
+          },
+        ),
+      );
+    }
+
+    test('warns once and names only the providers that cannot honour it', () async {
+      configureProviders(['claude', 'codex', 'goose'], maxTurns: 50);
+
+      final notice = notices(await wireAndCollectHarnessMessages(['claude', 'codex', 'goose'])).single;
+
+      expect(notice, contains('agent.max_turns: 50'));
+      expect(notice, contains('codex, goose'));
+      expect(notice, isNot(contains('claude')));
+    });
+
+    test('stays silent when every configured provider honours it', () async {
+      configureProviders(['claude'], maxTurns: 50);
+
+      expect(notices(await wireAndCollectHarnessMessages(['claude', 'codex'])), isEmpty);
+    });
+
+    test('stays silent when it is unset', () async {
+      configureProviders(['codex']);
+
+      expect(notices(await wireAndCollectHarnessMessages(['codex'])), isEmpty);
+    });
+  });
 
   group('unhardened primary on channel ingress', () {
     const warningFragment =

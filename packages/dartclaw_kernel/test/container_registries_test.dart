@@ -303,7 +303,7 @@ void main() {
         'a field registries do not have',
         '    x:\n${upstream('https://x.example')}      headers: {}\n',
         'container.registries.x.headers',
-        'not a registry record field',
+        'Unknown config field',
       ),
       (
         'a record name that is not one lowercase segment',

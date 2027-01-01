@@ -173,6 +173,20 @@ class WorkflowTemplateEngine {
     });
   }
 
+  /// The project ID a workflow's [template] (its `project:` field) names, trimmed; [mapCtx] as in [resolveWithMap].
+  ///
+  /// Null when [template] is absent, resolves to blank, or references an unset variable: start-up enforces the required
+  /// variables, so an unset one (`{{PROJECT}}` in a run without a registered project) means the run has no project.
+  String? resolveProjectId(String? template, WorkflowContext context, {MapContext? mapCtx}) {
+    if (template == null) return null;
+    try {
+      final resolved = resolveWithMap(template, context, mapCtx).trim();
+      return resolved.isEmpty ? null : resolved;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
   /// Resolves a `map.*` reference using the current [MapContext].
   String _resolveMapRef(String ref, MapContext mapCtx) {
     if (ref == 'map') {

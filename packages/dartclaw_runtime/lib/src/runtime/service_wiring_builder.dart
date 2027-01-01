@@ -27,7 +27,7 @@ final class _WiringContext {
 
   /// Bound when the server is composed. A headless build composes none, so the
   /// surfaces that need one resolve through [composedServerGetter], which
-  /// refuses, while the ones that merely may have one read [serverRefGetter].
+  /// refuses.
   DartclawServer? _serverRef;
   late TurnManager _serverTurns;
 
@@ -57,8 +57,6 @@ final class _WiringContext {
   void bindServer(DartclawServer server) => _serverRef = server;
   void bindTurns(TurnManager turns) => _serverTurns = turns;
 
-  DartclawServer? Function() get serverRefGetter =>
-      () => _serverRef;
   DartclawServer Function() get composedServerGetter =>
       () => _serverRef ?? (throw StateError('This runtime composed no server'));
   TurnManager Function() get turnManagerGetter =>
@@ -110,7 +108,7 @@ Future<ProviderStatusService> _composeProviderStatus(
     defaultProvider: config.agent.provider,
     executions: harness.executions,
     credentialsDir: config.credentialsDir,
-    isHostExecution: harness.isHostExecution,
+    isHostExecution: (_) => harness.isHostExecution,
   );
   await providerStatus.probe();
   return providerStatus;
@@ -118,7 +116,6 @@ Future<ProviderStatusService> _composeProviderStatus(
 
 DartclawServer _composeRuntimeServer(
   DartclawConfig config,
-  String resolvedConfigPath,
   _WiringContext ctx,
   StorageWiring storage,
   TaskWiring task,
@@ -135,7 +132,6 @@ DartclawServer _composeRuntimeServer(
   config_tools.ConfigWriter configWriter,
   HarnessFactory harnessFactory,
   SkillIntrospector? skillIntrospector,
-  PrCreator? prCreatorOverride,
 ) {
   final commandCatalog = HumanCommandCatalog(
     harnessFactory: harnessFactory,
@@ -157,19 +153,6 @@ DartclawServer _composeRuntimeServer(
           kv: storage.kvService,
         );
 
-  // Proposals live on the hosted task backend only, so a file-store composition has no inbox.
-  final proposals = ImprovementWiring.of(storage).proposals;
-  final improvementInbox = proposals == null
-      ? null
-      : ImprovementInbox(
-          proposals: proposals,
-          // The client workflow publish opens PRs with, so an injected one (a test's loopback GitHub) serves both.
-          pullRequests: prCreatorOverride ?? task.prCreator,
-          projects: project.projectService,
-          tasks: storage.taskService,
-          workflows: workflowService,
-        );
-
   return composeServer(
     core: ServerCoreDeps(
       sessions: storage.sessions,
@@ -186,6 +169,8 @@ DartclawServer _composeRuntimeServer(
       config: config,
       configNotifier: ctx.configNotifier,
       restartService: restartService,
+      writer: storage.writer,
+      webhookDeliveries: () => storage.webhookDeliveries,
       healthService: harness.healthService,
       tokenService: harness.tokenService,
       resetService: harness.resetService,
@@ -209,11 +194,9 @@ DartclawServer _composeRuntimeServer(
       slackChannel: channel.slackChannel,
       googleChatWebhookHandler: channel.googleChatWebhookHandler,
       spaceEventsWiring: channel.spaceEventsWiring,
-      threadBindingStore: channel.taskThreadBindingStore,
     ),
     tasks: ServerTaskDeps(
       projectService: project.projectService,
-      goalService: storage.goalService,
       taskService: storage.taskService,
       taskReviewService: task.taskReviewService,
       worktreeManager: task.worktreeManager,
@@ -226,7 +209,6 @@ DartclawServer _composeRuntimeServer(
       reviewFeedbackRepository: storage.reviewFeedbackRepository,
       promptJobRuns: storage.promptJobRuns,
       runMetrics: runMetrics,
-      improvementInbox: improvementInbox,
       taskEventService: storage.taskEventService,
       executionDrainer: task.drainExecutions,
       eventBus: ctx.eventBus,
@@ -249,7 +231,6 @@ DartclawServer _composeRuntimeServer(
       scheduleService: scheduling.scheduleService,
       schedulingJobsApplier: scheduling.applyJobs,
       pendingScheduleChanges: scheduling.pendingScheduleChanges,
-      gitSync: scheduling.gitSync,
     ),
     web: ServerWebDeps(
       sessionFindings: channel.sessionFindings,

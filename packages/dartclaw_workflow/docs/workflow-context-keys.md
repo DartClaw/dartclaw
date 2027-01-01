@@ -53,14 +53,28 @@ foreach re-dispatches the in-progress loop child (it stays absent from
 |-----|------|-----------|
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].iteration` | `int` | 1-based loop iteration to resume at |
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].stepId` | `String?` | Loop body step ID to resume at (`null` ⇒ start of iteration). Empty as for `_loop.current.stepId` |
-| `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].tokens` | `int` | Loop-body tokens accumulated so far for this item's loop. Seeds the controller's token accumulator on resume and feeds the in-loop budget check, so a crash-resumed loop neither undercounts the run total nor lets *this loop instance* run past the remaining budget. Tokens of settled or sibling foreach iterations (and pre-loop children) still reach `run.totalTokens` only at foreach completion, but mid-foreach budget checks add them back as an evaluation-only basis: `foreachScopeConsumedTokens` (`workflow_budget_monitor.dart`) sums the persisted `<childId>[<i>].tokenCount` keys plus sibling in-flight `…tokens` checkpoints, and the foreach controller, per-child dispatch, and nested-loop checks (and the 80% warning) pass that sum as `additionalTokens`. Never added to `run.totalTokens` directly – that would double-count with the foreach's completion sum, which remains the single write path. |
+| `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].tokens` | `int` | Loop-body tokens accumulated so far for this item's loop. Seeds the controller's token accumulator on resume and feeds the in-loop budget check, so a crash-resumed loop neither undercounts the run total nor lets *this loop instance* run past the remaining budget. Budget checks include this checkpoint and the other items’ saved charges, less any amount already committed during recovery. |
 | `_loop.<loopId>.foreach.<foreachStepId>[<iterIndex>].iterData` | `Map` | Snapshot of the iteration context (completed body-step outputs), restored so a resumed step sees prior outputs. Holds the loop's bare review keys – never promoted to a top-level key, and dropped when the loop ends. |
+
+### `_accounting.*`
+
+A temporary usage read failure keeps work at its checkpoint. Retry reads the original receipts before dispatch.
+The run stores pending foreach receipts alongside the cursor from the first child checkpoint, so a restart
+while siblings drain can recover them.
+
+| Key | Type | Semantics |
+|-----|------|-----------|
+| `_accounting.pendingTaskId`, `_accounting.pendingStepId` | `String` | Task to read again and its step for a single step or top-level loop. |
+| `_accounting.pendingKnownTokens` | `int` | Already charged attempts of that step, excluded from the new charge. |
+| `_accounting.pendingForeach` | `List<Map>` | Each pending receipt records `taskId`, `stepId`, item `index`, known tokens before the fault (`known`) and whether the task `succeeded`. For a nested loop, `bodyStepId` and `bodyKnown` restore the individual step count for the exit gate separately from the loop total. |
+| `_accounting.baseComplete` | `bool` | Whether the prior total was complete before the pending reads. |
+| `_accounting.foreachCommittedTokens` | `int` | Tokens already in the run total that also appear in the foreach checkpoints. Budget checks and final settlement subtract this overlap. |
 
 ### `_parallel.*`
 
 The executor keeps the cursor at the group start while its members run. The checkpoint lock serializes
 each result and its token charge in one run update. At the join, the executor merges outputs in definition
-order and clears the saved results. A blocking failure keeps the membership and the IDs to retry.
+order and retains only members awaiting usage reads. A blocking failure keeps the membership and the IDs to retry.
 
 | Key | Type | Semantics |
 |-----|------|-----------|
@@ -70,10 +84,10 @@ order and clears the saved results. A blocking failure keeps the membership and 
 
 Each saved outcome holds `outputs`, `success`, `tokenCount` and `tokenUsageComplete`. Optional fields carry the task
 reference (`taskId`), outcome (`outcome`, `outcomeReason`), failure or hold (`error`, `executionError`, `awaitingApproval`)
-and accounting state (`accountingStop`, `accountingReadError`, `accountingKnownBeforeReadError`). On a usage read
+and accounting state (`accountingStop`, `accountingReadError`, `accountingKnownBeforeReadError`). On a capped usage read
 error, `_accounting.baseComplete` records whether usage was complete before the first fault. On recovery, the
 executor re-reads the affected tasks, adds only missing usage to the total and restores the completeness flag
-if all contributions are known.
+if all contributions are known. A cancelled member with a pending charge stays in this map only until its usage is recovered. It still needs a new attempt.
 
 ### `_merge_resolve.<stepId>.*`
 
@@ -86,7 +100,7 @@ Serialize-drain FSM state:
 
 | Key | Type | Semantics |
 |-----|------|-----------|
-| `_merge_resolve.serializeRemaining` | `Map?` | Typed state object for a serialize-drain transition (one tracked at a time, scoped by `stepId`). Fields: `stepId` (`String` foreach controller id), `phase` (`'enacting'` / `'drained'`), `iterIndex` (`int` iteration that triggered serialize-remaining), `failedAttemptNumber` (`int` attempt count at escalation time), `eventEmitted` (`bool`, true after the first `WorkflowSerializationEnactedEvent` fires for this serialize-drain transition — the event is emitted once per transition, deduped via this flag). |
+| `_merge_resolve.serializeRemaining` | `Map?` | Typed state object for a serialize-drain transition (one tracked at a time, scoped by `stepId`). Fields: `stepId` (`String` foreach controller id), `phase` (`'enacting'` / `'drained'`), `iterIndex` (`int` iteration that triggered serialize-remaining), `failedAttemptNumber` (`int` attempt count at escalation time), `settleDeadlineIso` (`String?` deadline for in-flight siblings to settle). |
 
 Per-iteration per-attempt state:
 
@@ -163,8 +177,8 @@ standalone-run digest read), but listed here because the **blocked** value is lo
 
 | Key | Type | Semantics |
 |-----|------|-----------|
-| `step.<stepId>.outcome` | `String` | Settle classification: `succeeded`, `failed`, `needsInput`, `skipped`, `blocked`, or `cancelled`. For a `foreach` controller, `blocked` means one or more items emitted `needsInput` (a recoverable hold), distinct from a hard `failed`; the controller's `blocked` reason names the blocked item ids. `cancelled` marks a run-teardown interruption of the step's task (plain step or loop body) — the run pauses resumable, never fails. Recorded only at the controller level — never promoted from inside an iteration, preserving per-iteration isolation. Per-item state lives under the namespaced `step.<childId>[<iterIndex>].outcome`. |
-| `step.<childId>[<iterIndex>].outcome` | `String` | Per-item settle classification inside a `foreach` iteration. `cancelled` here marks a run-teardown interruption of a nested-loop body step or a direct child task — the run pauses resumable and `workflow resume` re-runs from the cancelled step. The foreach controller-level `step.<stepId>.outcome` never carries `cancelled` (an interrupted iteration pauses the run instead of settling the controller). |
+| `step.<stepId>.outcome` | `String` | Settle classification: `succeeded`, `failed`, `needsInput`, `skipped`, `blocked`, or `cancelled`. For a `foreach` controller, `blocked` means one or more items emitted `needsInput` (a recoverable hold), distinct from a hard `failed`; the controller's `blocked` reason names the blocked item ids. `cancelled` marks a run-teardown interruption of the step's task (plain step or loop body) — the run pauses unless required accounting fails. Recorded only at the controller level — never promoted from inside an iteration, preserving per-iteration isolation. Per-item state lives under the namespaced `step.<childId>[<iterIndex>].outcome`. |
+| `step.<childId>[<iterIndex>].outcome` | `String` | Per-item settle classification inside a `foreach` iteration. `cancelled` here marks a run-teardown interruption of a nested-loop body step or a direct child task — the step remains unfinished even when missing required accounting fails the run. The controller does not inherit the child’s `cancelled` outcome. |
 | `step.<stepId>.outcome.reason` | `String` | Operator-facing reason for the outcome; surfaced inline in the live console and in the settle-time digest. |
 
 A blocked `foreach` item is **retryable**: it is left out of the cursor's `completedIndices`/`failedIndices`,

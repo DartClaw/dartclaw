@@ -9,16 +9,7 @@ import '../concurrency/repo_lock.dart';
 import 'atomic_write.dart';
 
 final _transactionKey = Object();
-const _collections = [
-  'tasks',
-  'agentExecutions',
-  'workflowSteps',
-  'workflowRuns',
-  'artifacts',
-  'goals',
-  'events',
-  'traces',
-];
+const _collections = ['tasks', 'agentExecutions', 'workflowSteps', 'workflowRuns', 'artifacts', 'events', 'traces'];
 
 /// Atomic file authority for standalone execution records.
 ///

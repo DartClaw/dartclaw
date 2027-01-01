@@ -133,6 +133,8 @@ void main() {
         'web_fetch',
         'web_search',
         'Bash',
+        'Monitor',
+        'PowerShell',
         'command_execution',
         'Read',
         'Write',

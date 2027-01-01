@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 828" width="1000" height="828" role="img" aria-labelledby="title desc">
   <title id="title">Storage authorities and data directory</title>
-  <desc id="desc">Files under the data directory are canonical for sessions, memory workspaces and small stores; PostgreSQL holds authoritative task, workflow and knowledge records plus derived search tables that dartclaw rebuild-index regenerates. A standalone workflow run uses no database: execution.json stands in for the authoritative tables. Each store carries the badge of its recovery path.</desc>
+  <desc id="desc">Restore the same installation identity, protected attachment volume and file originals with the PostgreSQL server database. Standalone workflows use a separate execution checkpoint.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -65,7 +65,7 @@
     .band.inner { fill: none; stroke-dasharray: 3 4; }
     .mono-name { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; }
     .edges .el { --halo: color-mix(in srgb, var(--neu) 6%, var(--bg)); }
-    svg:has(#sessions:hover) .edges :is(.f-sessions,.t-sessions) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#payload:hover) .edges :is(.f-payload,.t-payload) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#workspace:hover) .edges :is(.f-workspace,.t-workspace) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#small:hover) .edges :is(.f-small,.t-small) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#local:hover) .edges :is(.f-local,.t-local) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -92,50 +92,50 @@
 
   <text class="kick" x="24" y="32">STORAGE MAP · AUTHORITY AND RECOVERY</text>
   <text class="title" x="24" y="58">Storage authorities and data directory</text>
-  <text class="lede" x="24" y="80">Files hold canonical documents; PostgreSQL holds server records and rebuildable search projections.</text>
+  <text class="lede" x="24" y="80">Stop the writer and capture one recovery point for the database, both markers, attachment bytes and protected workspaces.</text>
 
   <g class="k-neu"><rect class="band" x="16" y="104" width="440" height="440" rx="14"/><text class="kick" x="32" y="126">FILES · UNDER &lt;data_dir&gt;</text></g>
-  <g class="k-neu"><rect class="band" x="544" y="104" width="440" height="440" rx="14"/><text class="kick" x="560" y="126">POSTGRESQL · ONE DATABASE, ONE POOL</text></g>
+  <g class="k-neu"><rect class="band" x="544" y="104" width="440" height="440" rx="14"/><text class="kick" x="560" y="126">POSTGRESQL · SERVER DATABASE</text></g>
   <g class="k-neu"><rect class="band" x="16" y="566" width="968" height="124" rx="14"/><text class="kick" x="32" y="588">STANDALONE · dartclaw workflow run --standalone · NO DATABASE</text></g>
 
   <g class="edges">
-    <g class="e  f-sessions t-lexical"><path d="M440,173 H558"/><text class="el" x="499" y="165" text-anchor="middle">conversation rows</text></g>
+    <g class="e  f-lexical t-payload"><path d="M560,173 H442"/><text class="el" x="501" y="165" text-anchor="middle">file references</text></g>
     <g class="e  f-workspace t-lexical"><path d="M440,253 H558"/><text class="el" x="499" y="245" text-anchor="middle">memory rows</text></g>
-    <g class="e dash f-lexical t-vectors"><path d="M764,288 V320"/><text class="el" x="774" y="309" text-anchor="start">VectorSynchronizer</text></g>
+    <g class="e dash f-lexical t-vectors"><path d="M764,288 V320"/><text class="el" x="774" y="309" text-anchor="start">hybrid embeddings</text></g>
     <g class="e dash join f-execjson t-auth"><path d="M764,598 V538"/><text class="el" x="774" y="560" text-anchor="start">same repository contracts</text></g>
   </g>
 
-  <a href="../data-model.md#sessions-and-messages"><g class="n solid k-store" id="sessions">
+  <a href="../data-model.md#sessions-and-messages"><g class="n solid k-store" id="payload">
     <rect class="box" x="32" y="138" width="408" height="70" rx="9"/>
-    <text class="name mono-name" x="44" y="161">sessions/</text>
+    <text class="name mono-name" x="44" y="161">attachments/</text>
     <g class="badge"><rect x="341" y="149" width="89" height="16" rx="8"/><text x="386" y="161">FILE BACKUP</text></g>
-    <text class="sub" x="44" y="179">meta.json · messages.ndjson · conversation/ · attachments/</text>
-    <text class="sub" x="44" y="195">one directory per session, rewritten atomically</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">sessions/</tspan> · session record with nested conversationState, NDJSON transcript and attachments</text><text class="p2" x="36" y="800">meta.json is rewritten atomically under a per-file RepoLock; a deleted directory loses the session and leaves execution rows dangling.</text></g>
+    <text class="sub" x="44" y="179">One UUID file per payload and a protected volume marker</text>
+    <text class="sub" x="44" y="195">Restore with the matching root .dartclaw-installation file.</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">attachments/</tspan> · PostgreSQL stores the manifest and grants. Only the protected owner directory contains the attachment bytes.</text><text class="p2" x="36" y="800">Verify the current grant and content digest on use. A lost payload requires the original file backup.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n tint k-store" id="workspace">
     <rect class="box" x="32" y="218" width="408" height="70" rx="9"/>
     <text class="name mono-name" x="44" y="241">workspace/</text>
-    <g class="badge"><rect x="327" y="229" width="103" height="16" rx="8"/><text x="378" y="241">GIT OR BACKUP</text></g>
+    <g class="badge"><rect x="327" y="229" width="103" height="16" rx="8"/><text x="378" y="241">FILE BACKUP</text></g>
     <text class="sub" x="44" y="259">and agents/&lt;id&gt;/workspace/: one principal each</text>
     <text class="sub" x="44" y="275">memory corpus · wiki · behavior files · .git/</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">workspace/</tspan> · memory corpus, wiki and behavior files per principal: owner, or agent:&lt;id&gt;</text><text class="p2" x="36" y="800">Only the Markdown corpus feeds memory_chunks; the wiki is read in place. Restore from the workspace .git or a file backup.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">workspace/</tspan> · memory corpus, wiki and behavior files per principal: owner, or agent:&lt;id&gt;</text><text class="p2" x="36" y="800">Only the Markdown corpus feeds memory_chunks; the wiki is read in place. Include the private workspace markers, journal and approval manifest in the protected backup.</text></g>
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n tint k-store" id="small">
     <rect class="box" x="32" y="298" width="408" height="70" rx="9"/>
-    <text class="name" x="44" y="321">config, credentials, small stores</text>
+    <text class="name" x="44" y="321">Configuration and credentials</text>
     <g class="badge"><rect x="341" y="309" width="89" height="16" rx="8"/><text x="386" y="321">FILE BACKUP</text></g>
-    <text class="sub" x="44" y="339">dartclaw.yaml · credentials/ · projects.json · kv.json</text>
-    <text class="sub" x="44" y="355">usage.jsonl · audit-*.ndjson · tasks/&lt;id&gt;/artifacts/</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">config, credentials, small stores</tspan> · config, credentials, usage and audit logs, runtime-created projects, task artifact files</text><text class="p2" x="36" y="800">dartclaw.yaml is copied to .bak before each write; losing kv.json costs usage aggregates, usage.jsonl keeps the raw events.</text></g>
+    <text class="sub" x="44" y="339">dartclaw.yaml · credentials/ · projects.json</text>
+    <text class="sub" x="44" y="355">audit-*.ndjson · tasks/&lt;id&gt;/artifacts/</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">Configuration and credentials</tspan> · Back up credentials, audit records, runtime-created projects and file artifacts with the protected operator files.</text><text class="p2" x="36" y="800">Restore configured paths outside the instance directory as well.</text></g>
   </g></a>
-  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-neu" id="local">
+  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-store" id="local">
     <rect class="box" x="32" y="378" width="408" height="70" rx="9"/>
-    <text class="name" x="44" y="401">instance-local state</text>
-    <g class="badge"><rect x="334" y="389" width="96" height="16" rx="8"/><text x="382" y="401">STARTS EMPTY</text></g>
-    <text class="sub" x="44" y="419">turn_state.json · webhook_deliveries/ · thread-bindings.json</text>
-    <text class="sub" x="44" y="435">pending-schedule-changes.json · channel state · feeds/ · logs/</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">instance-local state</tspan> · active-turn recovery, webhook dedup, thread bindings, parked schedule changes, channel state</text><text class="p2" x="36" y="800">Missing or corrupt files start empty: turn_state.json is quarantined at open, bindings reconcile against active tasks and runs.</text></g>
+    <text class="name" x="44" y="401">Operator and channel records</text>
+    <g class="badge"><rect x="334" y="389" width="96" height="16" rx="8"/><text x="382" y="401">FILE BACKUP</text></g>
+    <text class="sub" x="44" y="419">pending-schedule-changes.json · channel state</text>
+    <text class="sub" x="44" y="435">Protected approvals and direct channel credentials</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">Operator and channel records</tspan> · The operator keeps parked schedule changes and channel files with the matching configuration.</text><text class="p2" x="36" y="800">PostgreSQL owns the admitted events, thread bindings and delivery receipts.</text></g>
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n ghost k-neu" id="repro">
     <rect class="box" x="32" y="458" width="408" height="70" rx="9"/>
@@ -145,15 +145,15 @@
     <text class="sub" x="44" y="515">containers/ · bridge/ · models/ · .claude/ .agents/</text>
     <g class="d"><text class="p1" x="36" y="780"><tspan class="b">reproducible</tspan> · git clones, task worktrees, default workflow workspace, container state, bridge binary, embedding model</text><text class="p2" x="36" y="800">Re-cloned, rewritten or re-downloaded. Built-in workflow definitions are read from the binary and have no copy here.</text></g>
   </g></a>
-  <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="lexical">
+  <a href="../data-model.md#epoch-2-conversation-records"><g class="n solid k-store" id="lexical">
     <rect class="box" x="560" y="138" width="408" height="150" rx="9"/>
-    <text class="name mono-name" x="572" y="161">memory_chunks · conversation_chunks</text>
-    <g class="badge"><rect x="897" y="149" width="61" height="16" rx="8"/><text x="928" y="161">REBUILD</text></g>
-    <text class="sub" x="572" y="179">text + content_tsv tsvector, GIN index</text>
-    <text class="sub" x="572" y="195">one row per chunk, scoped by user_id</text>
-    <text class="sub" x="572" y="211">principal: owner or agent:&lt;id&gt;</text>
-    <text class="sub" x="572" y="227">language: database.fts_language</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">memory_chunks · conversation_chunks</tspan> · lexical search projections: text plus content_tsv with a GIN index, one row per chunk</text><text class="p2" x="36" y="800">After changing database.fts_language, restart and run dartclaw rebuild-index; stored rows keep the previous language until then.</text></g>
+    <text class="name mono-name" x="572" y="161">sessions · messages</text>
+    <g class="badge"><rect x="897" y="149" width="61" height="16" rx="8"/><text x="928" y="161">PG_DUMP</text></g>
+    <text class="sub" x="572" y="179">Originals, attempts, branch membership and private artifacts</text>
+    <text class="sub" x="572" y="195">attachment_files · attachment_uses</text>
+    <text class="sub" x="572" y="211">Derived lexical rows: memory, chat and evidence</text>
+    <text class="sub" x="572" y="227">Rebuild from workspaces and PostgreSQL originals.</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">sessions · messages</tspan> · Search rows are projections. The original conversation record identifies the session, lifetime and visible source.</text><text class="p2" x="36" y="800">Read grants and provenance come from the live authority. A matching search row alone can never authorize a read.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n ghost k-store" id="vectors">
     <rect class="box" x="560" y="322" width="408" height="76" rx="9"/>
@@ -165,29 +165,29 @@
   </g></a>
   <a href="../data-model.md#34-tables"><g class="n solid k-store" id="auth">
     <rect class="box" x="560" y="416" width="408" height="120" rx="9"/>
-    <text class="name" x="572" y="439">authoritative tables</text>
+    <text class="name" x="572" y="439">Other server tables</text>
     <g class="badge"><rect x="897" y="427" width="61" height="16" rx="8"/><text x="928" y="439">PG_DUMP</text></g>
-    <text class="sub" x="572" y="457">no other copy; the schema gate validates them required-only</text>
-    <text class="mono" x="572" y="473">tasks · agent_executions · workflow_step_executions</text>
-    <text class="mono" x="572" y="489">task_artifacts · goals · task_events · turns</text>
-    <text class="mono" x="572" y="505">workflow_runs · kg_facts · dartclaw_schema</text>
-    <text class="mono" x="572" y="521">review_feedback · prompt_job_runs · improvement_*</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">authoritative tables</tspan> · tasks, executions, runs, traces, facts, review feedback, prompt-job runs, improvement proposals</text><text class="p2" x="36" y="800">PostgresSchemaGate bootstraps an empty schema, accepts the exact one, applies the 0.30 transition, refuses any other shape: back up, then recreate.</text></g>
+    <text class="sub" x="572" y="457">tasks · agent_executions · workflow_step_executions</text>
+    <text class="mono" x="572" y="473">workflow_runs · schedule_fires · prompt_job_runs</text>
+    <text class="mono" x="572" y="489">server_kv · usage_events · turn_markers</text>
+    <text class="mono" x="572" y="505">thread_bindings · channel_claims · task_events</text>
+    <text class="mono" x="572" y="521">kg_facts · evidence_records · dartclaw_schema</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">Other server tables</tspan> · Restore job definitions with fire identities, usage events, KV and recovery receipts.</text><text class="p2" x="36" y="800">The installation marker in the database matches the protected root. Only explicit setup can create these rows.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n tint k-store" id="execjson">
     <rect class="box" x="560" y="600" width="408" height="76" rx="9"/>
     <text class="name mono-name" x="572" y="623">execution.json</text>
     <g class="badge"><rect x="869" y="611" width="89" height="16" rx="8"/><text x="914" y="623">FILE BACKUP</text></g>
     <text class="sub" x="572" y="641">schemaVersion 1 · tasks, agentExecutions, workflowSteps,</text>
-    <text class="sub" x="572" y="657">workflowRuns, artifacts, goals, events, traces</text>
+    <text class="sub" x="572" y="657">workflowRuns, artifacts, events, traces</text>
     <g class="d"><text class="p1" x="36" y="780"><tspan class="b">execution.json</tspan> · versioned checkpoint of standalone tasks, executions, runs, traces and events behind the same repository contracts</text><text class="p2" x="36" y="800">Published whole through atomicWriteJson under a RepoLock plus the OS lock; a malformed file refuses to load and is never reset.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n tint k-store" id="iso">
     <rect class="box" x="32" y="600" width="260" height="76" rx="9"/>
     <text class="name" x="44" y="623">isolated stores</text>
     <text class="sub" x="44" y="641">sessions/ · kv.json · turn_state.json</text>
-    <text class="sub" x="44" y="657">copies of the server-side stores</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">isolated stores</tspan> · sessions/, kv.json and turn_state.json under standalone/, separate from the server copies</text><text class="p2" x="36" y="800">A standalone run composes no knowledge graph and no search service; database histories are never copied in or out.</text></g>
+    <text class="sub" x="44" y="657">private to standalone execution</text>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">isolated stores</tspan> · sessions/, kv.json and turn_state.json under standalone/, isolated from the server</text><text class="p2" x="36" y="800">A standalone run composes no knowledge graph and no search service; database histories are never copied in or out.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n tint k-neu" id="lock">
     <rect class="box" x="304" y="600" width="240" height="76" rx="9"/>
@@ -199,9 +199,9 @@
   <g transform="translate(24,706)">
     <g class="tint k-store"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">canonical or authoritative</text>
     <g class="line k-store"><rect class="box" x="205.20000000000002" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="227.20000000000002" y="10">derived</text>
-    <g class="tint k-neu"><rect class="box" x="292.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="314.6" y="10">instance-local</text>
+    <g class="tint k-neu"><rect class="box" x="292.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="314.6" y="10">local files</text>
     <g class="ghost k-neu"><rect class="box" x="423.40000000000003" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="445.40000000000003" y="10">reproducible</text>
-    <g class="e "><path d="M541.8000000000001,6 H573.8000000000001"/></g><text class="lg" x="581.8000000000001" y="10">projected into</text>
+    <g class="e "><path d="M541.8000000000001,6 H573.8000000000001"/></g><text class="lg" x="581.8000000000001" y="10">store links</text>
     <g class="e dash join"><path d="M690.6000000000001,6 H722.6000000000001"/></g><text class="lg" x="730.6000000000001" y="10">same contracts</text>
   </g>
 </svg>

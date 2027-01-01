@@ -14,17 +14,12 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../helpers/fake_exit.dart';
+import '../helpers/fake_installation_opener.dart';
 
 const _botToken = 'xoxb-DOCTOR-BOT-TOKEN-1234';
 const _appToken = 'xapp-DOCTOR-APP-TOKEN-5678';
 const _signingSecret = 'doctor-signing-secret-no-token-shape';
 const _secrets = [_botToken, _appToken, _signingSecret];
-
-Future<List<DiagnosticRow>> _databaseReady(
-  DartclawConfig _, {
-  required bool bootstrap,
-  required Map<String, String> environment,
-}) async => const [];
 
 void main() {
   late Directory root;
@@ -100,7 +95,7 @@ void main() {
       ..addCommand(
         DoctorCommand(
           setupChecks: SetupChecks(
-            databaseReadiness: _databaseReady,
+            openInstallation: FakeInstallationOpener(),
             probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: '2.1.80'),
             portFree: (_, _) async => true,
             providerVerified: (_, _, _, {required hostExecution}) async => null,

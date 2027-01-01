@@ -14,6 +14,8 @@ import 'restart_banner.dart';
 /// - user: reset button (manual reset still allowed)
 /// - archive: resume button, read-only
 ///
+/// [temporaryRefusal] says why no temporary chat can start here; `null` offers one.
+///
 /// [restartBannerHtml] is pre-rendered restart-banner markup for the shell's
 /// restart slot; see [_withRestartSlot].
 ///
@@ -29,6 +31,7 @@ String topbarTemplate({
   String? projectName,
   String? providerLabel,
   String? model,
+  String? temporaryRefusal,
 }) {
   final src = templateLoader.source('topbar');
 
@@ -62,6 +65,8 @@ String topbarTemplate({
         'isWorkspace': isWorkspace,
         'isArchive': isArchive,
         'isEditable': !isWorkspace && !isArchive,
+        'temporaryRefusal': temporaryRefusal,
+        'temporaryDisabled': temporaryRefusal == null ? null : 'true',
         'showResume': isArchive,
         'showReset': !isArchive,
         'resetConfirmation': sessionResetConfirmation(archives: resetArchives),

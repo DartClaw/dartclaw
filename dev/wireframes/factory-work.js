@@ -2,7 +2,7 @@
 // every page shares and switches page states. Not product code.
 //
 // Page contract:
-//   <body data-active="runs|workflows|waiting|improvements|system:<Label>">
+//   <body data-active="runs|workflows|waiting|system:<Label>">
 //   <select id="state"> in the .proto-bar lists the page's states; the choice is
 //   mirrored to body[data-state] and location.hash (#state=<value>) so a state can
 //   be linked and captured. Elements carrying data-show="a b" render only in those states.
@@ -24,7 +24,6 @@
       work.push(item('waiting', 'Waiting on you', 'runs-list.html#state=waiting',
         o.waiting > 0 ? `<span class="count" aria-label="${o.waiting} waiting">${o.waiting}</span>` : ''));
     }
-    if (o.workflows) work.push(item('improvements', 'Improvements', 'improvement-inbox.html'));
     const systemActive = o.active.startsWith('system:') ? o.active.slice(7) : '';
     return `
       <div class="rail-head"><span class="logo" aria-hidden="true"></span>DartClaw<span class="spacer"></span>

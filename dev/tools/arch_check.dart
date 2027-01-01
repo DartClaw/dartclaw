@@ -153,18 +153,27 @@ import 'loc_target.dart';
 // History and replies reuse the Web API client. The feed owns cursor ordering,
 // label resolution and bounded append drop publication without a new dependency.
 // Reviewed necessity, 2026-12-09 (0.30 reconciliation): dartclaw_runtime 79050 -> 87070 (measured 87070).
-// The runtime owns the unified run list, metrics and improvement inbox from 0.29 and the knowledge read authority,
+// The runtime owns the unified run list and metrics from 0.29 and the knowledge read authority,
 // evidence research and labelled Knowledge Hub from 0.30.
+// Maintainer-approved 0.33 target after simplification: dartclaw_core 32652 -> 36378 (measured 36378).
+// The 463 lines above the 35915-line baseline bind SQL to the writer, validate the restored installation,
+// and commit originals, turn links and lexical entries together. ADR-033's 10% margin still applies.
+// Maintainer-approved 0.33 channel target after simplification: dartclaw_core 36378 -> 40165 (measured 40165).
+// The 346 lines above the 39819-line baseline commit native event identities with their turns, restore held
+// originals and fence each native send with its own receipt. ADR-033's 10% margin still applies.
 const _libLocCeilings = <String, int>{
   'dartclaw': 58,
   'dartclaw_acp': 3646,
   'dartclaw_bridge': 928,
   'dartclaw_cli': 14480,
   'dartclaw_client': 625,
-  'dartclaw_core': 32652,
+  'dartclaw_core': 40165,
   'dartclaw_google_chat': 7509,
   'dartclaw_kernel': 21444,
-  'dartclaw_runtime': 87070,
+  // Maintainer-approved 0.33 target after simplification: dartclaw_runtime 87070 -> 96300 (measured 96300).
+  // The 680 lines above the 95620 baseline let task owners record dispatches, verify file and Git evidence,
+  // and settle worker results before channel delivery. ADR-033's 10% margin still applies.
+  'dartclaw_runtime': 96300,
   'dartclaw_search': 1979,
   'dartclaw_signal': 1796,
   'dartclaw_slack': 3451,

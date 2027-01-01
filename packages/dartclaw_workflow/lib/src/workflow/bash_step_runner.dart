@@ -16,6 +16,9 @@ import 'package:path/path.dart' as p;
 import 'bash_process_owner.dart';
 import 'json_extraction.dart';
 import 'workflow_context.dart';
+import 'workflow_context_persistence.dart';
+import 'workflow_effect_result.dart';
+import 'workflow_run_repository.dart';
 import 'workflow_runner_types.dart';
 import 'workflow_template_engine.dart';
 
@@ -92,13 +95,13 @@ Future<StepOutcome> bashStepRun(ActionNode node, StepExecutionContext ctx) async
   final step = definition.steps.firstWhere((candidate) => candidate.id == node.stepId);
   return executeBashStep(
     run: run,
+    repository: ctx.repository,
     step: step,
     context: context,
     dataDir: dataDir,
     templateEngine: ctx.templateEngine ?? WorkflowTemplateEngine(),
     hostEnvironment: ctx.hostEnvironment,
     envAllowlist: ctx.bashStepEnvAllowlist,
-    extraStripPatterns: ctx.bashStepExtraStripPatterns,
     capabilities: ctx.platformCapabilities,
     executableLookup: ctx.executableLookupExecutor,
     processOwner: ctx.bashProcessOwner,
@@ -111,13 +114,13 @@ Future<StepOutcome> bashStepRun(ActionNode node, StepExecutionContext ctx) async
 /// checkout or worktree fails without running (ADR-068).
 Future<StepOutcome> executeBashStep({
   required WorkflowRun run,
+  WorkflowRunRepository? repository,
   required WorkflowStep step,
   required WorkflowContext context,
   required String dataDir,
   required WorkflowTemplateEngine templateEngine,
   Map<String, String>? hostEnvironment,
   List<String> envAllowlist = BashStepPolicy.defaultEnvAllowlist,
-  List<String> extraStripPatterns = const <String>[],
   PlatformCapabilities? capabilities,
   ExecutableLookupExecutor? executableLookup,
   BashProcessOwner? processOwner,
@@ -184,125 +187,152 @@ Future<StepOutcome> executeBashStep({
     return _bashFailure(step, e.toString());
   }
   if (executionRefusal?.call() case final refusal?) return _bashFailure(step, refusal);
-  late Process process;
-  try {
-    process = await SafeProcess.start(
-      shell.executable,
-      shell.arguments,
-      env: EnvPolicy.sanitize(
-        allowlist: envAllowlist,
-        sensitivePatterns: [...defaultSensitivePatterns, ...extraStripPatterns],
-      ),
-      baseEnvironment: hostEnvironment,
-      workingDirectory: workDir,
-      runInShell: false,
-    );
-  } catch (e) {
-    return _bashFailure(step, 'process execution failed: $e');
-  }
-  owner.track(process);
-  final stdoutCollector = _BoundedOutputCollector(process.stdout, _bashStdoutMaxBytes);
-  final stderrCollector = _BoundedOutputCollector(process.stderr, _bashStderrMaxBytes);
-  final deadline = DateTime.now().add(Duration(seconds: timeoutSeconds));
-  await _captureOwnedRootIdentity(owner, process, platformCapabilities);
-  final descendantTracking = trackOwnedBashDescendants(owner, process, platformCapabilities);
+  Future<StepOutcome> invoke(String? operationId) async {
+    late Process process;
+    try {
+      process = await SafeProcess.start(
+        shell.executable,
+        shell.arguments,
+        env: EnvPolicy.sanitize(
+          allowlist: envAllowlist,
+          extraEnvironment: {'DARTCLAW_WORKFLOW_OPERATION_ID': ?operationId},
+        ),
+        baseEnvironment: hostEnvironment,
+        workingDirectory: workDir,
+        runInShell: false,
+      );
+    } catch (e) {
+      return _bashFailure(step, 'process execution failed: $e');
+    }
+    owner.track(process);
+    final stdoutCollector = _BoundedOutputCollector(process.stdout, _bashStdoutMaxBytes);
+    final stderrCollector = _BoundedOutputCollector(process.stderr, _bashStderrMaxBytes);
+    final deadline = DateTime.now().add(Duration(seconds: timeoutSeconds));
+    await _captureOwnedRootIdentity(owner, process, platformCapabilities);
+    final descendantTracking = trackOwnedBashDescendants(owner, process, platformCapabilities);
 
-  late int exitCode;
-  late List<_BoundedOutput> outputResults;
-  var rootExitObserved = false;
-  try {
-    exitCode = await process.exitCode.timeout(_remainingUntil(deadline));
-    rootExitObserved = true;
-    outputResults = await Future.wait([stdoutCollector.done, stderrCollector.done]).timeout(_remainingUntil(deadline));
-  } on TimeoutException {
-    owner.markCleanupPending(process);
-    final exitConfirmed = await cleanupTimedOutBashProcess(
-      owner,
-      process,
-      platformCapabilities,
-      descendantTracking: descendantTracking,
-      rootExitAlreadyObserved: rootExitObserved,
-      confirmDescendantOutputsClosed: () async {
-        try {
-          await Future.wait([stdoutCollector.done, stderrCollector.done]).timeout(const Duration(milliseconds: 100));
-          return true;
-        } on Object {
-          return false;
-        }
-      },
-    );
-    if (exitConfirmed) owner.confirmExit(process);
-    final cancelledOutputs = await Future.wait([stdoutCollector.cancel(), stderrCollector.cancel()]);
-    return _bashFailure(
-      step,
-      'timed out after ${timeoutSeconds}s',
-      stdout: cancelledOutputs[0],
-      stderr: cancelledOutputs[1],
-    );
-  }
-  await descendantTracking;
-  if (owner.unidentifiedDescendantCleanup(process)) {
-    owner.markCleanupPending(process);
-    return _bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
-  }
-  final descendantIdentities = owner.descendantIdentitiesOf(process);
-  if (descendantIdentities.isNotEmpty) {
-    owner.markCleanupPending(process);
-    final cleanupConfirmed = await owner.runCleanupAttempt(
-      process,
-      () => terminateBashProcessTree(
+    late int exitCode;
+    late List<_BoundedOutput> outputResults;
+    var rootExitObserved = false;
+    try {
+      exitCode = await process.exitCode.timeout(_remainingUntil(deadline));
+      rootExitObserved = true;
+      outputResults = await Future.wait([stdoutCollector.done, stderrCollector.done])
+          .timeout(_remainingUntil(deadline));
+    } on TimeoutException {
+      owner.markCleanupPending(process);
+      final exitConfirmed = await cleanupTimedOutBashProcess(
+        owner,
         process,
         platformCapabilities,
-        rootProcessIdentity: owner.rootIdentityOf(process),
-        knownDescendantIdentities: descendantIdentities,
-        onOwnedDescendantsChanged: (identities) => owner.replaceDescendants(process, identities),
-        rootExitAlreadyObserved: true,
-      ),
+        descendantTracking: descendantTracking,
+        rootExitAlreadyObserved: rootExitObserved,
+        confirmDescendantOutputsClosed: () async {
+          try {
+            await Future.wait([stdoutCollector.done, stderrCollector.done]).timeout(const Duration(milliseconds: 100));
+            return true;
+          } on Object {
+            return false;
+          }
+        },
+      );
+      if (exitConfirmed) owner.confirmExit(process);
+      final cancelledOutputs = await Future.wait([stdoutCollector.cancel(), stderrCollector.cancel()]);
+      return _bashFailure(
+        step,
+        'timed out after ${timeoutSeconds}s',
+        stdout: cancelledOutputs[0],
+        stderr: cancelledOutputs[1],
+      );
+    }
+    await descendantTracking;
+    if (owner.unidentifiedDescendantCleanup(process)) {
+      owner.markCleanupPending(process);
+      return _bashFailure(step, 'process-tree inspection failed; cleanup remains unconfirmed');
+    }
+    final descendantIdentities = owner.descendantIdentitiesOf(process);
+    if (descendantIdentities.isNotEmpty) {
+      owner.markCleanupPending(process);
+      final cleanupConfirmed = await owner.runCleanupAttempt(
+        process,
+        () => terminateBashProcessTree(
+          process,
+          platformCapabilities,
+          rootProcessIdentity: owner.rootIdentityOf(process),
+          knownDescendantIdentities: descendantIdentities,
+          onOwnedDescendantsChanged: (identities) => owner.replaceDescendants(process, identities),
+          rootExitAlreadyObserved: true,
+        ),
+      );
+      if (!cleanupConfirmed) return _bashFailure(step, 'process-tree cleanup remains unconfirmed');
+    }
+    owner.confirmExit(process);
+
+    final stdoutResult = outputResults[0];
+    final stderrResult = outputResults[1];
+    final stdout = stdoutResult.markedText;
+    final stderr = stderrResult.markedText;
+
+    if (exitCode != 0) {
+      _log.warning(
+        "Workflow '${run.id}': bash step '${step.id}' exited $exitCode"
+        "${stderr.isNotEmpty ? ': ${stderr.trim()}' : ''}",
+      );
+      return _bashFailure(
+        step,
+        'exited with code $exitCode',
+        exitCode: exitCode,
+        stdout: stdoutResult,
+        stderr: stderrResult,
+      );
+    }
+
+    final Map<String, dynamic> outputs;
+    try {
+      outputs = extractBashOutputs(step, stdout);
+    } on FormatException catch (e) {
+      return _bashFailure(step, e.message, stdout: stdoutResult, stderr: stderrResult);
+    }
+
+    return StepOutcome(
+      step: step,
+      outputs: {
+        ...outputs,
+        '${step.id}.status': 'success',
+        '${step.id}.exitCode': exitCode,
+        '${step.id}.tokenCount': 0,
+        '${step.id}.workdir': workDir,
+        if (stderr.isNotEmpty) '${step.id}.stderr': stderr,
+        if (stdoutResult.truncated) '${step.id}.stdoutTruncated': true,
+        if (stderrResult.truncated) '${step.id}.stderrTruncated': true,
+      },
+      tokenCount: 0,
+      success: true,
     );
-    if (!cleanupConfirmed) return _bashFailure(step, 'process-tree cleanup remains unconfirmed');
-  }
-  owner.confirmExit(process);
-
-  final stdoutResult = outputResults[0];
-  final stderrResult = outputResults[1];
-  final stdout = stdoutResult.markedText;
-  final stderr = stderrResult.markedText;
-
-  if (exitCode != 0) {
-    _log.warning(
-      "Workflow '${run.id}': bash step '${step.id}' exited $exitCode"
-      "${stderr.isNotEmpty ? ': ${stderr.trim()}' : ''}",
-    );
-    return _bashFailure(
-      step,
-      'exited with code $exitCode',
-      exitCode: exitCode,
-      stdout: stdoutResult,
-      stderr: stderrResult,
-    );
   }
 
-  final Map<String, dynamic> outputs;
-  try {
-    outputs = extractBashOutputs(step, stdout);
-  } on FormatException catch (e) {
-    return _bashFailure(step, e.message, stdout: stdoutResult, stderr: stderrResult);
-  }
-
+  final effects = repository?.effects;
+  if (effects == null) return invoke(null);
+  final scope = {
+    for (final key in context.data.keys)
+      if (key == 'map.index' || key.endsWith('.iteration') || key.endsWith('.approval.revision')) key: context[key],
+  };
+  final saved = await effects.dispatch(
+    run.id,
+    'bash:${step.id}:${jsonEncode(scope)}',
+    [resolvedCommand, workDir, step.toJson()],
+    (operationId) async {
+      final outcome = await invoke(operationId);
+      return {'success': outcome.success, 'outputs': outcome.outputs, 'error': outcome.error};
+    },
+  );
+  final result = WorkflowEffectResult.bash(step.id, saved);
   return StepOutcome(
     step: step,
-    outputs: {
-      ...outputs,
-      '${step.id}.status': 'success',
-      '${step.id}.exitCode': exitCode,
-      '${step.id}.tokenCount': 0,
-      '${step.id}.workdir': workDir,
-      if (stderr.isNotEmpty) '${step.id}.stderr': stderr,
-      if (stdoutResult.truncated) '${step.id}.stdoutTruncated': true,
-      if (stderrResult.truncated) '${step.id}.stderrTruncated': true,
-    },
-    tokenCount: 0,
-    success: true,
+    success: result.success,
+    executionError: !result.success,
+    outputs: result.outputs,
+    error: result.error,
   );
 }
 

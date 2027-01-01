@@ -22,7 +22,7 @@ governance:
 - Permission to invoke reserved commands without rate-limit blocking.
 - Permission to change the shared wiki and knowledge graph from a channel turn (`wiki_write`, `kg_add`, `kg_invalidate`). A turn by any other sender is refused, and every channel-origin attempt is audited with its channel and sender (guard `KnowledgeWriteGate`). A task or workflow step started from a channel message acts as that message's sender, so a non-admin cannot reach these tools by asking the agent to create a task or run a workflow. Web chat, scheduled turns and the gateway token are not gated, and neither are the memory tools. See [Context Engine Mode](context-engine.md#channel-members).
 - Permission to resolve a workflow run's approval from chat: the Approve and Reject buttons on a run's approval post, the Request changes form a gate that names a `revise` step adds, and the `workflow_resume`, `workflow_cancel` and `workflow_request_changes` agent tools. A click or tool call from any other sender is refused, the post keeps its buttons, and every attempt is audited with its channel, sender, run and step (guard `RunApprovalGate`). A task or workflow step is not that sender even when an admin started it: the three tools refuse the turns of delegated work, so an agent cannot resolve a gate on its own. The run page and the HTTP API are not admin-gated, because the caller is already signed in; they are audited too. See [Workflows](workflows.md#approving-from-chat).
-- Permission to accept, reject or push back a task from chat: the Accept and Reject buttons on its Google Chat review card and the agent's `task_review` tool. A click or tool call from any other sender is refused and the task stays in review; every attempt is audited with its channel, sender and task (guard `TaskReviewGate`). Slack posts no review buttons, so there the tool is the only path. The `task_bind` and `task_unbind` tools follow the `/bind` and `/unbind` commands the same way: a chat turn needs an admin sender, and a refusal is audited like the command's (guard `ReservedCommand`). A task or workflow step is refused all three even when an admin started it, and that refusal is audited under the same guard. Web chat, scheduled turns and the gateway token are not gated. The review's feedback row records a listed sender's click as resolver kind `admin`; with an empty list every click is admitted but recorded as `channel`, and a `task_review` call is always `agent` (see [Tasks](tasks.md#review-feedback)). See [Google Chat](google-chat.md).
+- Permission to accept, reject or push back a task from chat: the Accept and Reject buttons on its Google Chat review card and the agent's `task_review` tool. A click or tool call from any other sender is refused and the task stays in review; every attempt is audited with its channel, sender and task (guard `TaskReviewGate`). Slack posts no review buttons, so there the tool is the only path. A task or workflow step is refused even when an admin started it, and that refusal is audited under the same guard. Web chat, scheduled turns and the gateway token are not gated. The review's feedback row records a listed sender's click as resolver kind `admin`; with an empty list every click is admitted but recorded as `channel`, and a `task_review` call is always `agent` (see [Tasks](tasks.md#review-feedback)). See [Google Chat](google-chat.md).
 
 **What it does *not* grant**:
 
@@ -58,8 +58,14 @@ When a sender exceeds the per-sender limit, the message is rejected before any a
 
 ## Daily Token Budget
 
-`governance.budget` checks the tokens reported by completed turns across all sessions in a calendar day.
-Parallel turns already admitted can exceed the allowance because the check reserves no tokens.
+On a verified server, `governance.budget` checks the day's committed input and output tokens across all
+sessions. The local calendar day comes from admission, even when a provider replies after midnight.
+Each metered attempt counts once, including separate evidence calls and temporary turns. Temporary
+turns contribute to the instance total without a durable session link or message content.
+
+An incomplete total includes the known spend. The daily summary counts missing, partial and estimated
+attempts separately. Check an interrupted attempt's original identity before posting a verified reading.
+A failed budget read stops admission. Checks reserve no tokens, so parallel work can exceed the limit.
 Use a provider spending limit if you need a hard ceiling.
 
 ```yaml
@@ -100,7 +106,7 @@ governance:
 
 | Heuristic | Trigger |
 |-----------|---------|
-| **Consecutive autonomous turns** | More than `max_consecutive_turns` turns without human input. Any inbound message from a user resets the counter. |
+| **Consecutive autonomous turns** | More than `max_consecutive_turns` turns without human input. An inbound message from a user or a scheduled job's fire resets the counter. When a job calls another agent, that agent's turns still count. |
 | **Token velocity** | Tokens spent inside the last `velocity_window_minutes` exceed `max_tokens_per_minute * velocity_window_minutes`. |
 | **Identical tool calls** | Same tool invoked with the same arguments more than `max_consecutive_identical_tool_calls` times in a row. |
 

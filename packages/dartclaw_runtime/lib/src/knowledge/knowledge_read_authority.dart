@@ -255,6 +255,7 @@ final class KnowledgeReadAuthority {
     String path, {
     required String query,
     required int graphLimit,
+    DateTime? asOf,
     required int excerptRunes,
     required int evidenceLimit,
   }) => _read(
@@ -272,7 +273,7 @@ final class KnowledgeReadAuthority {
     (reader, labels) async {
       final (wiki, graph, evidence) = await (
         _researchWiki(query, excerptRunes, labels),
-        _researchFacts(query, graphLimit, labels),
+        _researchFacts(query, graphLimit, labels, asOf),
         _researchEvidence(query, evidenceLimit, labels),
       ).wait;
       return (
@@ -326,9 +327,10 @@ final class KnowledgeReadAuthority {
     String query,
     int limit,
     DomainLabels? labels,
+    DateTime? asOf,
   ) async {
     try {
-      return (facts: await _kg.researchFacts(query, limit: limit, anyLabelOf: labels), degraded: false);
+      return (facts: await _kg.researchFacts(query, limit: limit, anyLabelOf: labels, asOf: asOf), degraded: false);
     } catch (_) {
       return (facts: const <KnowledgeFact>[], degraded: true);
     }

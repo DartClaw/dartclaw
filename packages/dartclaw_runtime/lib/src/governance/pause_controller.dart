@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 
@@ -13,6 +15,7 @@ enum QueueResult {
 /// An inbound message held during a pause, ready to re-enter the channel queue.
 class PausedChannelTurn {
   /// The route selected before the pause intercepted the message.
+  final Zone? admission;
   final String sessionKey;
 
   /// The original message with its channel routing context intact.
@@ -22,7 +25,7 @@ class PausedChannelTurn {
   final Channel channel;
 
   /// Creates an entry for the pause queue.
-  const new({required this.sessionKey, required this.message, required this.channel});
+  const new({required this.sessionKey, required this.message, required this.channel, this.admission});
 }
 
 /// In-memory pause state controller.
@@ -30,7 +33,7 @@ class PausedChannelTurn {
 /// Tracks pause/resume state, queues inbound messages while paused, and
 /// supplies them in admission order to the channel queue on resume.
 ///
-/// All state is in-memory — resets automatically on server restart.
+/// The serving channel owner reconstructs eligible, acknowledged originals into a recovery pause.
 class PauseController {
   static final _log = Logger('PauseController');
 
@@ -87,7 +90,7 @@ class PauseController {
         return QueueResult.full;
       }
     }
-    _queue.add(PausedChannelTurn(sessionKey: sessionKey, message: message, channel: channel));
+    _queue.add(PausedChannelTurn(sessionKey: sessionKey, message: message, channel: channel, admission: Zone.current));
     return QueueResult.queued;
   }
 

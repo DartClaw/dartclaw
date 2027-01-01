@@ -1,5 +1,6 @@
 # DartClaw — Channels Testing Config (WhatsApp, Signal and Google Chat enabled; Slack ready, off by default)
 # Usage: bash dev/testing/profiles/channels/run.sh
+# Phone number, host and user IDs are placeholders. Set your own in the copy under DARTCLAW_CHANNELS_DATA_DIR.
 
 port: 3336
 
@@ -31,7 +32,7 @@ channels:
     executable: signal-cli
     host: 127.0.0.1
     port: 8080
-    phone_number: "+46725619417"
+    phone_number: "+15550100"
     dm_access: open
     group_access: disabled
 
@@ -40,12 +41,12 @@ channels:
     service_account: credentials/googlechat/service-account.json
     audience:
       type: app-url
-      value: https://mimir.tail315dbf.ts.net/integrations/googlechat
-    bot_user: users/104817664214523572409
+      value: https://dartclaw.example.com/integrations/googlechat
+    bot_user: users/000000000000000000000
     typing_indicator: true
     dm_access: pairing
     dm_allowlist:
-      - users/111261968043283685958
+      - users/000000000000000000001
     group_access: allowlist
     require_mention: true
 
@@ -64,10 +65,6 @@ channels:
     group_access: allowlist
     require_mention: true
     streaming: true
-
-features:
-  thread_binding:
-    enabled: true
 
 agent:
   agents:

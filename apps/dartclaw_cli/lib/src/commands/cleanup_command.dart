@@ -4,31 +4,44 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
-    show SessionMaintenanceService, MaintenanceReport, MaintenanceAction, formatByteSize, resolveDatabaseDsn;
+    show
+        InstallationOpener,
+        configuredCronJobs,
+        SessionMaintenanceService,
+        TaskService,
+        TaskEffects,
+        MaintenanceReport,
+        MaintenanceAction,
+        formatByteSize;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show RuntimeArtifactsPruneReport, DatabaseWorkflowRunRepository, WorkflowRun, WorkflowRuntimeArtifactsPruner;
+    show
+        WorkflowEffects,
+        RuntimeArtifactsPruneReport,
+        DatabaseWorkflowRunRepository,
+        WorkflowRun,
+        WorkflowRuntimeArtifactsPruner;
 
 import 'config_loader.dart';
 
 typedef CleanupWriteLine = void Function(String line);
 typedef CleanupExitFn = void Function(int code);
 
-/// Runs the session maintenance pipeline: prune, cap, retention, disk budget.
+/// Runs the session maintenance pipeline: prune, cap, retention.
 class CleanupCommand extends Command<void> {
   final DartclawConfig? _config;
   final CleanupWriteLine _writeLine;
   final CleanupExitFn _exitFn;
-  final DatabaseBackendFactory? _taskBackendFactory;
+  final InstallationOpener _openInstallation;
 
   new({
     DartclawConfig? config,
     CleanupWriteLine? writeLine,
     CleanupExitFn? exitFn,
-    DatabaseBackendFactory? taskBackendFactory,
+    InstallationOpener openInstallation = const InstallationOpener(),
   }) : _config = config,
        _writeLine = writeLine ?? stdout.writeln,
        _exitFn = exitFn ?? exit,
-       _taskBackendFactory = taskBackendFactory {
+       _openInstallation = openInstallation {
     argParser.addFlag('dry-run', negatable: false, help: 'Preview changes without applying');
     argParser.addFlag('enforce', negatable: false, help: 'Apply changes regardless of config mode');
   }
@@ -37,7 +50,7 @@ class CleanupCommand extends Command<void> {
   String get name => 'cleanup';
 
   @override
-  String get description => 'Run maintenance (session prune/cap/retention/disk budget, workflow artifact retention)';
+  String get description => 'Run maintenance (session prune/cap/retention, workflow artifact retention)';
 
   @override
   Future<void> run() async {
@@ -54,9 +67,35 @@ class CleanupCommand extends Command<void> {
       _writeLine('WARNING: $w');
     }
 
-    final sessions = SessionService(baseDir: config.sessionsDir);
+    final modeOverride = dryRun
+        ? MaintenanceMode.warn
+        : enforce
+        ? MaintenanceMode.enforce
+        : null;
+    final applies =
+        (modeOverride ?? config.sessions.maintenanceConfig.mode) == MaintenanceMode.enforce ||
+        config.workflow.runtimeArtifactsRetention.pruneAfterDays > 0 &&
+            (modeOverride ?? config.workflow.runtimeArtifactsRetention.mode) == MaintenanceMode.enforce;
+    final bool warned;
+    if (!applies) {
+      warned = await _openInstallation.inspect(config, (tx) => _maintain(config, modeOverride, tx));
+    } else {
+      final owner = await _openInstallation(config);
+      try {
+        warned = await owner.writer!.admit(() => _maintain(config, modeOverride, owner));
+      } finally {
+        await owner.close();
+      }
+    }
+    _exitFn(warned ? 1 : 0);
+  }
 
-    // Derive protected channel keys from config
+  Future<bool> _maintain(DartclawConfig config, MaintenanceMode? modeOverride, DatabaseBackend backend) async {
+    final sessions = SessionService(
+      baseDir: config.sessionsDir,
+      conversations: PostgresConversations(backend, language: config.database.ftsLanguage),
+    );
+
     final hasConfiguredChannels = config.channels.channelConfigs.values.any((c) => c['enabled'] == true);
     final activeChannelKeys = <String>{};
     if (hasConfiguredChannels) {
@@ -66,113 +105,50 @@ class CleanupCommand extends Command<void> {
       }
     }
 
-    // Keep sessions for declared jobs even when the schedule cannot load.
-    final activeJobIds = config.scheduling.jobs
-        .map((job) => SchedulingConfig.configuredJobId(job) as String?)
-        .whereType<String>()
-        .toSet();
-
-    // Determine mode override
-    MaintenanceMode? modeOverride;
-    if (dryRun) {
-      modeOverride = MaintenanceMode.warn;
-    } else if (enforce) {
-      modeOverride = MaintenanceMode.enforce;
-    }
-
     final maintenance = SessionMaintenanceService(
       sessions: sessions,
       config: config.sessions.maintenanceConfig,
       activeChannelKeys: activeChannelKeys,
-      activeJobIds: activeJobIds,
-      sessionsDir: config.sessionsDir,
+      activeJobIds: configuredCronJobs(config),
+      fires: ScheduleFires(backend),
+      backend: backend,
+      taskService: TaskService(
+        DatabaseTaskRepository(backend),
+        effects: TaskEffects(backend),
+        workflowRuns: DatabaseWorkflowRunRepository(backend),
+      ),
+      artifactRetentionDays: config.tasks.artifactRetentionDays,
+      dataDir: config.server.dataDir,
     );
 
-    final applies = (modeOverride ?? config.sessions.maintenanceConfig.mode) == MaintenanceMode.enforce;
-    final retained = applies ? await sessions.listSessions(types: SessionType.values) : const <Session>[];
     final report = await maintenance.run(modeOverride: modeOverride);
     _printReport(report, modeOverride: modeOverride);
 
-    final retentionWarnings = await _runWorkflowArtifactRetention(config, modeOverride: modeOverride);
-
-    final removed = {
-      for (final action in report.actions)
-        if (action.applied && (action.reason == 'disk_budget' || action.reason == 'cron_retention')) action.sessionId,
-    };
-    final projectionWarning = await _retireConversationRows(
-      config,
-      retained.where((session) => removed.contains(session.id)),
-    );
-    _exitFn(report.warnings.isNotEmpty || retentionWarnings || projectionWarning ? 1 : 0);
-  }
-
-  Future<bool> _retireConversationRows(DartclawConfig config, Iterable<Session> deleted) async {
-    final byPrincipal = <String, Set<String>>{};
-    for (final session in deleted) {
-      byPrincipal.putIfAbsent(SessionService.persistedPrincipal(session), () => {}).add(session.id);
-    }
-    if (byPrincipal.isEmpty) return false;
-
-    try {
-      final backend = await _openBackend(config);
-      try {
-        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: 'configured PostgreSQL database');
-        final lexical = PostgresFtsIndex(
-          backend,
-          table: PostgresFtsTable.conversationChunks,
-          language: config.database.ftsLanguage,
-        );
-        final vectors = PostgresVectorIndex(backend, table: VectorTable.conversationChunks);
-        final vectorAvailable = await vectors.isInstalled();
-        for (final MapEntry(key: principal, value: ids) in byPrincipal.entries) {
-          await ConversationIndexProjection.retireSessions(lexical, userId: principal, sessionIds: ids);
-          if (vectorAvailable) await vectors.deleteUnlinked(userId: principal);
-        }
-      } finally {
-        await backend.close();
-      }
-      return false;
-    } catch (error) {
-      _writeLine(
-        'WARNING: conversation projection cleanup failed. Run dartclaw rebuild-index while the server is stopped. $error',
-      );
-      return true;
-    }
-  }
-
-  Future<DatabaseBackend> _openBackend(DartclawConfig config) {
-    final factory =
-        _taskBackendFactory ??
-        postgresBackendFactory(
-          config.database,
-          resolveDsn: (database) =>
-              resolveDatabaseDsn(database, credentials: CredentialRegistry(credentials: config.credentials)),
-          auditLogger: GuardAuditLogger(dataDir: config.server.dataDir),
-        );
-    return factory(config.dartclawDbPath);
+    final retentionWarnings = await _runWorkflowArtifactRetention(config, backend, modeOverride: modeOverride);
+    return report.warnings.isNotEmpty || retentionWarnings;
   }
 
   /// Prunes runtime-artifacts of old completed runs when retention is enabled.
   ///
-  /// Returns true when the pass surfaced warnings (drives the exit code). Opens
-  /// the authoritative store only when retention is enabled, so a fresh data
-  /// directory with no runs stays a no-op.
-  Future<bool> _runWorkflowArtifactRetention(DartclawConfig config, {MaintenanceMode? modeOverride}) async {
+  /// Returns true when the pass surfaced warnings (drives the exit code).
+  Future<bool> _runWorkflowArtifactRetention(
+    DartclawConfig config,
+    DatabaseBackend backend, {
+    MaintenanceMode? modeOverride,
+  }) async {
     final retention = config.workflow.runtimeArtifactsRetention;
     if (retention.pruneAfterDays <= 0) return false;
 
-    final List<WorkflowRun> completedRuns;
+    final completedRuns = <WorkflowRun>[];
     try {
-      final backend = await _openBackend(config);
-      try {
-        await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: 'configured PostgreSQL database');
-        final repository = DatabaseWorkflowRunRepository(backend);
-        completedRuns = (await repository.list()).where((run) => run.status.terminal).toList();
-      } finally {
-        // Best-effort close: a close error must not mask the original outcome.
+      for (final run in await DatabaseWorkflowRunRepository(backend).list()) {
+        if (!run.status.terminal || run.status == WorkflowRunStatus.failed) continue;
         try {
-          await backend.close();
-        } catch (_) {}
+          await WorkflowEffects(backend).requireSettled(run.id, recovering: true);
+        } on StateError {
+          continue;
+        }
+        completedRuns.add(run);
       }
     } catch (e) {
       _writeLine('WARNING: workflow artifact retention skipped (database read failed): $e');
@@ -180,6 +156,7 @@ class CleanupCommand extends Command<void> {
     }
 
     final pruner = WorkflowRuntimeArtifactsPruner(config: retention, dataDir: config.server.dataDir);
+    PostgresInterlock.current?.checkAdmission();
     final report = pruner.run(completedRuns, modeOverride: modeOverride);
 
     _printRetentionReport(report, modeOverride: modeOverride);
@@ -191,31 +168,34 @@ class CleanupCommand extends Command<void> {
     _writeLine('──────────────────────────');
     _writeLine('Mode:             ${_modeSource(report.mode, modeOverride)}');
     _writeLine('Sessions:         ${report.totalSessions} total');
-    _writeLine('Disk usage:       ${formatByteSize(report.totalDiskBytes)}');
     _writeLine('');
 
-    if (report.actions.isEmpty) {
+    final preview = report.mode == MaintenanceMode.warn;
+    final actions = report.actions.where((a) => preview || a.applied).toList();
+    for (final action in actions) {
+      _writeLine('${preview ? "Planned" : "Applied"}: ${action.sessionId} ${action.reason}');
+    }
+    if (actions.isEmpty) {
       _writeLine('No actions needed.');
     } else {
       _writeLine('Actions:');
 
-      final archived = report.actions.where((a) => a.actionType == 'archive').toList();
+      final archived = actions.where((a) => a.actionType == 'archive').toList();
       if (archived.isNotEmpty) {
         final reasons = _groupByReason(archived);
         _writeLine('  Archived:       ${archived.length} session${archived.length == 1 ? '' : 's'} ($reasons)');
       }
 
-      final deleted = report.actions.where((a) => a.actionType == 'delete').toList();
+      final deleted = actions.where((a) => a.reason == 'cron_retention').toList();
       if (deleted.isNotEmpty) {
         final reasons = _groupByReason(deleted);
         _writeLine('  Deleted:        ${deleted.length} session${deleted.length == 1 ? '' : 's'} ($reasons)');
       }
-
-      if (report.diskReclaimedBytes > 0) {
-        _writeLine('  Disk reclaimed: ${formatByteSize(report.diskReclaimedBytes)}');
-      }
     }
 
+    for (final line in report.inventory) {
+      _writeLine(line);
+    }
     _printWarnings(report.warnings);
   }
 
@@ -237,7 +217,9 @@ class CleanupCommand extends Command<void> {
       _writeLine('No runtime-artifacts to prune.');
     } else {
       _writeLine('$verb:           ${reported.length} run${reported.length == 1 ? '' : 's'}');
-      _writeLine('Disk reclaimed:   ${formatByteSize(reclaimed)}');
+      _writeLine(
+        isEnforce ? 'Disk unlinked:   ${formatByteSize(reclaimed)}' : 'Planned bytes:   ${formatByteSize(reclaimed)}',
+      );
       for (final action in reported) {
         _writeLine('  - ${action.runId} (${formatByteSize(action.reclaimedBytes)})');
       }

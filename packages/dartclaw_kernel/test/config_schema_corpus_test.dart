@@ -187,7 +187,7 @@ channels:
     });
 
     test('an open container is not a way round the refusal of the read-only fields inside it', () {
-      // An object-valued field is written wholesale, so a settable `channels`
+      // An entry is written whole, so a settable `channels`
       // would carry the Google Chat service account and audience claim past
       // their own read-only refusal.
       expect(diagnose('channels:\n  google_chat:\n    service_account: sa.json\n'), isEmpty);

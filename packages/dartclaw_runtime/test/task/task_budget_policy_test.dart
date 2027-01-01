@@ -99,9 +99,6 @@ void main() {
     );
   }
 
-  Goal goal({int? maxTokens}) =>
-      Goal(id: 'goal-1', title: 'Goal', mission: 'Ship it', createdAt: DateTime(2026), maxTokens: maxTokens);
-
   Future<void> seedCost(String sessionId, {required int totalTokens, int turnCount = 1}) {
     return kv.set('session_cost:$sessionId', jsonEncode({'total_tokens': totalTokens, 'turn_count': turnCount}));
   }
@@ -154,7 +151,7 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
-  // Resolution ladder — all five rungs, in order
+  // Resolution ladder — all four rungs, in order
   // ---------------------------------------------------------------------------
 
   group('resolveTokenBudget ladder', () {
@@ -167,44 +164,38 @@ void main() {
     test('task.maxTokens wins over every later rung', () async {
       final task = await createTask(maxTokens: 100, configJson: {'tokenBudget': 500, 'budget': 700});
 
-      expect(budgetPolicy.resolveTokenBudget(task, goal: goal(maxTokens: 900)), 100);
+      expect(budgetPolicy.resolveTokenBudget(task), 100);
     });
 
     test("configJson['tokenBudget'] is next once task.maxTokens is gone", () async {
       final task = await createTask(id: 'ladder-2', configJson: {'tokenBudget': 500, 'budget': 700});
 
-      expect(budgetPolicy.resolveTokenBudget(task, goal: goal(maxTokens: 900)), 500);
+      expect(budgetPolicy.resolveTokenBudget(task), 500);
     });
 
     test("configJson['budget'] is next once tokenBudget is gone", () async {
       final task = await createTask(id: 'ladder-3', configJson: {'budget': 700});
 
-      expect(budgetPolicy.resolveTokenBudget(task, goal: goal(maxTokens: 900)), 700);
-    });
-
-    test('goal.maxTokens is next once configJson carries no budget', () async {
-      final task = await createTask(id: 'ladder-4');
-
-      expect(budgetPolicy.resolveTokenBudget(task, goal: goal(maxTokens: 900)), 900);
+      expect(budgetPolicy.resolveTokenBudget(task), 700);
     });
 
     test('tasks.budget.default_max_tokens is the last rung', () async {
-      final task = await createTask(id: 'ladder-5');
+      final task = await createTask(id: 'ladder-4');
 
-      expect(budgetPolicy.resolveTokenBudget(task, goal: goal()), 50);
+      expect(budgetPolicy.resolveTokenBudget(task), 50);
     });
 
     test('an unbudgeted task under no default resolves to null', () async {
-      final task = await createTask(id: 'ladder-6');
+      final task = await createTask(id: 'ladder-5');
 
-      expect(policy().resolveTokenBudget(task, goal: goal()), isNull);
+      expect(policy().resolveTokenBudget(task), isNull);
     });
 
-    test('a goal-resolved budget is the one actually enforced pre-turn', () async {
+    test('the config default is the budget actually enforced pre-turn', () async {
       final task = await createTask(id: 'ladder-enforced');
-      await seedCost('session-goal', totalTokens: 950);
+      await seedCost('session-default', totalTokens: 60);
 
-      final (outcome, _) = await budgetPolicy.checkBudget(task, 'session-goal', goal: goal(maxTokens: 900));
+      final (outcome, _) = await budgetPolicy.checkBudget(task, 'session-default');
 
       expect(outcome, BudgetOutcome.exceeded);
     });

@@ -11,7 +11,9 @@ enum ConversationWorkState {
   completed,
   failed,
   cancelled,
-  removed,
+  removed;
+
+  bool get isTerminal => this == completed || this == failed || this == cancelled || this == removed;
 }
 
 enum ConversationRecordKind { tool, approval, contextChange }
@@ -45,6 +47,8 @@ final class const ConversationDisplayRecord({
   required final DateTime updatedAt,
 }) {
   static const _unset = Object();
+
+  bool get isPendingApproval => kind == ConversationRecordKind.approval && state == ConversationRecordState.pending;
 
   ConversationDisplayRecord copyWith({
     ConversationRecordState? state,
@@ -108,6 +112,7 @@ final class const ConversationBranchLink({
   required final ConversationBranchKind kind,
   required final String sourceSessionId,
   required final String sourceMessageId,
+  final String? intent,
   final String? sourceAttemptId,
   required final String destinationSessionId,
   required final String destinationMessageId,
@@ -129,6 +134,7 @@ final class const ConversationBranchLink({
     kind: kind,
     sourceSessionId: sourceSessionId,
     sourceMessageId: sourceMessageId,
+    intent: intent,
     sourceAttemptId: sourceAttemptId,
     destinationSessionId: destinationSessionId,
     destinationMessageId: destinationMessageId ?? this.destinationMessageId,
@@ -143,6 +149,7 @@ final class const ConversationBranchLink({
     'kind': kind.name,
     'sourceSessionId': sourceSessionId,
     'sourceMessageId': sourceMessageId,
+    if (intent != null) 'intent': intent,
     if (sourceAttemptId != null) 'sourceAttemptId': sourceAttemptId,
     'destinationSessionId': destinationSessionId,
     'destinationMessageId': destinationMessageId,
@@ -157,6 +164,7 @@ final class const ConversationBranchLink({
     kind: ConversationBranchKind.values.byName(json['kind'] as String),
     sourceSessionId: json['sourceSessionId'] as String,
     sourceMessageId: json['sourceMessageId'] as String,
+    intent: json['intent'] as String?,
     sourceAttemptId: json['sourceAttemptId'] as String?,
     destinationSessionId: json['destinationSessionId'] as String,
     destinationMessageId: json['destinationMessageId'] as String,
@@ -382,6 +390,8 @@ final class ConversationSubmissionClaim({
 }
 
 final class ConversationState({
+  /// A dispatch view omits historical claims and display records. Never use it to authenticate replay or edit history.
+  final bool dispatchOnly = false,
   final int revision = 0,
 
   /// Changes on an in-place clear even though the session ID is preserved.
@@ -394,10 +404,64 @@ final class ConversationState({
   final SessionContextTelemetry? telemetry,
   List<ConversationDisplayRecord> records = const [],
   List<ConversationBranchLink> branches = const [],
+
+  /// The members of [records] that storage already holds.
+  final Set<ConversationDisplayRecord> storedRecords = const {},
 }) {
   final List<ConversationSubmissionClaim> submissions = List.unmodifiable(submissions);
   final List<ConversationDisplayRecord> records = List.unmodifiable(records);
   final List<ConversationBranchLink> branches = List.unmodifiable(branches);
+
+  ConversationSubmissionClaim? _latest(Iterable<ConversationSubmissionClaim> items) =>
+      items.fold<ConversationSubmissionClaim?>(
+        null,
+        (prior, item) => prior == null || item.updatedAt.isAfter(prior.updatedAt) ? item : prior,
+      );
+
+  /// The records a store that keeps them individually has to write.
+  Iterable<ConversationDisplayRecord> get changedRecords => records.where((record) => !storedRecords.contains(record));
+
+  /// Includes the latest disposition so that the inbox survives an empty queue.
+  List<String> get dispatchIds {
+    final latest = _latest(submissions);
+    return [
+      for (final item in submissions)
+        if (!item.workState.isTerminal || identical(item, latest)) item.submissionId,
+    ];
+  }
+
+  /// Projects only the fields needed to sort, filter and label inbox rows.
+  ConversationInboxSummary get inboxSummary {
+    final active = _latest(submissions.where((item) => !item.workState.isTerminal));
+    return ConversationInboxSummary(
+      revision: revision,
+      latest: _latest(submissions)?.workState,
+      runningSince: active?.updatedAt,
+      waiting: records.any((record) => record.isPendingApproval),
+      context: nextContext ?? currentContext,
+      children: [
+        for (final link in branches)
+          if (link.completed) link.destinationSessionId,
+      ],
+    );
+  }
+
+  /// Projects only the fields needed to list attention events.
+  ConversationAttentionView get attentionView => ConversationAttentionView(
+    summary: inboxSummary,
+    submissions: [
+      for (final item in submissions)
+        (
+          submissionId: item.submissionId,
+          attemptId: item.attemptId,
+          messageId: item.messageId,
+          workState: item.workState,
+          detail: item.detail,
+          updatedAt: item.updatedAt,
+        ),
+    ],
+    records: records,
+  );
 
   ConversationSubmissionClaim? findSubmission(String submissionId) {
     for (final submission in submissions) {
@@ -469,6 +533,7 @@ final class ConversationState({
         existing.kind == branch.kind &&
         existing.sourceSessionId == branch.sourceSessionId &&
         existing.sourceMessageId == branch.sourceMessageId &&
+        existing.intent == branch.intent &&
         existing.sourceAttemptId == branch.sourceAttemptId &&
         existing.destinationSessionId == branch.destinationSessionId &&
         existing.destinationMessageId == branch.destinationMessageId &&
@@ -480,7 +545,13 @@ final class ConversationState({
     return _next(branches: [...branches.where((item) => item.mutationId != branch.mutationId), branch]);
   }
 
-  ConversationState stageContext(EffectiveConversationContext context) => _next(nextContext: context);
+  /// [persist] is false while the caller still has to check the current revision.
+  ConversationState stageContext(EffectiveConversationContext context, {bool persist = true}) =>
+      _next(increment: persist ? 1 : 0, nextContext: context);
+
+  /// Stages [context] and its visible marker as one revision.
+  ConversationState moveContext(EffectiveConversationContext context, ConversationDisplayRecord marker) =>
+      _next(nextContext: context, records: [...records, marker]);
 
   ConversationState admitContext(EffectiveConversationContext context) => _next(currentContext: context);
 
@@ -526,6 +597,7 @@ final class ConversationState({
     EffectiveConversationContext? nextContext,
     SessionContextTelemetry? telemetry,
   }) => ConversationState(
+    dispatchOnly: dispatchOnly,
     revision: revision + increment,
     lifetime: lifetime,
     clearedAt: clearedAt,
@@ -536,6 +608,7 @@ final class ConversationState({
     currentContext: currentContext ?? this.currentContext,
     nextContext: nextContext ?? this.nextContext,
     telemetry: telemetry ?? this.telemetry,
+    storedRecords: storedRecords,
   );
 
   Map<String, Object> toJson() => {
@@ -551,28 +624,82 @@ final class ConversationState({
     if (telemetry != null) 'telemetry': telemetry!.toJson(),
   };
 
-  factory fromJson(Map<String, dynamic> json) => ConversationState(
-    revision: json['revision'] as int? ?? 0,
-    lifetime: json['lifetime'] as int? ?? 0,
-    clearedAt: json['clearedAt'] is String ? DateTime.parse(json['clearedAt'] as String) : null,
-    clearing: json['clearing'] as bool? ?? false,
-    submissions: (json['submissions'] as List<dynamic>? ?? const [])
-        .map((item) => ConversationSubmissionClaim.fromJson(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false),
-    records: (json['records'] as List<dynamic>? ?? const [])
+  factory fromJson(Map<String, dynamic> json, {bool dispatchOnly = false}) {
+    final records = (json['records'] as List<dynamic>? ?? const [])
         .map((item) => ConversationDisplayRecord.fromJson(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false),
-    branches: (json['branches'] as List<dynamic>? ?? const [])
-        .map((item) => ConversationBranchLink.fromJson(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false),
-    currentContext: json['currentContext'] is Map
-        ? EffectiveConversationContext.fromJson(Map<String, dynamic>.from(json['currentContext'] as Map))
-        : null,
-    nextContext: json['nextContext'] is Map
-        ? EffectiveConversationContext.fromJson(Map<String, dynamic>.from(json['nextContext'] as Map))
-        : null,
-    telemetry: json['telemetry'] is Map
-        ? SessionContextTelemetry.fromJson(Map<String, dynamic>.from(json['telemetry'] as Map))
-        : null,
+        .toList(growable: false);
+    return ConversationState(
+      dispatchOnly: dispatchOnly,
+      revision: json['revision'] as int? ?? 0,
+      lifetime: json['lifetime'] as int? ?? 0,
+      clearedAt: json['clearedAt'] is String ? DateTime.parse(json['clearedAt'] as String) : null,
+      clearing: json['clearing'] as bool? ?? false,
+      submissions: (json['submissions'] as List<dynamic>? ?? const [])
+          .map((item) => ConversationSubmissionClaim.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList(growable: false),
+      records: records,
+      storedRecords: records.toSet(),
+      branches: (json['branches'] as List<dynamic>? ?? const [])
+          .map((item) => ConversationBranchLink.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList(growable: false),
+      currentContext: json['currentContext'] is Map
+          ? EffectiveConversationContext.fromJson(Map<String, dynamic>.from(json['currentContext'] as Map))
+          : null,
+      nextContext: json['nextContext'] is Map
+          ? EffectiveConversationContext.fromJson(Map<String, dynamic>.from(json['nextContext'] as Map))
+          : null,
+      telemetry: json['telemetry'] is Map
+          ? SessionContextTelemetry.fromJson(Map<String, dynamic>.from(json['telemetry'] as Map))
+          : null,
+    );
+  }
+}
+
+/// The outcome of one request, without its original text or references.
+typedef ConversationSubmissionOutcome = ({
+  String submissionId,
+  String? attemptId,
+  String messageId,
+  ConversationWorkState workState,
+  String? detail,
+  DateTime updatedAt,
+});
+
+/// The inbox summary, display records and request outcomes behind the attention feed.
+final class const ConversationAttentionView({
+  required final ConversationInboxSummary summary,
+  required final List<ConversationSubmissionOutcome> submissions,
+  required final List<ConversationDisplayRecord> records,
+}) {
+  int get revision => summary.revision;
+}
+
+/// A body-free projection written with each conversation revision.
+final class const ConversationInboxSummary({
+  required final int revision,
+  required final bool waiting,
+  required final List<String> children,
+  final DateTime? runningSince,
+  final ConversationWorkState? latest,
+  final EffectiveConversationContext? context,
+}) {
+  Map<String, Object> toJson() => {
+    'revision': revision,
+    'waiting': waiting,
+    'children': children,
+    if (runningSince != null) 'runningSince': runningSince!.toUtc().toIso8601String(),
+    if (latest != null) 'latest': latest!.name,
+    if (context != null) 'context': context!.toJson(),
+  };
+
+  factory fromJson(Map<String, dynamic> json) => ConversationInboxSummary(
+    revision: json['revision'] as int,
+    waiting: json['waiting'] as bool,
+    children: (json['children'] as List).cast<String>(),
+    runningSince: json['runningSince'] == null ? null : DateTime.parse(json['runningSince'] as String),
+    latest: json['latest'] == null ? null : ConversationWorkState.values.byName(json['latest'] as String),
+    context: json['context'] == null
+        ? null
+        : EffectiveConversationContext.fromJson(json['context'] as Map<String, dynamic>),
   );
 }

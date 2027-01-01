@@ -1,6 +1,13 @@
+import 'dart:math' show min;
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show MemoryIndexProjection, MemoryResourceLimits, TemporalKnowledgeGraphService, WikiSearchSource;
+    show
+        ComposedSearchBackend,
+        MemoryIndexProjection,
+        MemoryResourceLimits,
+        TemporalKnowledgeGraphService,
+        WikiSearchSource;
 
 import '../mcp/citation_packet.dart';
 import '../mcp/live_citation_source_resolver.dart';
@@ -35,6 +42,9 @@ final class KnowledgeHubQuery {
   static const defaultPerPage = 12;
   static const maxPerPage = 50;
 
+  /// Keeps `page * perPage` inside a 64-bit integer; no corpus reaches it.
+  static const maxPage = 1000000;
+
   final String query;
   final KnowledgeHubLayer layer;
   final int page;
@@ -47,7 +57,7 @@ final class KnowledgeHubQuery {
     return KnowledgeHubQuery(
       query: trimmed.length > maxQueryLength ? trimmed.substring(0, maxQueryLength) : trimmed,
       layer: layer,
-      page: page < 1 ? 1 : page,
+      page: page.clamp(1, maxPage),
       perPage: perPage.clamp(1, maxPerPage),
     );
   }
@@ -57,10 +67,11 @@ final class KnowledgeHubResult {
   final KnowledgeHubQuery query;
   final List<KnowledgeHubItem> items;
   final Map<KnowledgeHubLayer, int> layerCounts;
+
+  /// Layers whose read stopped at its limit, so that [layerCounts] is a minimum.
+  final Set<KnowledgeHubLayer> partialLayers;
   final List<KnowledgeHubLayer> failedLayers;
   final List<String> degradedLayers;
-  final int totalItems;
-  final int totalPages;
   final bool hasPreviousPage;
   final bool hasNextPage;
 
@@ -68,10 +79,9 @@ final class KnowledgeHubResult {
     required this.query,
     required this.items,
     required this.layerCounts,
+    this.partialLayers = const {},
     required this.failedLayers,
     this.degradedLayers = const [],
-    required this.totalItems,
-    required this.totalPages,
     required this.hasPreviousPage,
     required this.hasNextPage,
   });
@@ -127,23 +137,29 @@ final class KnowledgeHubService {
   Future<KnowledgeHubResult> search(KnowledgeHubQuery rawQuery) async {
     final query = rawQuery.normalized();
     final degraded = <String>{};
+    final partial = <KnowledgeHubLayer>{};
     final items = <KnowledgeHubItem>[];
+    final offset = (query.page - 1) * query.perPage;
+    // Reading one page ahead answers whether another page exists.
+    final limit = offset + query.perPage * 2;
 
     Future<void> collect(KnowledgeHubLayer layer, Future<List<KnowledgeHubItem>> Function() read) async {
       if (query.layer != KnowledgeHubLayer.all && query.layer != layer) return;
       try {
-        items.addAll(await read());
+        final found = await read();
+        if (found.length >= limit) partial.add(layer);
+        items.addAll(found);
       } catch (_) {
         degraded.add(layer.wireName);
       }
     }
 
-    final limit = (query.perPage * query.page + query.perPage).clamp(1, KnowledgeHubQuery.maxPerPage);
     if (query.query.isEmpty) {
       if (query.layer == KnowledgeHubLayer.all || query.layer == KnowledgeHubLayer.wiki) {
         try {
           final scan = await wiki.listScan();
           if (scan.degraded) degraded.add('wiki');
+          if (scan.results.length > limit) partial.add(KnowledgeHubLayer.wiki);
           items.addAll(_wikiItems(scan.results.take(limit)));
         } on Object {
           degraded.add('wiki');
@@ -162,6 +178,9 @@ final class KnowledgeHubService {
         try {
           final outcome = await searchBackend.search(query.query, limit: limit, userId: 'owner', layers: layers);
           degraded.addAll(outcome.degradedLayers);
+          if (outcome.results.length >= min(limit, ComposedSearchBackend.maxResults)) {
+            partial.addAll(KnowledgeHubLayer.searchable.where((layer) => layers.any((l) => l.name == layer.wireName)));
+          }
           for (final result in outcome.results) {
             final layer = switch (result.role) {
               'wiki' => KnowledgeHubLayer.wiki,
@@ -192,8 +211,6 @@ final class KnowledgeHubService {
       counts.update(item.layer, (count) => count + 1, ifAbsent: () => 1);
     }
 
-    final offset = (query.page - 1) * query.perPage;
-    final totalPages = items.isEmpty ? 1 : ((items.length + query.perPage - 1) ~/ query.perPage);
     final pagedItems = offset >= items.length
         ? const <KnowledgeHubItem>[]
         : items.skip(offset).take(query.perPage).toList();
@@ -205,12 +222,11 @@ final class KnowledgeHubService {
       query: query,
       items: pagedItems,
       layerCounts: counts,
+      partialLayers: partial,
       failedLayers: failed,
       degradedLayers: degraded.toList(),
-      totalItems: items.length,
-      totalPages: totalPages,
       hasPreviousPage: query.page > 1,
-      hasNextPage: query.page < totalPages,
+      hasNextPage: items.length > offset + query.perPage,
     );
   }
 

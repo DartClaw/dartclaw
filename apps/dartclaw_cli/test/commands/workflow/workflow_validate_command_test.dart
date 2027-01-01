@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
+import 'package:dartclaw_cli/src/commands/config_loader.dart' show ConfigLoadException;
 import 'package:dartclaw_cli/src/commands/workflow/workflow_validate_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show dartclawVersion;
@@ -139,6 +140,32 @@ void main() {
     test('missing path argument throws UsageException', () async {
       expect(() => runner.run(['validate']), throwsA(isA<UsageException>()));
     });
+
+    for (final explicitHome in [true, false]) {
+      test('validate reads ${explicitHome ? 'the DARTCLAW_HOME config' : 'the checkout config'}', () async {
+        final home = Directory(p.join(tempDir.path, 'home', '.dartclaw'))..createSync(recursive: true);
+        final project = Directory(p.join(tempDir.path, 'project', '.dartclaw'))..createSync(recursive: true);
+        final used = File(p.join((explicitHome ? home : project).path, 'dartclaw.yaml'));
+        for (final dir in [home, project]) {
+          File(p.join(dir.path, 'dartclaw.yaml')).writeAsStringSync('port: 3333\n');
+        }
+        // Only the file that is read can be refused, and the refusal names it.
+        used.writeAsStringSync('not_a_section: true\n');
+        final command = WorkflowValidateCommand(
+          environment: {'HOME': p.dirname(home.path), if (explicitHome) 'DARTCLAW_HOME': home.path},
+          currentDirectory: p.dirname(project.path),
+          writeLine: output.add,
+        );
+
+        await expectLater(
+          (CommandRunner<void>(
+            'dartclaw',
+            'test',
+          )..addCommand(command)).run(['validate', writeFixture('valid.yaml', _validYaml)]),
+          throwsA(isA<ConfigLoadException>().having((e) => e.message, 'message', contains(used.path))),
+        );
+      });
+    }
 
     test('valid workflow: exits 0 and prints OK result', () async {
       final path = writeFixture('valid.yaml', _validYaml);

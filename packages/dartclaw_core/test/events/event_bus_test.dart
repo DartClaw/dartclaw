@@ -37,15 +37,6 @@ void main() {
   SessionEndedEvent endedEvent({String id = 's1'}) =>
       SessionEndedEvent(sessionId: id, sessionType: 'web', timestamp: now);
 
-  ContextResearchMetricsEvent contextResearchEvent() => ContextResearchMetricsEvent(
-    inputTokens: 10,
-    outputTokens: 5,
-    sourcesCount: 3,
-    truncated: true,
-    cacheBypass: true,
-    timestamp: now,
-  );
-
   group('fire and subscribe', () {
     test('only transaction notifications wait for commit and later callbacks still publish', () async {
       final received = <String>[];
@@ -138,18 +129,6 @@ void main() {
       expect(events, hasLength(2));
       expect(events[0], isA<SessionCreatedEvent>());
       expect(events[1], isA<SessionEndedEvent>());
-    });
-
-    test('on<ContextResearchMetricsEvent>() receives synthesis metrics', () async {
-      final events = <ContextResearchMetricsEvent>[];
-      bus.on<ContextResearchMetricsEvent>().listen(events.add);
-
-      bus.fire(contextResearchEvent());
-      await Future<void>.delayed(Duration.zero);
-
-      expect(events, hasLength(1));
-      expect(events.single.sourcesCount, 3);
-      expect(events.single.cacheBypass, isTrue);
     });
 
     test('multiple subscribers receive same event', () async {

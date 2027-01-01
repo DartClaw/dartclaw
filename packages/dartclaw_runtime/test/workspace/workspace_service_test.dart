@@ -19,11 +19,11 @@ void main() {
   });
 
   group('scaffold', () {
-    test('creates workspace, sessions, and logs directories', () async {
+    test('creates workspace and logs without a legacy session tree', () async {
       await service.scaffold();
 
       expect(Directory(p.join(tempDir.path, 'workspace')).existsSync(), isTrue);
-      expect(Directory(p.join(tempDir.path, 'sessions')).existsSync(), isTrue);
+      expect(Directory(p.join(tempDir.path, 'sessions')).existsSync(), isFalse);
       expect(Directory(p.join(tempDir.path, 'logs')).existsSync(), isTrue);
     });
 
@@ -209,10 +209,6 @@ void main() {
 
     test('logsDir returns dataDir/logs', () {
       expect(service.logsDir, p.join(tempDir.path, 'logs'));
-    });
-
-    test('sessionsDir returns dataDir/sessions', () {
-      expect(service.sessionsDir, p.join(tempDir.path, 'sessions'));
     });
   });
 }

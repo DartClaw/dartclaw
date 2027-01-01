@@ -1,15 +1,13 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show AgentExecutionStatusChangedEvent, EventBus;
 
 import 'execution_row_mappers.dart';
 
 /// Database-backed persistence for [AgentExecution].
 class DatabaseAgentExecutionRepository implements AgentExecutionRepository {
   final DatabaseBackend _backend;
-  final EventBus? _eventBus;
 
   /// Creates the repository against a prepared [backend].
-  new(this._backend, {EventBus? eventBus}) : _eventBus = eventBus;
+  new(this._backend);
 
   @override
   Future<void> create(AgentExecution execution) async {
@@ -76,8 +74,7 @@ class DatabaseAgentExecutionRepository implements AgentExecutionRepository {
   }
 
   @override
-  Future<void> update(AgentExecution execution, {String trigger = 'system', DateTime? timestamp}) async {
-    final previous = await get(execution.id);
+  Future<void> update(AgentExecution execution) async {
     final stmt = await _backend.prepare('''
       UPDATE agent_executions
       SET
@@ -108,19 +105,6 @@ class DatabaseAgentExecutionRepository implements AgentExecutionRepository {
       if (changed == 0) {
         throw ArgumentError('AgentExecution not found: ${execution.id}');
       }
-      final oldStatus = _statusOf(previous);
-      final newStatus = _statusOf(execution);
-      if (oldStatus != newStatus) {
-        _eventBus?.fireAfterCommit(
-          AgentExecutionStatusChangedEvent(
-            agentExecutionId: execution.id,
-            oldStatus: oldStatus,
-            newStatus: newStatus,
-            trigger: trigger,
-            timestamp: timestamp ?? DateTime.now(),
-          ),
-        );
-      }
     } finally {
       await stmt.close();
     }
@@ -134,12 +118,5 @@ class DatabaseAgentExecutionRepository implements AgentExecutionRepository {
     } finally {
       await stmt.close();
     }
-  }
-
-  String _statusOf(AgentExecution? execution) {
-    if (execution == null) return 'missing';
-    if (execution.completedAt != null) return 'completed';
-    if (execution.startedAt != null) return 'running';
-    return 'queued';
   }
 }

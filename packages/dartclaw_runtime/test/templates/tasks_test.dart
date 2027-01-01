@@ -10,12 +10,7 @@ void main() {
 
   group('taskCreateDialogFragment', () {
     test('the New Task dialog holds the single-task form alone, with Cancel and Create Task', () {
-      final html = taskCreateDialogFragment(
-        goalOptions: const [
-          {'value': 'goal-1', 'label': 'Ship 0.29'},
-        ],
-        projectOptions: const [],
-      );
+      final html = taskCreateDialogFragment(projectOptions: const []);
 
       expect(html, contains('<h2 class="t-heading">New Task</h2>'));
       expect(html, contains('id="new-task-panel"'));

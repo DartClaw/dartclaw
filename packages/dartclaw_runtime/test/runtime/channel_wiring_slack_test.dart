@@ -92,9 +92,11 @@ agent:
       String yaml, {
       GuardAuditLogger? auditLogger,
       MessageRedactor? redactor,
+      bool resolveStoredCredentials = true,
     }) async {
       final config = loadDartclawConfig(
         configPath: 'dartclaw.yaml',
+        resolveStoredCredentials: resolveStoredCredentials,
         fileReader: (path) => path == 'dartclaw.yaml' ? 'data_dir: ${tempDir.path}\n$yaml' : null,
         env: {
           'HOME': tempDir.path,
@@ -107,11 +109,7 @@ agent:
       addTearDown(eventBus.dispose);
       final turns = RecordingChannelTurnManager();
       addTearDown(turns.executions.dispose);
-      final health = HealthService(
-        worker: FakeAgentHarness(),
-        sessionsDir: config.sessionsDir,
-        tasksDir: p.join(config.server.dataDir, 'tasks'),
-      );
+      final health = HealthService(worker: FakeAgentHarness(), tasksDir: p.join(config.server.dataDir, 'tasks'));
       final (:channels, storage: _) = await wireTestChannels(
         config,
         runtimeCwd: tempDir.path,
@@ -148,19 +146,19 @@ agent:
     });
 
     test('preserves native roots and configured session scopes', () async {
+      // Load the live Reader rows and let the fixture supply the only Slack transport.
       final wired = await wireChannels('''
 channels:
   debounce_window_ms: 0
-  signal:
-    enabled: true
-  slack:
+$eventsSection
+    group_access: allowlist
     dm_allowlist:
       - id: U1
         development: true
     group_allowlist:
       - id: C0456DEF
         development: true
-''');
+''', resolveStoredCredentials: false);
       final manager = wired.channels.channelManager!;
       final api = FakeSlackWebApi();
       final slack = SlackChannel(
@@ -259,28 +257,17 @@ channels:
 
     const bindingChannelsYaml = 'channels:\n  debounce_window_ms: 0\n$slackSection';
     const chatNotificationsYaml = 'workflow:\n  chat_notifications:\n    channel: slack\n    recipient: C0456DEF\n';
-    const threadBindingFlagYaml = 'features:\n  thread_binding:\n    enabled: true\n';
 
-    test('no binding store is built when neither the flag nor chat_notifications asks for one', () async {
-      final wired = await wireChannels('$slackCredentials$bindingChannelsYaml$agents');
+    for (final (name, yaml, recorded) in [
+      ('no run thread is recorded without chat_notifications', '', false),
+      ('chat_notifications gives runs a recorded thread', chatNotificationsYaml, true),
+    ]) {
+      test(name, () async {
+        final wired = await wireChannels('$slackCredentials$bindingChannelsYaml$agents$yaml');
 
-      expect(wired.channels.threadBindingStore, isNull);
-      expect(wired.channels.taskThreadBindingStore, isNull);
-    });
-
-    test('chat_notifications alone builds the live binding store, but task binding stays off', () async {
-      final wired = await wireChannels('$slackCredentials$bindingChannelsYaml$agents$chatNotificationsYaml');
-
-      expect(wired.channels.threadBindingStore, isNotNull);
-      expect(wired.channels.taskThreadBindingStore, isNull, reason: 'the flag alone gates task binding');
-    });
-
-    test('the thread_binding flag builds one store that both run and task binding share', () async {
-      final wired = await wireChannels('$slackCredentials$bindingChannelsYaml$agents$threadBindingFlagYaml');
-
-      expect(wired.channels.threadBindingStore, isNotNull);
-      expect(wired.channels.taskThreadBindingStore, same(wired.channels.threadBindingStore));
-    });
+        expect(wired.channels.runThreadBindings, recorded ? isNotNull : isNull);
+      });
+    }
 
     test('a disabled section registers nothing, and no channel manager is built for it alone', () async {
       final wired = await wireChannels('channels:\n  slack:\n    enabled: false\n');

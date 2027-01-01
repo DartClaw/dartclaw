@@ -54,14 +54,13 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
       group.map((step) async {
         if (settled[step.id] case final saved?) return saved;
         final result = await dispatch(step);
-        if (result.outcome != 'cancelled') await _checkpointParallelMember(run.id, result);
+        if (result.settlement != _StepSettlement.interrupted) await _checkpointParallelMember(run.id, result);
         return result;
       }),
     );
   }
 
-  // The group may have been interrupted before the join could hand a
-  // transient usage fault to the normal failed-run accounting recovery.
+  // The same saved receipts cover a mid-group restart and a retry after the join.
   Future<WorkflowRun> _recoverParallelUsage(WorkflowRun run) async {
     final saved = run.contextJson[_parallelSettled] as Map?;
     if (saved == null || !run.contextJson.containsKey('_accounting.baseComplete')) return run;
@@ -89,11 +88,18 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
       }
       rows[id] = recovered;
     }
+    // A recovered charge settles the spend, but an interrupted task still needs a fresh attempt.
+    final complete = rows.values.every((row) => row['tokenUsageComplete'] == true);
+    rows.removeWhere(
+      (_, row) =>
+          row['outcome'] == 'cancelled' ||
+          (run.contextJson.containsKey('_parallel.failed.stepIds') && row['success'] != true),
+    );
     final contextJson = Map.of(run.contextJson)..[_parallelSettled] = rows;
     final baseComplete = contextJson.remove('_accounting.baseComplete') as bool;
     final updated = run.copyWith(
       totalTokens: run.totalTokens + additional,
-      tokenUsageComplete: baseComplete && rows.values.every((row) => row['tokenUsageComplete'] == true),
+      tokenUsageComplete: baseComplete && complete,
       contextJson: contextJson,
       updatedAt: DateTime.now(),
     );
@@ -147,12 +153,12 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
       if (result.executionError) 'executionError': true,
       if (result.awaitingApproval) 'awaitingApproval': true,
       if (result.accountingStop) 'accountingStop': true,
-      if (result.accountingReadError) ...{
+      if (result.pendingRead) ...{
         'accountingReadError': true,
         'accountingKnownBeforeReadError': result.accountingKnownBeforeReadError,
       },
     };
-    final charge = result.accountingReadError ? result.accountingKnownBeforeReadError : result.tokenCount;
+    final charge = result.checkpointTokens;
     await _repository.updateOwned(
       latest.copyWith(
         totalTokens: latest.totalTokens + charge,
@@ -160,7 +166,7 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
         contextJson: {
           ...latest.contextJson,
           _parallelSettled: {...?saved?.cast<String, dynamic>(), result.step.id: row},
-          if (result.accountingReadError)
+          if (result.pendingRead)
             '_accounting.baseComplete': latest.contextJson['_accounting.baseComplete'] ?? latest.tokenUsageComplete,
         },
         updatedAt: DateTime.now(),
@@ -173,16 +179,18 @@ extension WorkflowExecutorParallelAndOutcomeRunner on WorkflowExecutor {
       _mergeStepResultIntoContext(
         context,
         result,
-        fallbackStatus: result.success
-            ? (result.task?.status.name ?? 'unknown')
-            : (result.outcome == 'cancelled' ? 'cancelled' : 'failed'),
+        fallbackStatus: result.success ? (result.task?.status.name ?? 'unknown') : result.failureStatus,
       );
     }
   }
 
   void _mergeStepResultIntoContext(WorkflowContext context, StepOutcome result, {String? fallbackStatus}) {
-    context.merge(result.outputs);
     final stepId = result.step.id;
+    if (result.success) {
+      context.remove('$stepId.error');
+      context.remove('step.$stepId.outcome.reason');
+    }
+    context.merge(result.outputs);
     if (!result.outputs.containsKey('$stepId.status') && fallbackStatus != null) {
       context['$stepId.status'] = fallbackStatus;
     }

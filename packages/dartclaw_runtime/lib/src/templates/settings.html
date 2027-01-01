@@ -23,49 +23,21 @@
         </div>
       </div>
 
-      <!-- WhatsApp Channel (read-only, server-rendered) -->
-      <div class="card settings-card" id="panel-channel-whatsapp" role="tabpanel" aria-labelledby="tab-channels" data-tab="channels">
+      <!-- Channels (read-only, server-rendered) -->
+      <div class="card settings-card" role="tabpanel" aria-labelledby="tab-channels" data-tab="channels"
+           tl:each="channel : ${channelCards}" tl:attr="id=${channel.elementId}">
         <div class="card-header">
-          <span class="card-title t-heading">WhatsApp Channel</span>
-          <tl:block tl:utext="${whatsAppStatusBadgeHtml}">badge</tl:block>
-          <span tl:if="${whatsAppHasPending}" class="pairing-badge" tl:text="${whatsAppPendingCount}">0</span>
+          <span class="card-title t-heading" tl:text="${channel.title}">Channel</span>
+          <tl:block tl:utext="${channel.statusBadgeHtml}">badge</tl:block>
+          <span tl:if="${channel.pendingCount}" class="pairing-badge" tl:text="${channel.pendingCount}">0</span>
         </div>
-        <div tl:if="${whatsAppPhone}" class="card-detail">
-          Phone: <span class="card-detail-value" tl:text="${whatsAppPhone}">-</span>
+        <div tl:if="${channel.phone}" class="card-detail">
+          Phone: <span class="card-detail-value" tl:text="${channel.phone}">-</span>
         </div>
         <div class="card-actions">
-          <a href="/settings/channels/whatsapp" class="card-link"><span class="icon icon-arrow-right" aria-hidden="true"></span>Configure</a>
+          <a tl:href="${channel.href}" class="card-link"><span class="icon icon-arrow-right" aria-hidden="true"></span>Configure</a>
         </div>
-        <div tl:unless="${whatsAppEnabled}" class="card-detail card-detail-muted">Enable in dartclaw.yaml</div>
-      </div>
-
-      <!-- Signal Channel (read-only, server-rendered) -->
-      <div class="card settings-card" id="panel-channel-signal" role="tabpanel" aria-labelledby="tab-channels" data-tab="channels">
-        <div class="card-header">
-          <span class="card-title t-heading">Signal Channel</span>
-          <tl:block tl:utext="${signalStatusBadgeHtml}">badge</tl:block>
-          <span tl:if="${signalHasPending}" class="pairing-badge" tl:text="${signalPendingCount}">0</span>
-        </div>
-        <div tl:if="${signalPhone}" class="card-detail">
-          Phone: <span class="card-detail-value" tl:text="${signalPhone}">-</span>
-        </div>
-        <div class="card-actions">
-          <a href="/settings/channels/signal" class="card-link"><span class="icon icon-arrow-right" aria-hidden="true"></span>Configure</a>
-        </div>
-        <div tl:unless="${signalEnabled}" class="card-detail card-detail-muted">Enable in dartclaw.yaml</div>
-      </div>
-
-      <!-- Google Chat Channel (read-only, server-rendered) -->
-      <div class="card settings-card" id="panel-channel-googlechat" role="tabpanel" aria-labelledby="tab-channels" data-tab="channels">
-        <div class="card-header">
-          <span class="card-title t-heading">Google Chat Channel</span>
-          <tl:block tl:utext="${googleChatStatusBadgeHtml}">badge</tl:block>
-          <span tl:if="${googleChatHasPending}" class="pairing-badge" tl:text="${googleChatPendingCount}">0</span>
-        </div>
-        <div class="card-actions">
-          <a href="/settings/channels/google_chat" class="card-link"><span class="icon icon-arrow-right" aria-hidden="true"></span>Configure</a>
-        </div>
-        <div tl:unless="${googleChatEnabled}" class="card-detail card-detail-muted">Enable in dartclaw.yaml</div>
+        <div tl:unless="${channel.enabled}" class="card-detail card-detail-muted">Enable in dartclaw.yaml</div>
       </div>
 
       <section class="provider-section" id="panel-providers" role="tabpanel" aria-labelledby="tab-providers" data-tab="providers">
@@ -173,14 +145,19 @@
       <div class="card settings-card" id="panel-server-auth" role="tabpanel" aria-labelledby="tab-server" data-tab="server">
         <div class="card-header">
           <span class="card-title t-heading">Authentication</span>
-          <span class="mode-badge">Token-based</span>
+          <span class="mode-badge" tl:text="${authRequired ? 'Token' : 'None'}">Token</span>
         </div>
+        <tl:block tl:if="${authRequired}">
         <div class="card-detail">Token:</div>
         <div class="token-row">
           <span class="token-masked">&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;</span>
         </div>
         <div class="card-detail card-detail-hint">
           Use <code>dartclaw token show</code> to reveal
+        </div>
+        </tl:block>
+        <div tl:unless="${authRequired}" class="card-detail">
+          Anyone who can reach this server can use it. Set <code>gateway.auth_mode: token</code> to require the token.
         </div>
       </div>
 

@@ -15,6 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/../postgres.sh"
 SEED_DIR="${SCRIPT_DIR}/data"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 
@@ -26,18 +27,31 @@ fi
 # Generated asset libraries are gitignored; emit them before running from source.
 dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >/dev/null
 
-# The workflows profile keeps state across runs by default (sessions, tasks,
-# the workflow fixture checkout under data/projects/, etc.). Override with
-# DARTCLAW_WORKFLOWS_DATA_DIR to redirect to a fresh location.
-if [ -n "${DARTCLAW_WORKFLOWS_DATA_DIR:-}" ]; then
-  DATA_DIR="${DARTCLAW_WORKFLOWS_DATA_DIR}"
-  mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/dartclaw.yaml" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
-else
-  DATA_DIR="${SEED_DIR}"
-fi
+# The server keeps its state across runs (sessions, tasks, the fixture checkout
+# under projects/) in a working directory outside the tracked seed, because a
+# new installation accepts only dartclaw.yaml in its data directory. Override it
+# with DARTCLAW_WORKFLOWS_DATA_DIR.
+DATA_DIR="${DARTCLAW_WORKFLOWS_DATA_DIR:-${REPO_ROOT}/.agent_temp/testing/workflows-profile}"
+case "${1:-}" in
+  ''|-*)
+    if [ -z "${DARTCLAW_POSTGRES_URL:-}" ]; then
+      echo "Set DARTCLAW_POSTGRES_URL to a dedicated PostgreSQL 14+ database: this profile keeps its data." >&2
+      exit 1
+    fi
+    mkdir -p "${DATA_DIR}"
+    profile_install "${SEED_DIR}" "${DATA_DIR}"
+    ;;
+  *)
+    # Before the first server start, commands use the seed, so that the default
+    # working directory stays installable. A directory you name gets a plain copy.
+    if [ -n "${DARTCLAW_WORKFLOWS_DATA_DIR:-}" ]; then
+      mkdir -p "${DATA_DIR}"
+      [ -e "${DATA_DIR}/dartclaw.yaml" ] || cp -R "${SEED_DIR}/." "${DATA_DIR}/"
+    elif [ ! -e "${DATA_DIR}/.dartclaw-installation" ]; then
+      DATA_DIR="${SEED_DIR}"
+    fi
+    ;;
+esac
 
 DATA_DIR_ABS="$(cd "${DATA_DIR}" && pwd)"
 TEMPLATE_CONFIG="${DATA_DIR_ABS}/dartclaw.yaml"

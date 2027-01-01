@@ -234,17 +234,11 @@ enum TypingIndicatorMode {
 
 /// How outbound replies attribute the inbound sender in Google Chat.
 enum QuoteReplyMode {
-  /// No attribution or quoting.
+  /// No attribution.
   disabled,
 
   /// Prepend `*@Sender* – ` to the first response chunk in multi-user spaces.
-  /// Works with any auth mode (including `chat.bot` service account).
   sender,
-
-  /// Use Google Chat `quotedMessageMetadata` for a native quote bubble.
-  /// Requires user-level auth (`chat.messages.create` scope).
-  /// Falls back to [sender] attribution when the API returns 403.
-  native,
 }
 
 /// Auth mode for message reactions in Google Chat.
@@ -381,7 +375,7 @@ class GoogleChatConfig {
   /// Whether group messages must mention the bot.
   final bool requireMention;
 
-  /// How outbound replies quote the inbound message.
+  /// How outbound replies attribute the inbound sender.
   final QuoteReplyMode quoteReplyMode;
 
   /// Auth mode for message reactions.
@@ -433,14 +427,6 @@ class GoogleChatConfig {
   /// OAuth scopes required to create and remove reactions.
   Set<String> get requiredReactionScopes =>
       reactionsAuth == ReactionsAuth.user ? {'https://www.googleapis.com/auth/chat.messages.reactions'} : {};
-
-  /// OAuth scopes required for native quote-reply via `quotedMessageMetadata`.
-  ///
-  /// Google Chat API requires user-level auth (`chat.messages.create`) for
-  /// native quoting — the `chat.bot` service-account scope does not support it.
-  /// Sender attribution (`QuoteReplyMode.sender`) needs no extra scopes.
-  Set<String> get requiredQuoteReplyScopes =>
-      quoteReplyMode == QuoteReplyMode.native ? {'https://www.googleapis.com/auth/chat.messages.create'} : {};
 
   /// Parses Google Chat configuration from YAML, appending warnings to [warns].
   factory fromYaml(Map<String, dynamic> yaml, List<String> warns) {
@@ -512,7 +498,6 @@ class GoogleChatConfig {
       quoteReplyMode = switch (quoteReplyRaw) {
         'true' || 'sender' || 'text' || 'attribution' => QuoteReplyMode.sender,
         'false' || 'disabled' => QuoteReplyMode.disabled,
-        'native' => QuoteReplyMode.native,
         _ => () {
           warns.add('Invalid google_chat.quote_reply: "$quoteReplyRaw" — using default');
           return QuoteReplyMode.disabled;

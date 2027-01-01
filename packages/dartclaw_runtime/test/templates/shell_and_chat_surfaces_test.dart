@@ -150,6 +150,30 @@ void main() {
     expect(owned, containsAll(emitted));
   });
 
+  test('an unavailable temporary chat stays in the menu, disabled, with its reason in view', () {
+    String item({String? refusal}) =>
+        RegExp('<button[^>]*data-chat-action="temporary-create".*?</button>', dotAll: true)
+            .firstMatch(
+              topbarTemplate(
+                title: 'Chat',
+                sessionId: 'session-1',
+                sessionType: SessionType.user,
+                temporaryRefusal: refusal,
+              ),
+            )!
+            .group(0)!;
+
+    final refused = item(refusal: 'The provider is not <Codex>');
+    expect(refused, contains('aria-disabled="true"'));
+    // A disabled button leaves the tab order, so its reason would reach no keyboard or screen-reader user.
+    expect(refused, isNot(contains(' disabled')));
+    expect(refused, contains('<span class="palette-item-context">The provider is not &lt;Codex&gt;</span>'));
+
+    final offered = item();
+    expect(offered, isNot(contains('aria-disabled')));
+    expect(offered, isNot(contains('palette-item-context')));
+  });
+
   test('session reset is a settled shell mutation, not an unrendered swap', () {
     final html = topbarTemplate(title: 'Chat', sessionId: 'session-1', sessionType: SessionType.user);
 

@@ -30,9 +30,6 @@ final class AcpHarness extends AgentHarness
   /// Environment passed to the ACP subprocess.
   final Map<String, String> environment;
 
-  /// Optional container boundary for container-isolation-only ACP agents.
-  final ContainerExecutor? containerManager;
-
   /// Maximum time allowed for one prompt.
   final Duration turnTimeout;
 
@@ -92,7 +89,6 @@ final class AcpHarness extends AgentHarness
     this.guardChain,
     this.permissionDecision,
     this.onReverseCallAudit,
-    this.containerManager,
     Map<String, String>? environment,
     PlatformCapabilities? platformCapabilities,
     Duration terminationGracePeriod = const Duration(seconds: 2),
@@ -191,13 +187,11 @@ final class AcpHarness extends AgentHarness
           );
         }
       });
-      final reverseCallHandlers = containerManager == null
-          ? AcpReverseCallHandlers(
-              guardChain: guardChain,
-              permissionDecision: permissionDecision,
-              onAudit: onReverseCallAudit,
-            )
-          : null;
+      final reverseCallHandlers = AcpReverseCallHandlers(
+        guardChain: guardChain,
+        permissionDecision: permissionDecision,
+        onAudit: onReverseCallAudit,
+      );
       _reverseCallHandlers = reverseCallHandlers;
       final client = AcpClient(
         process.stdout,
@@ -447,14 +441,6 @@ final class AcpHarness extends AgentHarness
 
   Future<Process> _spawnProcess() async {
     try {
-      final containerManager = this.containerManager;
-      if (containerManager != null) {
-        return await containerManager.exec(
-          [executable, ...arguments],
-          env: environment,
-          workingDirectory: containerManager.workingDir,
-        );
-      }
       return await _processFactory(
         executable,
         arguments,

@@ -26,6 +26,9 @@ class WorkflowLoopExecutionResult {
   /// Set when a nested loop body task was cancelled and should resume from its checkpoint.
   final bool interrupted;
 
+  /// The enclosing item owns the retry cursor and the pending usage receipt.
+  final StepOutcome? accountingFailure;
+
   /// Tokens consumed by the loop body, for per-iteration attribution.
   final int tokensConsumed;
   final bool tokenUsageComplete;
@@ -36,10 +39,13 @@ class WorkflowLoopExecutionResult {
     this.failureMessage,
     this.needsReviewReason,
     this.interrupted = false,
+    this.accountingFailure,
     this.tokensConsumed = 0,
     this.tokenUsageComplete = true,
   });
 }
+
+String _nestedLoopKeyBase(String loopId, String foreachId, int index) => '_loop.$loopId.foreach.$foreachId[$index]';
 
 /// Per-iteration scope for a loop nested inside a `foreach` body.
 ///
@@ -56,6 +62,7 @@ class _NestedLoopScope {
   final List<String> childStepIds;
   final WorkflowContext runContext;
   final Future<void> Function() persist;
+  final void Function(StepOutcome, int) checkpointGap;
   final bool Function()? isCancelled;
 
   /// The enclosing foreach iteration's map context, so loop body tasks carry
@@ -75,13 +82,14 @@ class _NestedLoopScope {
     required this.childStepIds,
     required this.runContext,
     required this.persist,
+    required this.checkpointGap,
     this.isCancelled,
     this.mapContext,
     this.enclosingMaxParallel,
     this.onFirstTaskCreated,
   });
 
-  String keyBase(String loopId) => '_loop.$loopId.foreach.$foreachStepId[$iterIndex]';
+  String keyBase(String loopId) => _nestedLoopKeyBase(loopId, foreachStepId, iterIndex);
 }
 
 /// Runs loop nodes, including checkpoints and convergence policy.
@@ -108,7 +116,10 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
     final base = scope.keyBase(loop.id);
     final startIteration = (scope.runContext['$base.iteration'] as int?) ?? 1;
     final startStepId = scope.runContext['$base.stepId'] as String?;
-    final startTokens = (scope.runContext['$base.tokens'] as int?) ?? 0;
+    // A failed loop can retry from the beginning with its previous charge still in the child counter.
+    final childTokens = '${loopStep.id}[${scope.iterIndex}].tokenCount';
+    final startTokens = (scope.runContext['$base.tokens'] as int?) ?? (scope.runContext[childTokens] as int?) ?? 0;
+    scope.runContext.remove(childTokens);
     // Restore completed body-step outputs of an in-flight iteration so a
     // resumed re-review step sees the prior remediation outputs.
     final snapshot = scope.runContext['$base.iterData'];
@@ -136,6 +147,21 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         await scope.persist();
       }
       return null;
+    }
+    if (result.accountingFailure case final body?) {
+      return StepOutcome(
+        step: loopStep,
+        task: body.task,
+        tokenCount: result.tokensConsumed,
+        tokenUsageComplete: false,
+        accountingStop: true,
+        accountingReadError: body.accountingReadError,
+        accountingKnownBeforeReadError: result.tokensConsumed,
+        success: false,
+        error: body.error,
+        outcome: body.outcome,
+        outcomeReason: body.outcomeReason,
+      );
     }
     StepOutcome nestedOutcome({
       required bool success,
@@ -225,12 +251,14 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
     final loopStartStepIndex = definition.steps.indexWhere((step) => step.id == loopStartStepId);
     WorkflowLoopExecutionResult loopResult({
       bool halted = false,
+      StepOutcome? accountingFailure,
       bool converged = false,
       bool interrupted = false,
       String? failureMessage,
       String? needsReviewReason,
     }) => WorkflowLoopExecutionResult(
       halted: halted,
+      accountingFailure: accountingFailure,
       converged: converged,
       interrupted: interrupted,
       failureMessage: failureMessage,
@@ -296,8 +324,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         await nested.persist();
       }
 
-      // A settled round passed its entry gate when it began, and its steps may have changed what that gate reads.
-      final entryGate = resumeStepId == '' ? null : loop.entryGate?.trim();
+      // A body cursor means the round already passed its gate. Earlier steps may have changed the gate's inputs.
+      final entryGate = resumeStepId == null ? loop.entryGate?.trim() : null;
       if (entryGate != null && entryGate.isNotEmpty && !_gateEvaluator.evaluate(entryGate, context)) {
         gatePassed = true;
         WorkflowExecutor._log.info("Loop '${loop.id}' skipped: entry gate failed before iteration $iteration");
@@ -310,7 +338,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         // leak body keys to run context), the very first iteration, and not a
         // mid-iteration resume — a later-iteration gate-false is a convergence
         // exit whose body steps already ran.
-        if (nested == null && iteration == 1 && resumeStepId == null) {
+        if (nested == null && iteration == 1) {
           for (final bodyStepId in loop.steps) {
             context['step.$bodyStepId.outcome'] = 'skipped';
             context['step.$bodyStepId.outcome.reason'] = entryGate;
@@ -360,14 +388,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         if (definition.maxTokens != null && !run.tokenUsageComplete) {
           return failLoop("Workflow accounting unavailable during loop '${loop.id}'");
         }
-        // A nested loop's body tokens – and all other foreach-scope tokens
-        // (settled iterations, sibling in-flight children, this iteration's
-        // pre-loop children) – reach run.totalTokens only when the enclosing
-        // foreach completes, so the budget check and warning add them via the
-        // evaluation-only additionalTokens basis; the run object itself stays
-        // un-inflated (persisting the sum would double-count at foreach
-        // completion). The scope sum excludes this loop's own checkpoint and
-        // any stale prior-attempt tokenCount – both superseded by loopTokens.
+        // The local accumulator replaces this nested loop's saved checkpoint and any prior child count.
         final budgetBasisTokens = nested == null
             ? 0
             : loopTokens +
@@ -442,16 +463,18 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         if (result == null) {
           return loopResult(halted: true);
         }
-        final previousUsageComplete = loopUsageComplete;
-        loopTokens += result.accountingReadError ? result.accountingKnownBeforeReadError : result.tokenCount;
+        loopTokens += result.checkpointTokens;
         loopUsageComplete = loopUsageComplete && result.tokenUsageComplete;
 
         if (!result.success) {
           final failMsg = "Loop '${loop.id}' step '${step.name}' failed in iteration $iteration";
           WorkflowExecutor._log.info("Workflow '${run.id}': $failMsg");
 
-          if (result.accountingStop) {
-            _mergeStepResultIntoContext(context, result, fallbackStatus: 'failed');
+          if (result.settlement == _StepSettlement.accountingStop) {
+            _mergeStepResultIntoContext(context, result, fallbackStatus: result.failureStatus);
+            // Foreach owns this gap until reconciliation. A duplicate null in
+            // the iteration snapshot would survive even after the read succeeds.
+            if (nested != null && result.pendingRead) context.remove('${step.id}.tokenCount');
             run = await _persistLoopStepProgress(
               run,
               definition,
@@ -466,20 +489,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
               stepIndex: stepIndex,
               onRunUpdated: onRunUpdated,
             );
-            if (result.accountingReadError && result.task != null && nested == null) {
-              run = run.copyWith(
-                contextJson: {
-                  ...run.contextJson,
-                  '_accounting.pendingTaskId': result.task!.id,
-                  '_accounting.pendingStepId': step.id,
-                  '_accounting.pendingKnownTokens': result.accountingKnownBeforeReadError,
-                  '_accounting.baseComplete': previousUsageComplete,
-                  '_accounting.pendingScope': 'loop',
-                },
-                updatedAt: DateTime.now(),
-              );
-              await _repository.updateOwned(run);
-            }
+            if (nested != null) return loopResult(accountingFailure: result);
+            _fireStepOutcome(run, result, stepIndex: stepIndex, totalSteps: definition.steps.length);
             return failLoop(result.error ?? 'Workflow accounting unavailable');
           }
 
@@ -490,7 +501,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           // the pre-step token total, so resume re-runs the cancelled step
           // fresh and its partial attempt is not charged – consistent with the
           // crash-resume path.
-          if (result.outcome == 'cancelled') {
+          if (result.settlement == _StepSettlement.interrupted) {
             WorkflowExecutor._log.info(
               "Workflow '${run.id}': loop '${loop.id}' interrupted by cancelled step '${step.id}' "
               'in iteration $iteration',
@@ -511,18 +522,7 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
             );
             await _persistRunAndContext(run);
             onRunUpdated(run);
-            _fireStepCompletedEvent(
-              run: run,
-              step: step,
-              stepIndex: stepIndex,
-              totalSteps: definition.steps.length,
-              taskId: result.task?.id ?? '',
-              success: false,
-              outcome: result.outcome,
-              reason: result.outcomeReason ?? result.error,
-              tokenCount: result.tokenCount,
-              tokenUsageComplete: result.tokenUsageComplete,
-            );
+            _fireStepOutcome(run, result, stepIndex: stepIndex, totalSteps: definition.steps.length);
             await _pauseRun(
               run,
               "Step '${step.id}' was interrupted by task cancellation; resume re-runs it from its checkpoint.",
@@ -567,6 +567,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
           _mergeStepResultIntoContext(context, result, fallbackStatus: 'failed');
           if (nested == null) {
             run = run.copyWith(
+              totalTokens: run.totalTokens + result.checkpointTokens,
+              tokenUsageComplete: run.tokenUsageComplete && result.tokenUsageComplete,
               contextJson: {...privateContextEntries(run.contextJson), ...context.toJson()},
               updatedAt: DateTime.now(),
             );
@@ -781,12 +783,14 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         turnAdapter: _turnAdapter,
         workflowProjectId: _workflowProjectId,
         branch: branch,
+        repository: _repository,
         pushOnly: true,
       );
       // A held push stays unpushed: a person who finishes the branch by hand reviews it, so the run waits for no one.
       leftBehind = switch (result.status) {
         WorkflowPublishStatus.success ||
         WorkflowPublishStatus.manual => '$work, pushed to "${result.remote}" without a pull request.',
+        WorkflowPublishStatus.unchanged => '$work. There were no changes to push.',
         WorkflowPublishStatus.held =>
           '$work. Its push was held for review and the branch stays local: it changes ${result.heldPaths.join(', ')}.',
         WorkflowPublishStatus.failed =>
@@ -843,7 +847,8 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
     required void Function(WorkflowRun) onRunUpdated,
   }) async {
     final nextStepId =
-        !outcome.success && outcome.executionError && _errorPolicyFor(outcome) != OnErrorPolicy.continueWorkflow
+        (outcome.accountingStop && !outcome.settledPendingSuccess) ||
+            (!outcome.success && outcome.executionError && _errorPolicyFor(outcome) != OnErrorPolicy.continueWorkflow)
         ? outcome.step.id
         : loopStepIndex + 1 < loop.steps.length
         ? loop.steps[loopStepIndex + 1]
@@ -859,13 +864,15 @@ extension WorkflowExecutorLoopStepRunner on WorkflowExecutor {
         nextStepId: resumeStepId,
         tokens: loopTokens,
       );
+      // A restart can observe this cursor before control returns to the foreach child.
+      if (outcome.accountingStop) nested.checkpointGap(outcome, loopTokens);
       await nested.persist();
       return run;
     }
 
     final updatedRun = run.copyWith(
-      totalTokens:
-          run.totalTokens + (outcome.accountingReadError ? outcome.accountingKnownBeforeReadError : outcome.tokenCount),
+      totalTokens: run.totalTokens + outcome.checkpointTokens,
+      contextJson: outcome.pendingRead ? {...run.contextJson, ...outcome.pendingAccounting(run)} : run.contextJson,
       tokenUsageComplete: run.tokenUsageComplete && outcome.tokenUsageComplete,
       updatedAt: DateTime.now(),
     );

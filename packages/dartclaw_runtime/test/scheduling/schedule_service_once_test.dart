@@ -45,7 +45,7 @@ void main() {
           turns: turns,
           sessions: sessions,
           jobs: [intervalJob, futureOnce],
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         )..start();
         final intervalTimer = async.pendingTimers.firstWhere((timer) => timer.duration == const Duration(minutes: 60));
 
@@ -89,7 +89,7 @@ void main() {
           sessions: sessions,
           jobs: [job],
           now: () => async.getClock(start).now(),
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         )..start();
 
         expect(service.runJobNow('once-window'), RunScheduledJobResult.started);
@@ -130,7 +130,7 @@ void main() {
           timers.add(timer);
           return timer;
         },
-        onOneTimeComplete: (id) async => removed.add(id),
+        onOneTimeComplete: (id, _) async => removed.add(id),
       )..start();
       addTearDown(service.stop);
 
@@ -158,7 +158,7 @@ void main() {
         turns: turns,
         sessions: sessions,
         jobs: [job],
-        onOneTimeComplete: (id) async => removed.add(id),
+        onOneTimeComplete: (id, _) async => removed.add(id),
       )..start();
       addTearDown(service.stop);
 
@@ -183,7 +183,7 @@ void main() {
         turns: turns,
         sessions: sessions,
         jobs: [job],
-        onOneTimeComplete: (id) async => removed.add(id),
+        onOneTimeComplete: (id, _) async => removed.add(id),
       )..start();
       addTearDown(service.stop);
 
@@ -214,7 +214,7 @@ void main() {
           sessions: sessions,
           jobs: [job],
           now: () => async.getClock(start).now(),
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         )..start();
         addTearDown(service.stop);
 
@@ -243,7 +243,7 @@ void main() {
           sessions: sessions,
           jobs: [job],
           now: () => async.getClock(start).now(),
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         )..start();
         addTearDown(service.stop);
 
@@ -280,7 +280,7 @@ void main() {
           sessions: sessions,
           jobs: [stale, intervalJob],
           now: () => async.getClock(start).now(),
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         );
 
         service.start();

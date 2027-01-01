@@ -1,13 +1,14 @@
 // Shared support doubles for the TurnRunner governance suites
 // (turn_runner_budget/loop_detection/rate_limit + the governance integration
 // test) plus the TurnRunner-subclass fakes used by runner_routes/runner_observer,
-// and the daily-log entry reader shared by the two daily-log suites.
+// and the daily-log entry reader shared by the daily-log and delivery suites.
 // SseBroadcast and TurnRunner are dartclaw_runtime-owned, so this lives
 // package-local rather than in the dartclaw_testing barrel.
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
@@ -24,6 +25,12 @@ final class ContextReadingHarness extends FakeAgentHarness implements ContextRea
   @override
   bool retainsContext(String sessionId) => lastSessionId == sessionId;
 }
+
+/// The recorded entries of a daily log, decoded out of its canonical document.
+String dailyLogText(File file) =>
+    (const MemoryMarkdownCodec().parse(file.readAsStringSync()) as MemoryObservationDocument).observations
+        .map((observation) => observation.content)
+        .join('\n');
 
 /// Every `**Tools**` summary in a daily log, decoded back out of the entry's
 /// JSON array so assertions read as the summaries themselves rather than as

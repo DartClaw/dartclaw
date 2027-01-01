@@ -12,22 +12,14 @@ typedef ConfigPathSweep = ({List<String> unaccepted, List<ToleratedLegacyKey> le
 /// Rejection breadth is exactly the registry's declared breadth, less the
 /// tolerated-legacy set. A path is accepted when [fields] registers it, when it
 /// leads to a registered path, when a [tolerated] row names it, or when its
-/// first segment belongs to a registered extension parser.
-///
-/// Three things are leaves rather than sections to walk: a list value, a
-/// section under a registered extension key, and the value of a field that
-/// declares a [ConfigEntryShape]. The last is why a `providers.<id>` or
-/// `agent.agents.<name>` block is accepted whole — a shape states what an entry
-/// *may* contain, for a consumer that renders or validates it, while the owning
-/// parser decides what an entry may *not*, and several of those parsers keep an
-/// open per-entry map on purpose.
+/// first segment belongs to a registered extension parser and the registry
+/// describes nothing below it.
 ///
 /// Registration alone is not a leaf: where the registry declares fields *below*
 /// a registered path the walk keeps going, so registering a container does not
-/// retire the sweep over its described children. Under an entry-shaped
-/// container the two compose — a child the registry describes is walked, and
-/// any other child is one of the container's operator-named entries and is
-/// accepted whole.
+/// retire the sweep over its described children. Under a field declaring a
+/// [ConfigEntryShape], any other child or list element is one of its entries,
+/// and [ConfigEntryShape.undeclaredKeys] judges what that entry carries.
 ///
 /// Decides membership only — never severity. The caller chooses what a
 /// non-empty [ConfigPathSweep.unaccepted] costs.
@@ -55,21 +47,24 @@ class _ConfigPathWalk {
   final List<ToleratedLegacyKey> legacy = [];
 
   new({required this.extensionKeys, required this.fields, required this.tolerated})
-    : descendable = _properPrefixes([...fields.keys, ...tolerated.keys]);
+    : descendable = _properPrefixes([...fields.keys, ...tolerated.keys.where((path) => !path.contains('.*.'))]);
 
-  /// [underEntryShape] marks [map] as the value of a field declaring a
-  /// [ConfigEntryShape], so a key the registry does not describe is one of its
-  /// entries rather than a typo.
-  void section(Map<Object?, Object?> map, String parent, {bool underEntryShape = false}) {
+  /// [container] is the field declaring a [ConfigEntryShape] whose value [map]
+  /// is, so a key the registry does not describe is one of its entries.
+  void section(Map<Object?, Object?> map, String parent, {FieldMeta? container}) {
     for (final entry in map.entries) {
       final key = entry.key.toString();
       final path = parent.isEmpty ? key : '$parent.$key';
 
-      if (parent.isEmpty && extensionKeys.contains(key)) continue;
+      if (parent.isEmpty && extensionKeys.contains(key) && !descendable.contains(key)) continue;
 
       final field = fields[path];
       if (field != null) {
-        if (descendable.contains(path)) _descend(entry.value, path, underEntryShape: field.entry != null);
+        if (field.entry != null) {
+          _entries(entry.value, field);
+        } else if (descendable.contains(path)) {
+          _descend(entry.value, path);
+        }
         continue;
       }
 
@@ -82,17 +77,39 @@ class _ConfigPathWalk {
 
       if (descendable.contains(path)) {
         _descend(entry.value, path);
-        continue;
+      } else if (container != null) {
+        _entry(entry.value, path, container);
+      } else {
+        unaccepted.add(path);
       }
-
-      if (underEntryShape) continue;
-
-      unaccepted.add(path);
     }
   }
 
-  void _descend(Object? value, String path, {bool underEntryShape = false}) {
-    if (value case final Map<Object?, Object?> map) section(map, path, underEntryShape: underEntryShape);
+  void _descend(Object? value, String path) {
+    if (value case final Map<Object?, Object?> map) section(map, path);
+  }
+
+  /// A value of the other container kind holds no entries: the owning parser
+  /// refuses its type.
+  void _entries(Object? value, FieldMeta container) {
+    final isMap = container.type == ConfigFieldType.objectMap;
+    if (isMap && value is Map) section(value, container.yamlPath, container: container);
+    if (!isMap && value is List) {
+      for (final (index, element) in value.indexed) {
+        _entry(element, '${container.yamlPath}[$index]', container);
+      }
+    }
+  }
+
+  void _entry(Object? entry, String path, FieldMeta container) {
+    for (final key in container.entry!.undeclaredKeys(entry)) {
+      final row = tolerated['${container.yamlPath}.*.$key'];
+      if (row == null) {
+        unaccepted.add('$path.$key');
+      } else if (!legacy.contains(row)) {
+        legacy.add(row);
+      }
+    }
   }
 }
 

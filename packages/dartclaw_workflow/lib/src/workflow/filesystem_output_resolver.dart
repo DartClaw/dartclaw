@@ -50,7 +50,7 @@ List<FileSystemOutputRoot> _executionWorkspaceFileSystemOutputRoots(Task task, {
 ///
 /// The host-owned step artifacts dir comes first (empty [stepArtifactsDir] =
 /// the task has no workflow run), so a relative claim that collides with a
-/// worktree file resolves to the copy the host controls (TD-093) without any
+/// worktree file resolves to the copy the host controls without any
 /// name-keyed special case. The task's worktree, or its persisted execution
 /// workspace when no worktree or project governs it, follows. Runtime-artifacts
 /// and project-data roots come last.

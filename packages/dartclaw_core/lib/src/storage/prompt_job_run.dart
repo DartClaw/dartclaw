@@ -3,7 +3,7 @@ enum PromptJobRunStatus {
   /// The fire has a prompt and its attempts have not ended, or the server stopped before they did.
   running,
 
-  /// The fire's last attempt delivered its result.
+  /// The fire's last attempt produced its result. Delivery settles separately.
   completed,
 
   /// Every attempt failed, or the fire was cut off by a server stop.
@@ -74,6 +74,9 @@ final class PromptJobRun({
   final int cacheReadTokens = 0,
   final int cacheWriteTokens = 0,
   final PromptJobRunDetails? details,
+
+  /// Whether the fire's receipt says nobody received the result. Only a listing reads it.
+  final bool undelivered = false,
 }) {
   final DateTime startedAt = startedAt.toUtc();
   final DateTime? endedAt = endedAt?.toUtc();

@@ -12,7 +12,6 @@ import '../behavior/behavior_file_service.dart';
 import 'workspace_file_reader.dart';
 
 final _log = Logger('MemoryStatusService');
-final _dailyLogHeader = RegExp(r'^## (?:[01]\d|2[0-3]):[0-5]\d — ');
 
 /// Callback to count search index entries by role.
 ///
@@ -49,6 +48,9 @@ class MemoryStatusService {
   final ScheduleService? scheduleService;
   final Future<int?> Function()? memoryMissingVectorCount;
   final Future<int?> Function()? conversationMissingVectorCount;
+
+  /// Installation-wide coverage for operator inspection, never part of the owner dashboard.
+  final Future<bool?> Function()? retrievalCurrent;
   final WorkspaceFileReader _workspaceFiles;
 
   new({
@@ -63,21 +65,17 @@ class MemoryStatusService {
     this.scheduleService,
     this.memoryMissingVectorCount,
     this.conversationMissingVectorCount,
+    this.retrievalCurrent,
   }) : _workspaceFiles = WorkspaceFileReader(workspaceDir);
 
   /// Returns the complete memory status response.
   Future<Map<String, dynamic>> getStatus() async {
     final memoryMd = _getMemoryMdStatus();
     final archiveMd = _getArchiveStatus();
-    final errorsMd = _getSelfImprovementStatus('errors.md', role: MemoryRole.error, entryPrefix: '## [', cap: 50);
-    final learningsMd = _getSelfImprovementStatus(
-      'learnings.md',
-      role: MemoryRole.learning,
-      entryPrefix: '- [',
-      cap: 50,
-    );
+    final errorsMd = _getSelfImprovementStatus('errors.md', role: MemoryRole.error, cap: 50);
+    final learningsMd = _getSelfImprovementStatus('learnings.md', role: MemoryRole.learning, cap: 50);
     final search = await _getSearchStatus();
-    final pruner = await _getPrunerStatus(memoryMd);
+    final pruner = await _getPrunerStatus();
     final dailyLogs = await _getDailyLogsStatus();
     final collection = await _getCollectionStatus();
     final promptIndex = await _getPromptIndexStatus();
@@ -251,44 +249,7 @@ class MemoryStatusService {
     try {
       final snapshot = _workspaceFiles.read('MEMORY.md', role: MemoryRole.indexDocument);
       if (snapshot == null) return _emptyMemoryMdStatus();
-      final content = snapshot.content;
-      if (content.startsWith(canonicalMemoryHeader)) return _canonicalMemoryMdStatus(content, snapshot.sizeBytes);
-      final entries = parseMemoryEntries(content);
-
-      // Category breakdown
-      final categoryMap = <String, int>{};
-      for (final entry in entries) {
-        categoryMap[entry.category] = (categoryMap[entry.category] ?? 0) + 1;
-      }
-      final categories = categoryMap.entries.map((e) => {'name': e.key, 'count': e.value}).toList();
-
-      // Oldest/newest timestamps (ignoring undated entries)
-      DateTime? oldest;
-      DateTime? newest;
-      var undatedCount = 0;
-      for (final entry in entries) {
-        if (entry.timestamp == null) {
-          undatedCount++;
-          continue;
-        }
-        if (oldest == null || entry.timestamp!.isBefore(oldest)) {
-          oldest = entry.timestamp;
-        }
-        if (newest == null || entry.timestamp!.isAfter(newest)) {
-          newest = entry.timestamp;
-        }
-      }
-
-      return {
-        'sizeBytes': snapshot.sizeBytes,
-        'entryCount': entries.length,
-        'oldestEntry': oldest?.toIso8601String(),
-        'newestEntry': newest?.toIso8601String(),
-        'budgetBytes': config.memory.maxBytes,
-        'categories': categories,
-        'undatedCount': undatedCount,
-        'coverage': 'exact',
-      };
+      return _memoryIndexStatus(snapshot.content, snapshot.sizeBytes);
     } catch (e) {
       _log.warning('Failed to read MEMORY.md: $e');
       return {
@@ -300,9 +261,7 @@ class MemoryStatusService {
     }
   }
 
-  /// Reads a canonical index document; the legacy line parser matches none of
-  /// its records and would report an empty, `exact` status.
-  Map<String, dynamic> _canonicalMemoryMdStatus(String content, int sizeBytes) {
+  Map<String, dynamic> _memoryIndexStatus(String content, int sizeBytes) {
     final document = const MemoryMarkdownCodec().parse(content);
     if (document is! MemoryIndexDocument) throw const FormatException('Expected index document');
     final entries = document.entries;
@@ -318,12 +277,11 @@ class MemoryStatusService {
       'newestEntry': updated.isEmpty ? null : updated.last.toIso8601String(),
       'budgetBytes': config.memory.maxBytes,
       'categories': categoryMap.entries.map((e) => {'name': e.key, 'count': e.value}).toList(),
-      'undatedCount': 0,
       'coverage': 'exact',
     };
   }
 
-  int _canonicalRecordCount(String content, MemoryRole role) {
+  int _recordCount(String content, MemoryRole role) {
     final document = const MemoryMarkdownCodec().parse(content);
     return switch (document) {
       MemoryErrorDocument() when role == MemoryRole.error => document.entries.length,
@@ -332,7 +290,7 @@ class MemoryStatusService {
     };
   }
 
-  int _canonicalArchiveEntryCount(String content) {
+  int _archiveEntryCount(String content) {
     final document = const MemoryMarkdownCodec().parse(content);
     if (document is! MemoryArchiveDocument) throw const FormatException('Expected archive document');
     return document.entries.length;
@@ -352,10 +310,7 @@ class MemoryStatusService {
     try {
       final snapshot = _workspaceFiles.read('MEMORY.archive.md', role: MemoryRole.archive);
       if (snapshot == null) return {'sizeBytes': 0, 'entryCount': 0, 'coverage': 'exact'};
-      final content = snapshot.content;
-      final entryCount = content.startsWith(canonicalMemoryHeader)
-          ? _canonicalArchiveEntryCount(content)
-          : parseMemoryEntries(content).length;
+      final entryCount = _archiveEntryCount(snapshot.content);
       return {'sizeBytes': snapshot.sizeBytes, 'entryCount': entryCount, 'coverage': 'exact'};
     } catch (e) {
       _log.warning('Failed to read MEMORY.archive.md: $e');
@@ -368,24 +323,12 @@ class MemoryStatusService {
     }
   }
 
-  /// Counts entries in `errors.md` or `learnings.md`.
-  ///
-  /// Both are canonical corpus documents on a current workspace, whose records
-  /// carry none of the legacy line prefixes; counting prefixes alone reports an
-  /// `exact` zero. [entryPrefix] stays for pre-canonical files only.
-  Map<String, dynamic> _getSelfImprovementStatus(
-    String name, {
-    required MemoryRole role,
-    required String entryPrefix,
-    required int cap,
-  }) {
+  /// Counts records in `errors.md` or `learnings.md`.
+  Map<String, dynamic> _getSelfImprovementStatus(String name, {required MemoryRole role, required int cap}) {
     try {
       final snapshot = _workspaceFiles.read(name, role: role);
       if (snapshot == null) return {'entryCount': 0, 'cap': cap, 'sizeBytes': 0, 'coverage': 'exact'};
-      final content = snapshot.content;
-      final entryCount = content.startsWith(canonicalMemoryHeader)
-          ? _canonicalRecordCount(content, role)
-          : content.split('\n').where((line) => line.startsWith(entryPrefix)).length;
+      final entryCount = _recordCount(snapshot.content, role);
       return {'entryCount': entryCount, 'cap': cap, 'sizeBytes': snapshot.sizeBytes, 'coverage': 'exact'};
     } catch (e) {
       _log.warning('Failed to read $name: $e');
@@ -418,7 +361,6 @@ class MemoryStatusService {
 
     return {
       'backend': config.search.backend,
-      'depth': config.search.defaultDepth,
       'health': state.name,
       'canonicalRevision': evidence?.canonicalRevision,
       'canonicalFingerprint': evidence?.canonicalFingerprint,
@@ -458,7 +400,7 @@ class MemoryStatusService {
     }
   }
 
-  Future<Map<String, dynamic>> _getPrunerStatus(Map<String, dynamic> memoryMd) async {
+  Future<Map<String, dynamic>> _getPrunerStatus() async {
     final enabled = config.memory.pruningEnabled;
     final schedule = config.memory.pruningSchedule;
 
@@ -505,7 +447,6 @@ class MemoryStatusService {
       'lastRun': lastRunTimestamp,
       'nextRun': nextRun,
       'status': status,
-      'undatedCount': memoryMd['undatedCount'] as int? ?? 0,
       'history': history,
     };
   }
@@ -652,19 +593,14 @@ class MemoryStatusService {
         .streamDirectoryFileBytes('memory', name, maxBytes: maxBytes)
         .transform(utf8.decoder)
         .join();
-    if (content.startsWith('# DartClaw Canonical Memory')) {
-      final document = const MemoryMarkdownCodec().parse(content);
-      if (document is! MemoryObservationDocument) throw const FormatException('Expected observation document');
-      final observations = document.observations;
-      return (
-        entryCount: observations.length,
-        oldest: observations.isEmpty ? null : observations.first.recorded,
-        newest: observations.isEmpty ? null : observations.last.recorded,
-      );
-    }
-    final count = const LineSplitter().convert(content).where(_dailyLogHeader.hasMatch).length;
-    final date = DateTime.tryParse('${p.basenameWithoutExtension(name)}T00:00:00Z');
-    return (entryCount: count, oldest: date, newest: date);
+    final document = const MemoryMarkdownCodec().parse(content);
+    if (document is! MemoryObservationDocument) throw const FormatException('Expected observation document');
+    final observations = document.observations;
+    return (
+      entryCount: observations.length,
+      oldest: observations.isEmpty ? null : observations.first.recorded,
+      newest: observations.isEmpty ? null : observations.last.recorded,
+    );
   }
 
   static List<dynamic>? _parseJsonArray(String raw) {

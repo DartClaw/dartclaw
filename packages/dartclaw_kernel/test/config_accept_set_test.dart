@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:test/test.dart';
 import 'package:yaml/yaml.dart' show loadYamlNode;
@@ -15,16 +17,55 @@ void main() {
       ]);
     });
 
-    test('an operator-named entry is accepted whole, whatever its shape declares', () {
-      // The owning parser keeps its own entry vocabulary — providers.<id> puts
-      // every key it does not name into ProviderEntry.options on purpose, and
-      // `dartclaw init` writes two of them.
+    test('an entry key its shape does not declare is collected with its full path', () {
+      expect(
+        _sweep('agent:\n  agents:\n    research:\n      prompt: p\n      denied_toolz: [Bash]\n').unaccepted,
+        const ['agent.agents.research.denied_toolz'],
+      );
+      expect(_sweep('mcp_servers:\n  acme:\n    url: https://x\n    rate_limit: {callz: 1}\n').unaccepted, const [
+        'mcp_servers.acme.rate_limit.callz',
+      ]);
+      expect(
+        _sweep('scheduling:\n  jobs:\n    - id: a\n      type: task\n      task: {title: t, tittle: t}\n').unaccepted,
+        const ['scheduling.jobs[0].task.tittle'],
+      );
+      expect(
+        _sweep('container:\n  registries:\n    x:\n      upstreams: [{route: x, orgin: https://x}]\n').unaccepted,
+        const ['container.registries.x.upstreams[0].orgin'],
+      );
+    });
+
+    test('an open entry, a free-keyed map field and an opaque value accept any key', () {
+      // The provider parser puts every key it does not name into
+      // ProviderEntry.options, and `dartclaw init` writes two of them.
       expect(
         _sweep('providers:\n  claude:\n    executable: claude\n    auth_method: oauth\n    model: sonnet\n').unaccepted,
         isEmpty,
       );
-      expect(_sweep('mcp_servers:\n  acme:\n    url: https://x\n    env:\n      TOKEN: v\n').unaccepted, isEmpty);
       expect(_sweep('alerts:\n  routes:\n    task_failed: [ops]\n').unaccepted, isEmpty);
+      expect(_sweep('container:\n  registries:\n    x:\n      env: {ANY_NAME: v}\n').unaccepted, isEmpty);
+      expect(
+        _sweep('agent:\n  agents:\n    a:\n      output_schema: {type: object, properties: {any: {type: string}}}\n')
+            .unaccepted,
+        isEmpty,
+      );
+      expect(_sweep('channels:\n  custom:\n    anything: {deep: 1}\n').unaccepted, isEmpty);
+    });
+
+    test('only provider entries are open', () {
+      final open = <String>{};
+      void visit(String path, ConfigEntryShape? shape) {
+        if (shape is! ObjectEntry) return;
+        if (shape.isOpen) open.add(path);
+        for (final MapEntry(:key, :value) in shape.fields.entries) {
+          visit('$path.$key', value.entry);
+        }
+      }
+
+      for (final field in ConfigMeta.fields.values) {
+        visit(field.yamlPath, field.entry);
+      }
+      expect(open, {'providers'});
     });
 
     test('a registered container is a leaf only where the registry describes nothing below it', () {
@@ -36,18 +77,79 @@ void main() {
         'channels.google_chat.typoo',
       ]);
 
-      // The other half of the same rule: descending into a container never
-      // judges its operator-named entries, whose keys the owning parser owns.
-      expect(_sweep('providers:\n  claude:\n    executable: claude\n    unnamed_option: 1\n').unaccepted, isEmpty);
+      // The other half of the same rule: a described sibling is not an entry.
       expect(
-        _sweep('projects:\n  fetchCooldownMinutes: 10\n  acme:\n    remote: https://x\n    unnamed_option: 1\n')
-            .unaccepted,
-        isEmpty,
+        _sweep('projects:\n  fetchCooldownMinutes: 10\n  acme:\n    remote: https://x\n    brnch: main\n').unaccepted,
+        const ['projects.acme.brnch'],
       );
     });
 
-    test('a list value is a leaf, so nothing inside an element is judged', () {
-      expect(_sweep('github:\n  triggers:\n    - event: issues\n      typo: 1\n').unaccepted, isEmpty);
+    test('a list element is judged against its declared entry shape', () {
+      expect(_sweep('github:\n  triggers:\n    - event: issues\n      typo: 1\n').unaccepted, const [
+        'github.triggers[0].typo',
+      ]);
+      expect(
+        _sweep('channels:\n  signal:\n    dm_allowlist:\n      - "+46"\n      - {id: x, nme: y}\n').unaccepted,
+        const ['channels.signal.dm_allowlist[1].nme'],
+      );
+      expect(
+        _sweep('channels:\n  slack:\n    history_feed:\n      channels: [{id: C0ENG, domian: [eng]}]\n').unaccepted,
+        const ['channels.slack.history_feed.channels[0].domian'],
+      );
+    });
+
+    test('a built-in section parsed as an extension is still swept', () {
+      ensureGitHubWebhookConfigRegistered();
+      expect(_sweep('github:\n  enabledd: true\n  triggers:\n    - evnt: issues\n').unaccepted, const [
+        'github.enabledd',
+        'github.triggers[0].evnt',
+      ]);
+    });
+
+    test('a removed entry key boots with one announcement, whichever entry carries it', () {
+      const row = ToleratedLegacyKey(
+        path: 'agent.agents.*.effort',
+        match: LegacyKeyMatch.subtree,
+        replacement: 'Removed.',
+      );
+      final sweep = DartclawConfig.sweepConfigPathsForTesting(
+        _yaml('agent:\n  agents:\n    a: {effort: low}\n    b: {effort: {deep: 1}, typo: 1}\n'),
+        fields: {
+          ...ConfigMeta.fields,
+          'agent.agents': const FieldMeta(
+            yamlPath: 'agent.agents',
+            jsonKey: 'agent.agents',
+            type: ConfigFieldType.objectMap,
+            mutability: ConfigMutability.restart,
+            description: 'Agents.',
+            entry: ObjectEntry(fields: {}),
+          ),
+        },
+        tolerated: const {'agent.agents.*.effort': row},
+      );
+      expect(sweep.legacy, [row]);
+      expect(sweep.unaccepted, const ['agent.agents.b.typo']);
+    });
+
+    test('a misspelled entry key refuses startup in the words of an unknown top-level key', () {
+      const path = 'agent.agents.research.denied_toolz';
+      expect(
+        () => loadYaml('agent:\n  agents:\n    research:\n      tools: [Read]\n      denied_toolz: [Bash]\n'),
+        throwsA(isA<FormatException>().having((e) => e.message, 'message', contains(unknownConfigFieldMessage(path)))),
+      );
+      expect(
+        const ConfigValidator().validate(const {
+          'agent.agents': {
+            'research': {
+              'tools': ['Read'],
+              'denied_toolz': ['Bash'],
+            },
+          },
+        }).single,
+        isA<ValidationError>()
+            .having((e) => e.field, 'field', path)
+            .having((e) => e.message, 'message', unknownConfigFieldMessage(path)),
+      );
     });
 
     test('a subtree under a registered extension key is accepted whole', () {
@@ -211,11 +313,11 @@ scheduling:
   jobs:
     - id: nightly
       schedule: "0 2 * * *"
-      task_type: workflow
+      type: task
+      task: {title: t, description: d}
     - name: hourly
-      schedule:
-        every: 1h
-      task_type: workflow
+      schedule: {type: interval, minutes: 60}
+      prompt: p
 ''');
       expect(config.scheduling.jobs, hasLength(2));
       expect(config.mcpServers.entries.keys, contains('acme'));
@@ -240,13 +342,15 @@ ConfigPathSweep _sweep(String yaml) => DartclawConfig.sweepConfigPathsForTesting
 
 Map<Object?, Object?> _yaml(String source) => (loadYamlNode(source).value as Map).cast<Object?, Object?>();
 
-/// A minimal document setting [path] to a scalar, nested by its segments.
+/// A minimal document setting [path] to a scalar, `*` being one entry.
 String _yamlForPath(String path) {
   final segments = path.split('.');
-  final buffer = StringBuffer();
-  for (var depth = 0; depth < segments.length - 1; depth++) {
-    buffer.writeln('${'  ' * depth}${segments[depth]}:');
+  Object node = 1;
+  for (var depth = segments.length - 1; depth >= 0; depth--) {
+    final container = ConfigMeta.fields[segments.take(depth).join('.')];
+    node = segments[depth] == '*' && container?.type == ConfigFieldType.objectList
+        ? [node]
+        : {segments[depth] == '*' ? 'entry' : segments[depth]: node};
   }
-  buffer.writeln('${'  ' * (segments.length - 1)}${segments.last}: 1');
-  return buffer.toString();
+  return jsonEncode(node);
 }

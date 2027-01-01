@@ -6,8 +6,8 @@ import 'harness_factory.dart';
 ///
 /// Registration of the harnesses themselves goes through
 /// [HarnessFactory.registerFirstClaim] so the first registrar claim also owns the
-/// factory; this type carries only the four contributions the
-/// factory cannot express, each read by a different part of the runtime.
+/// factory; this type carries only the contributions the factory
+/// cannot express, each read by a different part of the runtime.
 class HarnessRegistration {
   /// The providers this registration owns, layered over `config.providers`.
   ///
@@ -18,20 +18,11 @@ class HarnessRegistration {
   /// keeps its `auth` and its unrelated options.
   ///
   /// **The first registrar to claim a provider id owns it**, and that one rule
-  /// decides all three lookups on this type. A later registration naming the
+  /// decides both lookups on this type. A later registration naming the
   /// same id is ignored rather than overwriting — resolving entries one way and
   /// the credential overlay the other would present one registration's binary
   /// under another's credential isolation.
   final Map<String, ProviderEntry> providerEntries;
-
-  /// The declared container profile for [providerId], or `null` when this
-  /// registration does not own it or declares none.
-  ///
-  /// A function rather than a map because the runtime resolves fail-closed
-  /// placement warnings before the effective provider entries exist — a
-  /// snapshot taken at [HarnessRegistrar.declare] time would be read before it
-  /// was populated and placement would silently degrade to the neutral profile.
-  final String? Function(String providerId)? containerProfileFor;
 
   /// The spawn environment for [providerId], replacing the runtime's own
   /// first-party credential overlay, or `null` when this registration does not
@@ -54,7 +45,6 @@ class HarnessRegistration {
 
   const new({
     this.providerEntries = const {},
-    this.containerProfileFor,
     this.credentialOverlayFor,
     this.warnings = const [],
     this.toolPolicyWarnings = const [],

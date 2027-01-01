@@ -61,7 +61,7 @@ void main() {
     expect(WorkflowDslRules.inlineLoop.field('onMaxIterations').enumValues, WorkflowDslRules.loopMaxIterationsPolicies);
     expect(WorkflowDslRules.step.field('onError').enumValues, OnErrorPolicy.yamlValues);
     expect(WorkflowDslRules.step.field('onFailure').enumValues, OnFailurePolicy.yamlValues);
-    expect(WorkflowDslRules.gitStrategy.field('promotion').enumValues, ['merge', 'rebase', 'none']);
+    expect(WorkflowDslRules.gitStrategy.field('promotion').enumValues, ['merge', 'none']);
     expect(WorkflowDslRules.mergeResolve.field('escalation').enumValues, MergeResolveEscalation.values);
     expect(WorkflowDslRules.outputShorthandValues, [...OutputFormat.values, ...schemaPresetValues]);
     expect(WorkflowDslRules.aggregateReviewOutputs.map((rule) => (rule.key, rule.format, rule.preset)), [

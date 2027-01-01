@@ -27,7 +27,8 @@ abstract interface class WorkflowGitPort {
   /// Returns the current branch name, or `HEAD` when detached.
   Future<String> currentBranch(String worktreePath, {required String projectDir});
 
-  /// Returns paths reported by `git diff --name-only`.
+  /// Returns paths reported by `git diff --name-only`, compared with [against],
+  /// a ref or a `from..to` or `from...to` range.
   Future<List<String>> diffNameOnly(
     String worktreePath, {
     required String projectDir,
@@ -47,11 +48,9 @@ abstract interface class WorkflowGitPort {
   /// Returns the current working-tree status.
   Future<GitStatus> status(String worktreePath, {required String projectDir});
 
-  /// Returns untracked working-tree paths.
-  Future<List<String>> untrackedFiles(String worktreePath, {required String projectDir});
-
-  /// Returns paths contained in a stash entry.
-  Future<List<String>> stashedPaths(String worktreePath, {required String projectDir, int index = 0});
+  /// Returns untracked working-tree paths, with ignored ones when
+  /// [includeIgnored]. A nested repository is one path ending in `/`.
+  Future<List<String>> untrackedFiles(String worktreePath, {required String projectDir, bool includeIgnored = false});
 
   /// Stages [paths].
   Future<void> add(String worktreePath, List<String> paths, {required String projectDir, bool all = false});
@@ -67,15 +66,6 @@ abstract interface class WorkflowGitPort {
 
   /// Checks out [ref].
   Future<void> checkout(String worktreePath, String ref, {required String projectDir});
-
-  /// Stashes local changes and returns whether a stash entry was created.
-  Future<bool> stashPush(String worktreePath, {required String projectDir, bool includeUntracked = true});
-
-  /// Pops the top stash entry.
-  Future<void> stashPop(String worktreePath, {required String projectDir});
-
-  /// Drops a stash entry.
-  Future<void> stashDrop(String worktreePath, {required String projectDir, int index = 0});
 
   /// Merges [ref] into the current branch.
   Future<void> merge(

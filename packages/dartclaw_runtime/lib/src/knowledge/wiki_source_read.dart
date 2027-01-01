@@ -1,9 +1,7 @@
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show MemoryFileService;
+import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:path/path.dart' as p;
-
-import 'wiki_page_store.dart';
 
 /// Reads the wiki page at [locator] (`wiki/<path>.md`, relative to [workspaceDir]).
 ///

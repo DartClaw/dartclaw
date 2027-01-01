@@ -31,6 +31,8 @@ final class MemoryCaptureContext {
     this.caller,
     this.sessionRef,
     this.audiencePrincipal,
+    this.importWitness,
+    this.beforeImport,
   });
 
   final String userId;
@@ -40,6 +42,8 @@ final class MemoryCaptureContext {
   final String? caller;
   final String? sessionRef;
   final String? audiencePrincipal;
+  final String? importWitness;
+  final Future<void> Function()? beforeImport;
 
   MemorySourceRef toSourceRef() => MemorySourceRef(
     originKind: originKind,
@@ -200,7 +204,12 @@ MemoryHandlers createMemoryHandlers({
             ),
             _ => throw StateError('Unsupported capture role: ${role.wireName}'),
           };
-          return MemoryCorpusChange(value: true, replacement: replacement);
+          return MemoryCorpusChange(
+            value: true,
+            replacement: replacement,
+            commitWitness: context.importWitness,
+            beforeMarker: context.beforeImport,
+          );
         },
         afterCommit: (_, _) async {
           try {

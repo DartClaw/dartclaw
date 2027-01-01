@@ -3,29 +3,21 @@ import 'package:collection/collection.dart';
 import 'guard_config.dart';
 import 'safe_process.dart';
 
-/// class SecurityBashStepConfig {.
+/// Environment policy of workflow bash steps.
 class SecurityBashStepConfig {
-  /// envAllowlist.
+  /// Names of the environment variables a bash step may read.
   final List<String> envAllowlist;
 
-  /// extraStripPatterns.
-  final List<String> extraStripPatterns;
-
   /// Creates a [SecurityBashStepConfig] value.
-  const new({this.envAllowlist = defaultBashStepEnvAllowlist, this.extraStripPatterns = const <String>[]});
+  const new({this.envAllowlist = defaultBashStepEnvAllowlist});
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SecurityBashStepConfig &&
-          const DeepCollectionEquality().equals(envAllowlist, other.envAllowlist) &&
-          const DeepCollectionEquality().equals(extraStripPatterns, other.extraStripPatterns);
+      other is SecurityBashStepConfig && const DeepCollectionEquality().equals(envAllowlist, other.envAllowlist);
 
   @override
-  int get hashCode => Object.hash(
-    const DeepCollectionEquality().hash(envAllowlist),
-    const DeepCollectionEquality().hash(extraStripPatterns),
-  );
+  int get hashCode => const DeepCollectionEquality().hash(envAllowlist);
 }
 
 /// Configuration for the security subsystem.

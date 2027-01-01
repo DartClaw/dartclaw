@@ -45,7 +45,7 @@ It is self-hosted and runs on the Claude or Codex subscription you already have,
 | [**Work that happens without you**](docs/guide/scheduling.md) | Scheduled jobs deliver a morning briefing at 7, scan a knowledge inbox at noon, and reflect on the day overnight. The [recipes](docs/guide/recipes/README.md) are complete setups to copy. |
 | [**A software factory**](docs/guide/workflows.md) | The built-in workflow takes a plan and its specs to a reviewed pull request, with per-step token accounting. Your own definitions can add approval gates. [More below](#from-spec-to-pull-request). |
 | [**Background tasks with a review queue**](docs/guide/tasks.md) | Hand off work, keep chatting, and accept or reject the result later. A task can run in its own git worktree and on a different provider, so Claude and Codex work side by side. |
-| [**Several agents, one runtime**](docs/guide/agents.md) | Claude Code and Codex are first-class. Goose and Vibe run over the Agent Client Protocol (ACP) as verified, host-only targets. Named agents carry their own model, persona, and private memory, and hand work to each other. |
+| [**Several agents, one runtime**](docs/guide/agents.md) | Claude Code and Codex are first-class. Goose and Vibe run over the Agent Client Protocol (ACP), unguarded on the host once you accept that in the config. Named agents carry their own model, persona, and private memory, and hand work to each other. |
 | [**Operable from anywhere**](docs/guide/cli-reference.md) | A full web UI with live streaming, a REST API, and a CLI for everything from `serve` to tasks, workflows, and jobs. |
 
 <table>
@@ -195,7 +195,7 @@ Agent frameworks usually ask the model to behave. DartClaw puts the boundaries i
 > Container isolation is opt-in. Until you set `container.enabled: true`, Claude Code and Codex run as host processes in
 > advisory mode: the guards apply, but there is no OS boundary. The server says so at startup.
 
-Each provider keeps its own documented security posture. ACP agents, for example, run on the host without a container. The [Security guide](docs/guide/security.md) states what each mode does and does not protect.
+Each provider keeps its own documented security posture. ACP agents, for example, run on the host without a container or guards. The [Security guide](docs/guide/security.md) states what each mode does and does not protect.
 
 ## How it works
 

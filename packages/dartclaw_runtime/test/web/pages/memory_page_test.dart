@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/memory/memory_prune_service.dart';
 import 'package:dartclaw_runtime/src/memory/memory_admin_service.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
@@ -71,8 +72,18 @@ void main() {
   }
 
   test('S01 confirmed prune returns the refreshed region, history row, and count toast', () async {
-    File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('## general\n- [2025-01-01 10:00] Old entry\n');
-    final pruner = MemoryPruner(workspaceDir: workspaceDir, memoryIndex: memoryIndex, archiveAfterDays: 90);
+    await seedCanonicalMemory(
+      workspaceDir,
+      topics: {
+        'general': ['Old entry'],
+      },
+      updated: DateTime.utc(2025),
+    );
+    final pruner = MemoryPruner(
+      corpusService: MemoryCorpusService(workspaceDir: workspaceDir),
+      memoryIndex: memoryIndex,
+      archiveAfterDays: 90,
+    );
     final response = await post(handlerWith(MemoryPruneService(pruner: pruner, kvService: kvService)));
 
     expect(response.status, 200);
@@ -111,8 +122,18 @@ void main() {
   });
 
   test('an unauthenticated request is refused before pruning', () async {
-    File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('## general\n- [2025-01-01 10:00] Old entry\n');
-    final pruner = MemoryPruner(workspaceDir: workspaceDir, memoryIndex: memoryIndex, archiveAfterDays: 90);
+    await seedCanonicalMemory(
+      workspaceDir,
+      topics: {
+        'general': ['Old entry'],
+      },
+      updated: DateTime.utc(2025),
+    );
+    final pruner = MemoryPruner(
+      corpusService: MemoryCorpusService(workspaceDir: workspaceDir),
+      memoryIndex: memoryIndex,
+      archiveAfterDays: 90,
+    );
     final token = 'a' * 64;
     final guarded = const Pipeline()
         .addMiddleware(
@@ -129,8 +150,18 @@ void main() {
   });
 
   test('a cross-origin local-admin request is refused before pruning', () async {
-    File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('## general\n- [2025-01-01 10:00] Old entry\n');
-    final pruner = MemoryPruner(workspaceDir: workspaceDir, memoryIndex: memoryIndex, archiveAfterDays: 90);
+    await seedCanonicalMemory(
+      workspaceDir,
+      topics: {
+        'general': ['Old entry'],
+      },
+      updated: DateTime.utc(2025),
+    );
+    final pruner = MemoryPruner(
+      corpusService: MemoryCorpusService(workspaceDir: workspaceDir),
+      memoryIndex: memoryIndex,
+      archiveAfterDays: 90,
+    );
     final guarded = const Pipeline()
         .addMiddleware(localAdminMiddleware())
         .addMiddleware(originHostGuardMiddleware())
@@ -181,7 +212,6 @@ void main() {
       config: config,
       eventBus: EventBus(),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       exitFn: (code) => throw StateError('unexpected exit $code'),

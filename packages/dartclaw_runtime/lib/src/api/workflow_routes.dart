@@ -89,8 +89,32 @@ Router workflowRoutes(
       final status = statusParam != null ? WorkflowRunStatus.values.asNameMap()[statusParam] : null;
       final definitionName = params['definition'];
 
-      final runs = await workflows.list(status: status, definitionName: definitionName);
-      return jsonResponse(200, runs.map((r) => r.toJson()).toList());
+      final limit = int.tryParse(params['limit'] ?? '100');
+      final offset = int.tryParse(params['offset'] ?? '0');
+      if (limit == null || limit < 1 || limit > 500 || offset == null || offset < 0) {
+        return errorResponse(400, 'INVALID_PAGE', 'Expected limit 1–500 and a non-negative offset');
+      }
+      final runs = await workflows.summaries(
+        status: status,
+        definitionName: definitionName,
+        limit: limit,
+        offset: offset,
+      );
+      return jsonResponse(200, [
+        for (final run in runs)
+          {
+            'id': run.id,
+            'definitionName': run.definitionName,
+            'status': run.status.name,
+            'startedAt': run.startedAt.toIso8601String(),
+            'updatedAt': run.updatedAt.toIso8601String(),
+            'completedAt': ?run.completedAt?.toIso8601String(),
+            'currentStepIndex': run.currentStepIndex,
+            'totalTokens': run.totalTokens,
+            'tokenUsageComplete': run.tokenUsageComplete,
+            'origin': run.origin.toJson(),
+          },
+      ]);
     } catch (e, st) {
       _log.severe('Failed to list workflow runs', e, st);
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to list workflow runs');
@@ -563,8 +587,7 @@ Future<Map<String, dynamic>> _enrichRunDetail(WorkflowRun run, TaskService tasks
     return run.toJson();
   }
 
-  final allTasks = await tasks.list();
-  final childTasks = allTasks.where((t) => t.workflowRunId == run.id).toList();
+  final childTasks = await tasks.listByWorkflowRunIds([run.id]);
   final tasksByStepIndex = <int, Task>{
     for (final t in childTasks)
       if (t.stepIndex != null) t.stepIndex!: t,
@@ -725,7 +748,7 @@ Future<Response> _workflowRunSseHandler(
   late final List<Task> allTasks;
   late final WorkflowRun snapshotRun;
   try {
-    allTasks = await tasks.list();
+    allTasks = await tasks.listByWorkflowRunIds([runId]);
     snapshotRun = await workflows.get(runId) ?? run;
   } catch (_) {
     await cancelSubscriptions();
@@ -742,7 +765,7 @@ Future<Response> _workflowRunSseHandler(
     definition = WorkflowDefinition(name: run.definitionName, description: '', steps: const [], variables: const {});
   }
   final tasksByStepIndex = <int, Task>{
-    for (final t in allTasks.where((t) => t.workflowRunId == runId))
+    for (final t in allTasks)
       if (t.stepIndex != null) t.stepIndex!: t,
   };
   final stepsPayload = [

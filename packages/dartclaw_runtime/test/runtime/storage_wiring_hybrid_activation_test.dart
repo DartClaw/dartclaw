@@ -11,7 +11,7 @@ void main() {
   tearDown(() => root.deleteSync(recursive: true));
 
   test('lexical workflow storage never probes pgvector or constructs embeddings', () async {
-    final backend = PostgresVectorSchemaTestBackend.current();
+    final backend = PostgresVectorSchemaTestBackend();
     final wiring = StorageWiring(
       config: DartclawConfig(
         server: ServerConfig(dataDir: root.path),
@@ -19,6 +19,7 @@ void main() {
       ),
       eventBus: EventBus(),
       personalMemoryEnabled: false,
+      serving: true,
       taskBackendFactory: (_) async => backend,
       embeddingProviderFactory: () => throw StateError('Lexical search constructed an embedding provider'),
       exitFn: (code) => throw _Exit(code),
@@ -33,25 +34,6 @@ void main() {
     } finally {
       await wiring.dispose();
     }
-  });
-
-  test('hybrid refuses missing pgvector before schema preparation or provider construction', () async {
-    final backend = PostgresVectorSchemaTestBackend.empty();
-    final wiring = StorageWiring(
-      config: DartclawConfig(
-        server: ServerConfig(dataDir: root.path),
-        search: const SearchConfig(backend: 'hybrid'),
-      ),
-      eventBus: EventBus(),
-      taskBackendFactory: (_) async => backend,
-      embeddingProviderFactory: () => throw StateError('Provider constructed before vector preflight'),
-      exitFn: (code) => throw _Exit(code),
-    );
-
-    await expectLater(wiring.wire(), throwsA(isA<_Exit>().having((error) => error.code, 'exit', 1)));
-    expect(backend.executed, isEmpty);
-    expect(backend.transactions, 0);
-    expect(backend.queries.any((query) => query.sql.contains('information_schema.tables')), isFalse);
   });
 }
 

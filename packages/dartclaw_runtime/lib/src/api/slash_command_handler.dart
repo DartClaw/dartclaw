@@ -331,7 +331,8 @@ class SlashCommandHandler implements SlashCommandExecutor {
             {
               'decoratedText': {
                 'topLabel': 'Daily Usage',
-                'text': '$pctText — ${budgetStatus.tokensUsed}/${budgetStatus.budget} tokens',
+                'text':
+                    '$pctText — ${budgetStatus.tokensUsed}/${budgetStatus.budget} tokens${budgetStatus.tokenUsageComplete == false ? ' (incomplete)' : ''}',
                 'wrapText': true,
               },
             },

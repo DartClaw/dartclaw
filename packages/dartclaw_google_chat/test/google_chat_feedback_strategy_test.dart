@@ -170,21 +170,10 @@ void main() {
       const placeholder = '$room/messages/placeholder';
       final destinations = <(String, String?)>[];
       final restClient = FakeGoogleChatRestClient(
-        onSend:
-            ({
-              required spaceName,
-              text,
-              card,
-              threadKey,
-              threadName,
-              quotedMessageName,
-              quotedMessageLastUpdateTime,
-              textWithoutQuote,
-              fallbackOnQuoteFailure = true,
-            }) async {
-              destinations.add((spaceName, threadName));
-              return (messageName: placeholder, threadName: admittedThread, usedQuotedMessageMetadata: false);
-            },
+        onSend: ({required spaceName, text, card, threadKey, threadName}) async {
+          destinations.add((spaceName, threadName));
+          return (messageName: placeholder, threadName: admittedThread);
+        },
       );
       final strategy = GoogleChatFeedbackStrategy(restClient: restClient, threadName: admittedThread);
       final context = FeedbackContext(

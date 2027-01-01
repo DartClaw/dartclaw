@@ -6,6 +6,8 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_signal/dartclaw_signal.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/dashboard_page.dart' show DashboardPage, PageRouteDeclaration;
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/turn_wait_status.dart';
 import 'package:dartclaw_runtime/src/web/pages/health_page.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
@@ -26,6 +28,7 @@ String _sessionCostPayload({
   required int totalTokens,
   required double estimatedCostUsd,
   required int turnCount,
+  int? costReportedTurnCount,
   String? provider,
   int? cachedInputTokens,
   int? effectiveTokens,
@@ -35,14 +38,14 @@ String _sessionCostPayload({
     'output_tokens': outputTokens,
     'total_tokens': totalTokens,
     'estimated_cost_usd': estimatedCostUsd,
-    'cost_reported_turn_count': turnCount,
+    'cost_reported_turn_count': costReportedTurnCount ?? turnCount,
     'turn_count': turnCount,
   };
   if (provider != null) {
     payload['provider'] = provider;
   }
   if (cachedInputTokens != null) {
-    payload['cached_input_tokens'] = cachedInputTokens;
+    payload['cache_read_tokens'] = cachedInputTokens;
   }
   if (effectiveTokens != null) {
     payload['effective_tokens'] = effectiveTokens;
@@ -337,7 +340,7 @@ void main() {
 
         expect(res.statusCode, 200, reason: type);
         expect(body, contains('class="status-badge status-badge-muted"'), reason: type);
-        expect(body, contains('class="status-dot status-dot--idle"'), reason: type);
+        expect(body, contains('class="status-dot status-dot--muted"'), reason: type);
         expect(body, contains('>Disabled<'), reason: type);
         // Neither the retired fallbacks nor a state it is not in.
         expect(body, isNot(contains('Not configured')), reason: type);
@@ -837,6 +840,7 @@ void main() {
           totalTokens: 33,
           estimatedCostUsd: 0.0,
           turnCount: 2,
+          costReportedTurnCount: 0,
           provider: 'codex',
           cachedInputTokens: 17,
           effectiveTokens: 34,
@@ -852,12 +856,48 @@ void main() {
       expect(body, contains('Fresh input tokens only. Cached input is tracked separately below.'));
       expect(
         body,
-        contains('This provider does not report USD cost. Token counts are tracked for governance budgets.'),
+        contains('No USD cost was recorded for this session. Token counts are tracked for governance budgets.'),
       );
       expect(body, contains('Cached Input'));
       expect(body, contains('Effective Tokens'));
       expect(body, contains('34'));
       expect(body, contains('17'));
+    });
+
+    test('shows a reported zero cost as zero', () async {
+      final session = await sessions.createSession();
+      await messages.insertMessage(sessionId: session.id, role: 'user', content: 'hello');
+      await kvService.set(
+        'session_cost:${session.id}',
+        _sessionCostPayload(inputTokens: 1, outputTokens: 1, totalTokens: 2, estimatedCostUsd: 0, turnCount: 1),
+      );
+
+      final res = await handler(Request('GET', Uri.parse('http://localhost/sessions/${session.id}/info')));
+      expect(await res.readAsString(), allOf(contains(r'$0.00'), isNot(contains('cost unavailable'))));
+    });
+
+    test('shows the cost recorded so far as partial when some turns reported none', () async {
+      final session = await sessions.createSession();
+      await messages.insertMessage(sessionId: session.id, role: 'user', content: 'hello');
+      await kvService.set(
+        'session_cost:${session.id}',
+        jsonEncode({
+          'provider': 'claude',
+          'input_tokens': 14,
+          'output_tokens': 6,
+          'estimated_cost_usd': 0.42,
+          'cost_reported_turn_count': 2,
+          'turn_count': 3,
+        }),
+      );
+
+      final res = await handler(Request('GET', Uri.parse('http://localhost/sessions/${session.id}/info')));
+      final body = await res.readAsString();
+
+      expect(body, contains(r'$0.42 partial'));
+      expect(body, contains('2 of 3 turns reported a cost.'));
+      expect(body, isNot(contains('cost unavailable')));
+      expect(body, contains('Recent Messages'));
     });
 
     test('defaults legacy session usage records without provider data to Claude-style cost display', () async {
@@ -899,8 +939,7 @@ void main() {
       final body = await res.readAsString();
 
       expect(res.statusCode, equals(200));
-      expect(body, contains('cost unavailable'));
-      expect(body, isNot(contains(r'$0.10')));
+      expect(body, contains('Input (fresh)'));
     });
   });
 
@@ -1132,6 +1171,33 @@ void main() {
       expect(events.single.source, 'login');
       expect(events.single.reason, 'invalid_login_token');
       expect(events.single.limited, isFalse);
+    });
+
+    test('POST /login refuses further wrong tokens past the limit, and still accepts the right one', () async {
+      final handler = webRoutes(
+        sessions,
+        messages,
+        tokenService: TokenService(token: 'a' * 64),
+        gatewayToken: 'a' * 64,
+        rateLimiter: AuthRateLimiter(maxAttempts: 2),
+      ).call;
+      Future<Response> login(String token) async => handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/login'),
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: 'token=$token',
+        ),
+      );
+
+      expect((await login('wrong')).statusCode, 200);
+      expect((await login('wrong')).statusCode, 200);
+      final refused = await login('wrong');
+      expect(refused.statusCode, 429);
+      expect(await refused.readAsString(), allOf(contains('Too many wrong tokens'), contains('name="token"')));
+
+      expect((await login('a' * 64)).statusCode, 302);
+      expect((await login('wrong')).statusCode, 200, reason: 'signing in clears the count');
     });
   });
 

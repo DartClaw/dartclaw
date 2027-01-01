@@ -144,7 +144,7 @@
     <text class="mono" x="50" y="285">ChannelManager → MessageQueue</text>
     <text class="mono" x="50" y="302">SessionService</text>
     <text class="mono" x="50" y="319">ConversationService</text>
-    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Conversation</tspan> · routes inbound messages to sessions and owns session and conversation state</text><text class="p2" x="36" y="796">Pause and per-sender checks precede MessageQueue. Channel dispatch adds any bound task ID.</text></g>
+    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Conversation</tspan> · routes inbound messages to sessions and owns session and conversation state</text><text class="p2" x="36" y="796">Pause and per-sender checks precede MessageQueue.</text></g>
   </g></a>
   <a href="../control-protocol.md"><g class="n solid k-host" id="exec">
     <rect class="box" x="352" y="240" width="284" height="92" rx="9"/>
@@ -168,9 +168,9 @@
     <rect class="box" x="36" y="374" width="272" height="88" rx="9"/>
     <text class="name" x="50" y="398">Storage</text>
     <g class="badge"><rect x="180" y="386" width="116" height="16" rx="8"/><text x="238" y="398">FILES + POSTGRES</text></g>
-    <text class="sub" x="50" y="420">files: sessions, messages, memory, audit</text>
-    <text class="sub" x="50" y="438">PostgreSQL: tasks, runs, feedback, search</text>
-    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Storage</tspan> · files are authoritative for sessions, messages, memory, config and audit</text><text class="p2" x="36" y="796">PostgreSQL 14+ holds tasks, runs, traces, events, facts, review feedback, prompt-job runs, improvements and search projections.</text></g>
+    <text class="sub" x="50" y="420">files: attachments, memory, audit</text>
+    <text class="sub" x="50" y="438">PostgreSQL: sessions, tasks, runs, search</text>
+    <g class="d"><text class="p1" x="36" y="776"><tspan class="b">Storage</tspan> · the instance root protects attachment bytes, Markdown, configuration, identity and audit</text><text class="p2" x="36" y="796">PostgreSQL 14+ holds durable server conversations, task and workflow state, recovery receipts, knowledge and search projections.</text></g>
   </g></a>
   <a href="../security-architecture.md"><g class="n tint k-sec" id="policy">
     <rect class="box" x="352" y="374" width="220" height="88" rx="9"/>

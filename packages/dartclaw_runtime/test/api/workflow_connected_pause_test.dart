@@ -619,7 +619,6 @@ final class _ConnectedFixture {
       dataDir: data.path,
       harnessFactory: factory,
       taskBackendFactory: (_) => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       taskRepositoryFactory: (_) => tasks,

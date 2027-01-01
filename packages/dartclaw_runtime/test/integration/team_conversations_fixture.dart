@@ -7,6 +7,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show TestPostgresInstallation;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:http/http.dart' as http;
@@ -34,29 +35,32 @@ const _slackSecret = 'team-qualification-slack';
 typedef SlackPost = ({String method, String recipient, String? thread, String text, String ts, List<dynamic> blocks});
 
 final class TeamServe {
-  new(this.directory, this.namespace);
+  new(this.directory);
 
   final Directory directory;
-  final String namespace;
   late ContinuityClaudeWire claude;
   late ContinuityCodexWire codex;
   late DartclawRuntime runtime;
   late ChannelWiring channels;
-  late CountingTeamBackend db;
+  late PostgresBackend db;
+  Future<void> Function(SlackPost post)? beforeDelivery;
+  bool Function(SlackPost post)? refuseDelivery;
+  WorkflowChatNotificationsConfig? chatNotifications;
   late DatabaseWorkflowRunRepository runs;
   late TemporalKnowledgeGraphService graph;
   final posts = <SlackPost>[];
+  List<int> Function(String filename)? slackDownload;
   final changeForms = <Map<String, dynamic>>[];
   int nativeId = 400;
+  TestPostgresInstallation? _installed;
   bool _open = false;
 
-  static Future<TeamServe> start(String namespace, {Directory? dataDir, bool? dreaming = true}) async {
-    final ownsDir = dataDir == null;
-    final fixture = TeamServe(dataDir ?? await Directory.systemTemp.createTemp('joined-conversation-'), namespace);
-    addTearDown(() async {
-      await fixture.close();
-      if (ownsDir) await fixture.directory.delete(recursive: true);
-    });
+  /// Serves a fresh installation, which every [restart] without a backend reopens.
+  static Future<TeamServe> start({bool? dreaming = true}) async {
+    final installed = await TestPostgresInstallation.create(addTearDown);
+    await (await installed.open(initialize: true)).close();
+    final fixture = TeamServe(installed.root).._installed = installed;
+    addTearDown(fixture.close);
     await fixture.restart(dreaming: dreaming);
     return fixture;
   }
@@ -67,19 +71,22 @@ final class TeamServe {
     await runtime.shutdown();
   }
 
-  Future<void> restart({bool? dreaming = true, bool permitPat = true}) async {
+  Future<void> restart({
+    bool authorizeTeam = true,
+    Duration debounce = Duration.zero,
+    String? workspaceRoot,
+    bool? dreaming = true,
+    bool permitPat = true,
+    bool operatorApprovals = false,
+    PostgresBackend? backend,
+    DartclawConfig? installation,
+  }) async {
     await close();
     claude = ContinuityClaudeWire(directory);
     codex = ContinuityCodexWire(directory);
     final configFile = File(p.join(directory.path, 'dartclaw.yaml'));
     if (!configFile.existsSync()) await configFile.writeAsString('# Joined conversation qualification\n');
-    db = CountingTeamBackend(
-      await PostgresBackend.open(
-        dsn: Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!,
-        poolSize: 4,
-        namespace: namespace,
-      ),
-    );
+    db = backend ?? await _installed!.open();
     graph = TemporalKnowledgeGraphService(db);
     runs = DatabaseWorkflowRunRepository(db);
     final baseConfig = DartclawConfig(
@@ -103,7 +110,7 @@ final class TeamServe {
         },
       ),
       channels: ChannelConfig(
-        debounceWindow: Duration.zero,
+        debounceWindow: debounce,
         channelConfigs: {
           'google_chat': {
             'enabled': true,
@@ -122,7 +129,7 @@ final class TeamServe {
             'group_access': 'allowlist',
             'require_mention': false,
             'group_allowlist': [
-              {'id': team, 'development': true},
+              {'id': team, 'development': authorizeTeam},
               {
                 'id': filtered,
                 'domains': ['eng'],
@@ -140,9 +147,7 @@ final class TeamServe {
           },
         },
       ),
-      features: const FeaturesConfig(
-        threadBinding: ThreadBindingFeatureConfig(enabled: true, idleTimeoutMinutes: 52560000),
-      ),
+      workflow: WorkflowConfig(chatNotifications: chatNotifications),
       governance: const GovernanceConfig(adminSenders: [alexOne, alexTwo, pat]),
       gateway: GatewayConfig(
         token: _token,
@@ -156,10 +161,12 @@ final class TeamServe {
             ),
         ],
       ),
-      server: ServerConfig(dataDir: directory.path, baseUrl: 'http://localhost'),
+      server: ServerConfig(dataDir: workspaceRoot ?? directory.path, baseUrl: 'http://localhost'),
       security: const SecurityConfig(contentGuardEnabled: false),
     );
-    final config = dreaming == null ? baseConfig : baseConfig.copyWith(memory: MemoryConfig(dreamingEnabled: dreaming));
+    final config =
+        installation ??
+        (dreaming == null ? baseConfig : baseConfig.copyWith(memory: MemoryConfig(dreamingEnabled: dreaming)));
     final definitions = Directory(customWorkflowsDir(directory.path));
     await definitions.create(recursive: true);
     await File(p.join(definitions.path, 'decision-check.yaml')).writeAsString(_workflow);
@@ -177,10 +184,11 @@ final class TeamServe {
                 allowedTools: config.declaredCanonicalTools,
                 environment: config.environment,
                 guards: config.guardChain,
+                operatorApprovals: operatorApprovals,
               ),
             )
             ..register('codex', (_) => codex.harness()),
-          taskBackendFactory: (_) async => db,
+          taskBackendFactory: installation == null ? (_) async => db : null,
           stderrLine: (_) {},
           exitFn: (code) => fail('Unexpected serve exit($code)'),
           resolvedConfigPath: configFile.path,
@@ -192,7 +200,7 @@ final class TeamServe {
         () => MockClient(_slackApi),
       );
       _open = true;
-      await runtime.channelManager!.connectAll();
+      await runtime.channelManager?.connectAll();
     } catch (_) {
       await db.close();
       rethrow;
@@ -202,6 +210,9 @@ final class TeamServe {
   Future<http.Response> _slackApi(http.Request request) async {
     expect(request.url.host, 'slack.com');
     final method = request.url.pathSegments.last;
+    if (request.method == 'GET' && request.url.path.startsWith('/synthetic-files/')) {
+      return http.Response.bytes(slackDownload!(method), 200);
+    }
     if (method == 'auth.test') return http.Response('{"ok":true,"user_id":"UBOT","team_id":"T0TEAM"}', 200);
     if (method == 'users.info') {
       return http.Response(
@@ -220,14 +231,17 @@ final class TeamServe {
     expect(method, isIn(['chat.postMessage', 'chat.postEphemeral', 'chat.update']));
     final fields = request.bodyFields;
     final ts = fields['ts'] ?? '${++nativeId}.0001';
-    posts.add((
+    final post = (
       method: method,
       recipient: fields['channel']!,
       thread: fields['thread_ts'],
       text: fields['text']!,
       ts: ts,
       blocks: jsonDecode(fields['blocks'] ?? '[]') as List,
-    ));
+    );
+    await beforeDelivery?.call(post);
+    if (refuseDelivery?.call(post) ?? false) return http.Response('{"ok":false,"error":"not_in_channel"}', 200);
+    posts.add(post);
     return http.Response(jsonEncode({'ok': true, 'ts': ts, 'message_ts': ts, 'channel': fields['channel']}), 200);
   }
 
@@ -236,6 +250,7 @@ final class TeamServe {
     String sender = alexOne,
     String recipient = team,
     String? thread = firstThread,
+    List<Map<String, Object>> files = const [],
   }) async {
     final id = '${++nativeId}.0001';
     await _slack({
@@ -249,6 +264,7 @@ final class TeamServe {
         'ts': id,
         'channel_type': thread == null ? 'im' : 'channel',
         'thread_ts': ?thread,
+        if (files.isNotEmpty) 'files': files,
       },
     });
     return id;
@@ -288,23 +304,27 @@ final class TeamServe {
   }, interaction: true);
 
   Future<void> _slack(Map<String, Object?> event, {bool interaction = false}) async {
+    final response = await slackDelivery(event, interaction: interaction);
+    expect(response.statusCode, 200, reason: await response.readAsString());
+  }
+
+  Future<Response> slackDelivery(Map<String, Object?> event, {bool interaction = false, bool valid = true}) async {
     final json = jsonEncode(event);
     final body = interaction ? 'payload=${Uri.encodeQueryComponent(json)}' : json;
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final signature = Hmac(sha256, utf8.encode(_slackSecret)).convert(utf8.encode('v0:$ts:$body'));
-    final response = await runtime.server!.handler(
+    return runtime.server!.handler(
       Request(
         'POST',
         Uri.parse('http://localhost/integrations/slack'),
         headers: {
           'content-type': interaction ? 'application/x-www-form-urlencoded' : 'application/json',
           'x-slack-request-timestamp': '$ts',
-          'x-slack-signature': 'v0=$signature',
+          'x-slack-signature': valid ? 'v0=$signature' : 'v0=invalid',
         },
         body: body,
       ),
     );
-    expect(response.statusCode, 200, reason: await response.readAsString());
   }
 
   Future<Response> call(String method, String path, {Object? body, String token = _token}) async =>
@@ -391,6 +411,30 @@ final class TeamServe {
   }
 }
 
+extension WebAttachments on TeamServe {
+  // The fake provider can reply before the outcome observer commits and starts the title claim.
+  Future<ConversationState> settled(String sid) => awaitTeamState(() async {
+    final state = await runtime.sessionService.getConversationState(sid);
+    if (state.submissions.single.workState != ConversationWorkState.completed) return null;
+    await runtime.sessionService.getSession(sid);
+    return state;
+  }, 'settled web request');
+
+  Future<Response> upload(
+    String sid,
+    List<int> bytes, {
+    String filename = 'items.txt',
+    String mediaType = 'text/plain',
+  }) => call(
+    'POST',
+    '/api/sessions/$sid/attachments',
+    body: {'filename': filename, 'mediaType': mediaType, 'size': bytes.length, 'contentBase64': base64Encode(bytes)},
+  );
+
+  Future<Response> submit(String sid, String body, List<Map<String, dynamic>> attachments) =>
+      call('POST', '/api/sessions/$sid/send', body: {'message': body, 'attachments': jsonEncode(attachments)});
+}
+
 Future<T> awaitTeamState<T>(Future<T?> Function() get, String name) async {
   final deadline = DateTime.now().add(const Duration(seconds: 8));
   while (DateTime.now().isBefore(deadline)) {
@@ -398,30 +442,6 @@ Future<T> awaitTeamState<T>(Future<T?> Function() get, String name) async {
     await Future<void>.delayed(const Duration(milliseconds: 8));
   }
   fail('Timed out waiting for $name');
-}
-
-final class CountingTeamBackend implements DatabaseBackend {
-  new(this.inner);
-  final PostgresBackend inner;
-  int reads = 0;
-
-  @override
-  Future<void> close() => inner.close();
-
-  @override
-  Future<int> execute(String sql, [List<Object?> args = const []]) => inner.execute(sql, args);
-
-  @override
-  Future<List<Map<String, Object?>>> query(String sql, [List<Object?> args = const []]) {
-    reads++;
-    return inner.query(sql, args);
-  }
-
-  @override
-  Future<T> transaction<T>(Future<T> Function(DatabaseBackend) action) => inner.transaction((_) => action(this));
-
-  @override
-  Future<DatabaseStatement> prepare(String sql) => inner.prepare(sql);
 }
 
 const _workflow = '''

@@ -51,6 +51,17 @@ void main() {
       expect(body['pr']['strategy'], 'branchOnly');
     });
 
+    test('a clone strategy the host does not offer returns 400', () async {
+      final body = await client.expectJsonObject(
+        'POST',
+        '/api/projects',
+        json: {'name': 'Sparse', 'remoteUrl': 'https://github.com/x/y.git', 'cloneStrategy': 'sparse'},
+        status: 400,
+      );
+
+      expect(body['error']['message'], 'cloneStrategy must be one of shallow, full');
+    });
+
     test('body with custom PR config is preserved', () async {
       final body = await client.expectJsonObject(
         'POST',

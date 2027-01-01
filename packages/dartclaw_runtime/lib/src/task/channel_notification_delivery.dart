@@ -23,9 +23,14 @@ String? publicPageUrl(String? baseUrl, String path) {
 class ChannelNotificationDelivery {
   static final _log = Logger('ChannelNotificationDelivery');
 
-  new({ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(), SourceLinkSharing? sourceLinks})
-    : _authority = authority,
-      _sourceLinks = sourceLinks;
+  final ChannelClaims? claims;
+
+  new({
+    this.claims,
+    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
+    SourceLinkSharing? sourceLinks,
+  }) : _authority = authority,
+       _sourceLinks = sourceLinks;
 
   final ChannelWorkAuthority _authority;
   final SourceLinkSharing? _sourceLinks;
@@ -62,7 +67,6 @@ class ChannelNotificationDelivery {
         text: _sourceLinks?.filter(response.text, recipient) ?? response.text,
         mediaAttachments: response.mediaAttachments,
         metadata: response.metadata,
-        replyToMessageId: response.replyToMessageId,
         structuredPayload: switch (response.structuredPayload) {
           final payload? => _sourceLinks?.filterPayload(payload, recipient) ?? payload,
           null => null,
@@ -83,6 +87,7 @@ class ChannelNotificationDelivery {
     final (:channel, :route, :canDeliver) = destination;
     try {
       final thread = route.threadId;
+      var part = 0;
       for (final chunk in channel.formatResponse(_sourceLinks?.filter(text, origin.admittingRow) ?? text)) {
         final response = guard(
           chunk,
@@ -93,24 +98,52 @@ class ChannelNotificationDelivery {
           _warnOnce(subject, 'origin', channel, route.recipientId, null, refused: true);
           return;
         }
-        if (thread == null) {
-          await channel.sendMessage(route.recipientId, response);
-          if (!response.mayDeliver) {
-            _warnOnce(subject, 'origin', channel, route.recipientId, null, refused: true);
-            return;
-          }
-        } else {
-          final post = await channel.threadedNotifications!.sendToThread(route.recipientId, response, threadId: thread);
-          if (post?.threadId != thread) {
-            _warnOnce(subject, 'thread', channel, route.recipientId, null, refused: !response.mayDeliver);
-            return;
-          }
+        final key = [subject, part++];
+        final target = [channel.type.name, route.recipientId, thread, response.text];
+        final accepted = await ChannelClaims.send(
+          channels.queue.claims,
+          key,
+          target,
+          () => response.mayDeliver,
+          () async {
+            if (thread == null) {
+              await channel.sendMessage(route.recipientId, response);
+              return response.mayDeliver;
+            }
+            final post = await channel.threadedNotifications!.sendToThread(
+              route.recipientId,
+              response,
+              threadId: thread,
+            );
+            if (post?.threadId != thread) return false;
+            ChannelClaims.received(post!.messageId);
+            return true;
+          },
+        );
+        if (accepted != true) {
+          _warnOnce(subject, 'origin', channel, route.recipientId, null, refused: !response.mayDeliver);
+          return;
         }
       }
     } catch (error) {
       _warnOnce(subject, 'origin', channel, route.recipientId, error);
     }
   }
+
+  Future<T?> _post<T>(
+    Channel channel,
+    String recipientId,
+    String? thread,
+    ChannelNotification notification,
+    ChannelResponse response,
+    Future<T> Function() invoke,
+  ) => ChannelClaims.send(
+    claims,
+    [notification.kind.name, notification.id, notification.status, notification.updatedAt?.toUtc().toIso8601String()],
+    [channel.type.name, recipientId, thread, response.text],
+    () => response.mayDeliver,
+    invoke,
+  );
 
   /// Sends the plain text of [notification] to [recipientId].
   Future<void> sendPlain(
@@ -137,7 +170,16 @@ class ChannelNotificationDelivery {
     required String subject,
   }) async {
     try {
-      if (response.mayDeliver) await channel.sendMessage(recipientId, response);
+      if (response.mayDeliver) {
+        await _post(
+          channel,
+          recipientId,
+          null,
+          notification,
+          response,
+          () => channel.sendMessage(recipientId, response),
+        );
+      }
       if (response.mayDeliver) {
         _logPosted(channel, recipientId, notification);
       } else {
@@ -150,10 +192,8 @@ class ChannelNotificationDelivery {
 
   /// Opens a new thread for [subject] with [response], returning where it landed.
   ///
-  /// A channel that returns no thread identity, or throws, leaves nothing to bind
-  /// to: the notification then goes out as one plain send of the rendered text,
-  /// which the channel has already made safe for its markup, and the miss is
-  /// logged once for [subject]. Returns `null` in that case.
+  /// Installed deliveries with missing receipts require reconciliation. Only the standalone transport
+  /// retries as text when the thread identity is unavailable.
   Future<ThreadedPost?> sendInNewThread(
     Channel channel,
     ThreadedNotifications threads,
@@ -165,7 +205,14 @@ class ChannelNotificationDelivery {
   }) async {
     Object? failure;
     try {
-      final post = await threads.sendToNewThread(recipientId, response, threadKey: threadKey);
+      final post = await _post(
+        channel,
+        recipientId,
+        threadKey,
+        notification,
+        response,
+        () => threads.sendToNewThread(recipientId, response, threadKey: threadKey),
+      );
       if (post != null) {
         _logPosted(channel, recipientId, notification);
         return post;
@@ -174,6 +221,7 @@ class ChannelNotificationDelivery {
       failure = error;
     }
     _warnOnce(subject, 'new thread', channel, recipientId, failure);
+    if (claims != null) return null;
     await sendRendered(
       channel,
       recipientId,
@@ -204,7 +252,14 @@ class ChannelNotificationDelivery {
       return null;
     }
     try {
-      final post = await threads.sendToThread(recipientId, response, threadId: threadId);
+      final post = await _post(
+        channel,
+        recipientId,
+        threadId,
+        notification,
+        response,
+        () => threads.sendToThread(recipientId, response, threadId: threadId),
+      );
       if (post != null && post.threadId == threadId) {
         _logPosted(channel, recipientId, notification);
         return post;

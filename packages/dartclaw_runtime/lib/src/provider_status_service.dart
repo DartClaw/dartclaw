@@ -29,8 +29,6 @@ class ProviderStatus {
   final bool isDefault;
   final String health;
   final String? errorMessage;
-  final String? securityClassification;
-  final List<Map<String, dynamic>>? validationEvidence;
 
   /// Which credential kind this provider presents (`subscription` / `api_key`),
   /// or `null` when no credential health has been recorded yet.
@@ -77,8 +75,6 @@ class ProviderStatus {
     required this.isDefault,
     required this.health,
     required this.errorMessage,
-    this.securityClassification,
-    this.validationEvidence,
     this.credentialMode,
     this.credentialHealth,
     this.credentialReauthRequired,
@@ -104,8 +100,6 @@ class ProviderStatus {
     'isDefault': isDefault,
     'health': health,
     'errorMessage': errorMessage,
-    if (securityClassification != null) 'securityClassification': securityClassification,
-    if (validationEvidence != null) 'validationEvidence': validationEvidence,
     // The block appears once health has been recorded; within it, absent values
     // are null rather than invented defaults.
     if (credentialHealth != null) ...{
@@ -300,11 +294,6 @@ class ProviderStatusService {
     );
 
     final credentialStatus = hasHostCredential ? 'present' : (vendorLogin ? 'oauth' : 'missing');
-    final registrationValidation = provider.options['registration_validation_owned'] == true
-        ? _registrationValidation(provider.options['registration_validation_result'])
-        : null;
-    final securityClassification = registrationValidation?['securityClassification'] as String?;
-    final validationEvidence = _validationEvidence(registrationValidation?['evidence']);
 
     return ProviderStatus(
       id: providerId,
@@ -329,8 +318,6 @@ class ProviderStatusService {
         unavailable: authenticated ? null : resolved.resolution.reason,
         capacity: capacity,
       ),
-      securityClassification: securityClassification,
-      validationEvidence: validationEvidence,
       credentialMode: credential?.mode == null ? null : _credentialModeJson(credential!.mode!),
       credentialHealth: credential?.state.jsonName,
       credentialReauthRequired: credential == null ? null : credential.state == CredentialHealthState.reauthRequired,
@@ -343,23 +330,6 @@ class ProviderStatusService {
 
   static String _credentialModeJson(CredentialMode mode) =>
       mode == CredentialMode.subscription ? 'subscription' : 'api_key';
-
-  Map<String, dynamic>? _registrationValidation(Object? value) {
-    if (value is! Map) {
-      return null;
-    }
-    return Map<String, dynamic>.from(value);
-  }
-
-  List<Map<String, dynamic>>? _validationEvidence(Object? value) {
-    if (value is! List) {
-      return null;
-    }
-    return [
-      for (final item in value)
-        if (item is Map) Map<String, dynamic>.from(item),
-    ];
-  }
 
   /// The provider's top-level health.
   ///

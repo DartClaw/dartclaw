@@ -2,8 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart'
-    show ArtifactKind, Task, TaskArtifact, TaskLegacyRefusal, TaskRepository, TaskStatus;
+import 'package:dartclaw_core/dartclaw_core.dart' show ArtifactKind, Task, TaskArtifact, TaskRepository, TaskStatus;
 
 import 'execution_row_mappers.dart';
 
@@ -14,14 +13,15 @@ class DatabaseTaskRepository implements TaskRepository {
 
   final DatabaseBackend _backend;
 
+  /// Fills the required `type` column, which nothing reads.
+  static const _taskTypePlaceholder = 'task';
+
   static const _taskSelectColumns = '''
     t.id AS task_id,
     t.title AS task_title,
     t.description AS task_description,
-    t.type AS task_type,
     t.status AS task_status,
     t.version AS task_version,
-    t.goal_id AS task_goal_id,
     t.acceptance_criteria AS task_acceptance_criteria,
     t.config_json AS task_config_json,
     t.worktree_json AS task_worktree_json,
@@ -85,7 +85,6 @@ class DatabaseTaskRepository implements TaskRepository {
         type,
         status,
         version,
-        goal_id,
         acceptance_criteria,
         config_json,
         worktree_json,
@@ -99,16 +98,15 @@ class DatabaseTaskRepository implements TaskRepository {
         step_index,
         max_retries,
         retry_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''',
       [
         task.id,
         task.title,
         task.description,
-        taskTypeStoragePlaceholder,
+        _taskTypePlaceholder,
         task.status.name,
         1,
-        task.goalId,
         task.acceptanceCriteria,
         _encodeJson(task.configJson),
         _encodeJsonNullable(task.worktreeJson),
@@ -136,6 +134,29 @@ class DatabaseTaskRepository implements TaskRepository {
       await stmt.close();
     }
   }
+
+  /// Display fields only. Execution, worktree and full configuration belong to the selected detail.
+  Future<List<Task>> summaries({TaskStatus? status}) async => [
+    for (final row in await _backend.query(
+      """
+      SELECT id,title,status,created_at,created_by,completed_at,workflow_run_id,project_id,
+      json_strip_nulls(json_build_object('origin',config_json::json->'origin','projectId',config_json::json->'projectId'))::text AS routing
+      FROM tasks ${status == null ? '' : 'WHERE status=?'} ORDER BY created_at DESC,id DESC""",
+      [?status?.name],
+    ))
+      Task(
+        id: row['id'] as String,
+        title: row['title'] as String,
+        description: '',
+        status: TaskStatus.values.byName(row['status'] as String),
+        createdAt: DateTime.parse(row['created_at'] as String),
+        createdBy: row['created_by'] as String?,
+        completedAt: databaseDateTime(row['completed_at']),
+        workflowRunId: row['workflow_run_id'] as String?,
+        projectId: row['project_id'] as String?,
+        configJson: _decodeJson(row['routing'] as String),
+      ),
+  ];
 
   @override
   Future<List<Task>> list({TaskStatus? status}) async {
@@ -167,14 +188,11 @@ class DatabaseTaskRepository implements TaskRepository {
     }
 
     final placeholders = List.filled(ids.length, '?').join(', ');
-    final stmt = await _backend.prepare(
+    final rows = await _backend.query(
       '$_joinedSelectClause WHERE t.workflow_run_id IN ($placeholders) ORDER BY t.created_at DESC, t.id DESC',
+      ids,
     );
-    try {
-      return (await stmt.query(ids)).map(_taskFromJoinedRow).toList(growable: false);
-    } finally {
-      await stmt.close();
-    }
+    return rows.map(_taskFromJoinedRow).toList(growable: false);
   }
 
   @override
@@ -188,7 +206,6 @@ class DatabaseTaskRepository implements TaskRepository {
         description = ?,
         status = ?,
         version = version + 1,
-        goal_id = ?,
         acceptance_criteria = ?,
         config_json = ?,
         worktree_json = ?,
@@ -206,7 +223,6 @@ class DatabaseTaskRepository implements TaskRepository {
         task.title,
         task.description,
         task.status.name,
-        task.goalId,
         task.acceptanceCriteria,
         _encodeJson(task.configJson),
         _encodeJsonNullable(task.worktreeJson),
@@ -385,20 +401,12 @@ class DatabaseTaskRepository implements TaskRepository {
 
   Task _taskFromJoinedRow(Map<String, Object?> row) {
     final configJson = _decodeJson(row['task_config_json'] as String);
-    final legacyType = row['task_type'] as String;
-    final legacyRefusal = switch (legacyType) {
-      retiredResearchTaskType => TaskLegacyRefusal.securityProfileUndeclared,
-      retiredCodingTaskType when configJson['needsWorktree'] is! bool => TaskLegacyRefusal.worktreeUndeclared,
-      _ => null,
-    };
     return Task(
       id: row['task_id'] as String,
       title: row['task_title'] as String,
       description: row['task_description'] as String,
-      legacyRefusal: legacyRefusal,
       status: TaskStatus.values.byName(row['task_status'] as String),
       version: (row['task_version'] as int?) ?? 1,
-      goalId: row['task_goal_id'] as String?,
       acceptanceCriteria: row['task_acceptance_criteria'] as String?,
       configJson: configJson,
       worktreeJson: _decodeJsonNullable(row['task_worktree_json'] as String?),

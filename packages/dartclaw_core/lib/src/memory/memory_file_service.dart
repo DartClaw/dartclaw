@@ -9,7 +9,6 @@ import 'canonical_memory.dart';
 import 'memory_corpus.dart';
 import 'memory_corpus_service.dart';
 import 'memory_documents.dart';
-import 'memory_entry_parser.dart';
 import 'memory_resource_limits.dart';
 
 /// Manages daily memory logs and bounded reads of workspace memory files.
@@ -25,96 +24,22 @@ class MemoryFileService {
   static const _maxTraversalEntities = MemoryResourceLimits.recursiveFiles * 2 + 1;
   static const _dailyLogEntryTruncated = '\n\n[Daily log record truncated at 512 KiB]\n';
   static const _uuid = Uuid();
-  final String baseDir;
-  final MemoryCorpusService _corpusService;
-  final bool _ownsCorpusService;
-  new({required this.baseDir, MemoryCorpusService? corpusService})
-    : _corpusService = corpusService ?? MemoryCorpusService(workspaceDir: baseDir),
-      _ownsCorpusService = corpusService == null;
+  final MemoryCorpusService corpusService;
 
-  /// Shared canonical corpus authority.
-  MemoryCorpusService get corpusService => _corpusService;
+  new({required this.corpusService});
 
-  /// Appends an entry to the daily log file (`memory/YYYY-MM-DD.md`).
-  Future<void> appendDailyLog(String entry, {MemorySourceRef? source}) {
-    final now = DateTime.now();
-    final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    final path = 'memory/$dateStr.md';
-    if (!_ownsCorpusService) {
-      final canonicalDate = now.toUtc().toIso8601String().substring(0, 10);
-      return _appendCanonicalDailyLog(
-        entry: entry,
-        now: now,
-        date: canonicalDate,
-        path: 'memory/$canonicalDate.md',
-        source: source,
-      );
-    }
-    return _corpusService
-        .updateFiles<int>(
-          paths: [path],
-          prepare: (files) {
-            final bytes = files[path];
-            final existing = bytes == null ? '' : _readBoundedDailyLogBytes(bytes);
-            final boundedEntry = _truncateUtf8(entry, maxDailyLogEntryBytes, _dailyLogEntryTruncated);
-            final content = _appendBoundedDailyLog(existing, '$boundedEntry\n', path);
-            return MemoryCorpusFileMutation(value: 0, writes: {path: utf8.encode(content)});
-          },
-          prepareCanonical: (corpus) {
-            final recorded = now.toUtc();
-            final canonicalDate = recorded.toIso8601String().substring(0, 10);
-            final bounded = _truncateUtf8(entry, maxDailyLogEntryBytes, _dailyLogEntryTruncated).trim();
-            final observation = MemoryObservation(
-              id: _uuid.v4(),
-              recorded: recorded,
-              content: bounded,
-              trustLabel: 'untrusted-user-content',
-              isTruncated: bounded != entry.trim(),
-              provenance: source ?? MemorySourceRef(sourceLocator: 'daily-log'),
-            );
-            final observations = [...corpus.observations];
-            final documentIndex = observations.indexWhere((document) => document.date == canonicalDate);
-            if (documentIndex < 0) {
-              observations.add(MemoryObservationDocument(date: canonicalDate, observations: [observation]));
-            } else {
-              observations[documentIndex] = MemoryObservationDocument(
-                date: canonicalDate,
-                observations: [...observations[documentIndex].observations, observation],
-              );
-            }
-            final replacement = _replaceCorpus(corpus, observations: observations);
-            final projectedBytes = replacement.byteInventory()['memory/$canonicalDate.md']!.length;
-            if (projectedBytes > maxDailyLogFileBytes) {
-              throw MemoryResourceLimitException(
-                role: MemoryRole.observation,
-                locator: 'memory/$canonicalDate.md',
-                observedBytes: projectedBytes,
-                limitBytes: maxDailyLogFileBytes,
-                currentBytes: corpus.byteInventory()['memory/$canonicalDate.md']?.length ?? 0,
-              );
-            }
-            return MemoryCorpusMutation(value: 0, corpus: replacement);
-          },
-          bootstrapCanonical: !_ownsCorpusService,
-        )
-        .then<void>((_) {});
-  }
-
-  Future<void> _appendCanonicalDailyLog({
-    required String entry,
-    required DateTime now,
-    required String date,
-    required String path,
-    required MemorySourceRef? source,
-  }) async {
+  /// Appends an observation to the UTC day's daily log (`memory/YYYY-MM-DD.md`).
+  Future<void> appendDailyLog(String entry, {MemorySourceRef? source}) async {
+    final recorded = DateTime.now().toUtc();
+    final date = recorded.toIso8601String().substring(0, 10);
+    final path = 'memory/$date.md';
     while (true) {
-      final manifest = await _corpusService.manifest();
-      final result = await _corpusService.changeSelected<int>(
+      final manifest = await corpusService.manifest();
+      final result = await corpusService.changeSelected<void>(
         expectedRevision: manifest.collectionRevision,
         include: (role, locator) => role == MemoryRole.observation && locator == path,
         paths: [path],
         prepare: (corpus) {
-          final recorded = now.toUtc();
           final bounded = _truncateUtf8(entry, maxDailyLogEntryBytes, _dailyLogEntryTruncated).trim();
           final observation = MemoryObservation(
             id: _uuid.v4(),
@@ -146,15 +71,12 @@ class MemoryFileService {
               currentBytes: currentBytes,
             );
           }
-          return MemoryCorpusChange(value: 0, replacement: replacement);
+          return MemoryCorpusChange(value: null, replacement: replacement);
         },
       );
       if (!result.wasStale) return;
     }
   }
-
-  /// Disposes write queue. Drains in-flight writes before completing.
-  Future<void> dispose() => _ownsCorpusService ? _corpusService.close() : Future.value();
 
   /// Strips markdown formatting for cleaner lexical indexing.
   static String stripMarkdown(String text) => text
@@ -194,52 +116,6 @@ class MemoryFileService {
       if (remaining.isNotEmpty) chunks.add(remaining);
     }
     return chunks.where((c) => c.isNotEmpty).toList();
-  }
-
-  static CanonicalMemoryCorpus _replaceCorpus(
-    CanonicalMemoryCorpus corpus, {
-    MemoryIndexDocument? index,
-    Iterable<MemoryTopicDocument>? topics,
-    Iterable<MemoryObservationDocument>? observations,
-  }) => CanonicalMemoryCorpus(
-    index: index ?? corpus.index,
-    topics: topics ?? corpus.topics,
-    archive: corpus.archive,
-    observations: observations ?? corpus.observations,
-    learnings: corpus.learnings,
-    errors: corpus.errors,
-    audit: corpus.audit,
-    verbatimMembers: corpus.verbatimMembers,
-  );
-
-  /// Whether appending a new top-level section would enter an unclosed fence.
-  static bool hasUnclosedFence(String text) => findMemoryCategoryInsertion(text.split('\n'), '\u0000').hasUnclosedFence;
-
-  static String _appendBoundedDailyLog(String existing, String entry, String locator) {
-    final combined = '$existing$entry';
-    final projectedBytes = utf8.encode(combined).length;
-    if (projectedBytes > maxDailyLogFileBytes) {
-      throw MemoryResourceLimitException(
-        role: MemoryRole.observation,
-        locator: locator,
-        observedBytes: projectedBytes,
-        limitBytes: maxDailyLogFileBytes,
-        currentBytes: utf8.encode(existing).length,
-      );
-    }
-    return combined;
-  }
-
-  static String _readBoundedDailyLogBytes(List<int> bytes) {
-    if (bytes.length > maxDailyLogFileBytes) {
-      throw MemoryResourceLimitException(
-        role: MemoryRole.observation,
-        locator: 'daily-log partition',
-        observedBytes: bytes.length,
-        limitBytes: maxDailyLogFileBytes,
-      );
-    }
-    return utf8.decode(bytes);
   }
 
   static String _truncateUtf8(String value, int maxBytes, String marker) {

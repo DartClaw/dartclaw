@@ -178,7 +178,7 @@
     <rect class="box" x="28" y="514" width="230" height="56" rx="9"/>
     <text class="name" x="40" y="533">inbound channel message</text>
     <text class="sub" x="40" y="549">non-reserved, while paused</text>
-    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">inbound channel message</tspan> · web chat, tasks and scheduled jobs are not paused, and neither are turns already running</text><text class="p2" x="36" y="702">ChannelManager intercepts before thread binding, rate limiting and the MessageQueue.</text></g>
+    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">inbound channel message</tspan> · web chat, tasks and scheduled jobs are not paused, and neither are turns already running</text><text class="p2" x="36" y="702">ChannelManager intercepts before rate limiting and the MessageQueue.</text></g>
   </g></a>
   <a href="../security-architecture.md#emergency-controls"><g class="n tint k-host" id="pc">
     <rect class="box" x="350" y="444" width="330" height="126" rx="9"/>

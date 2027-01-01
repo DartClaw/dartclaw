@@ -17,7 +17,6 @@ void main() {
   }.entries) {
     test('a ${fault.key.name} fault preserves the prior PostgreSQL index', () async {
       await withPostgresBackend((backend, _) async {
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
         final index = _index(backend);
         await index.replaceAll(_documents('old', 3), userId: 'owner');
         final workspace = Directory.systemTemp.createTempSync('postgres_reconcile_fault_');
@@ -59,7 +58,6 @@ void main() {
 
   test('a clean PostgreSQL rebuild commits rows and all transitions', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final index = _index(backend);
       await index.replaceAll(_documents('old', 3), userId: 'owner');
       final workspace = Directory.systemTemp.createTempSync('postgres_reconcile_clean_');
@@ -96,7 +94,6 @@ void main() {
 
   test('current PostgreSQL evidence validates the live index without rebuilding', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final documents = _documents('current', 2);
       await _index(backend).replaceAll(documents, userId: 'owner');
       final workspace = Directory.systemTemp.createTempSync('postgres_reconcile_current_');

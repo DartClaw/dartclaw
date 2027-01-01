@@ -162,7 +162,6 @@ void main() {
     expect(kgOnly.items, isNotEmpty);
     expect(kgOnly.items.every((item) => item.layer == KnowledgeHubLayer.kg), isTrue);
     expect(noMatch.items, isEmpty);
-    expect(noMatch.totalItems, 0);
   });
 
   test('OC01 lists wiki content without a search query', () async {

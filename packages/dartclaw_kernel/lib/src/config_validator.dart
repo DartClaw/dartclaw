@@ -44,36 +44,17 @@ class ConfigValidator {
   /// 1. Field is known (exists in [ConfigMeta])
   /// 2. Field is writable (not readonly)
   /// 3. The field's declaration, via [FieldConstraints.evaluate]
+  /// 4. Each entry it carries, against the declared [ConfigEntryShape]
+  ///
+  /// `ConfigWriter` merges an [ConfigFieldType.objectMap] value by entry key,
+  /// each named entry replacing the stored one whole, so the entries named here
+  /// are the entries the file ends up with. A null entry deletes that entry and
+  /// is always valid.
   List<ValidationError> validate(Map<String, dynamic> updates, {Map<String, dynamic> currentValues = const {}}) {
     final errors = <ValidationError>[];
 
-    for (final entry in updates.entries) {
-      final path = entry.key;
-      final value = entry.value;
-
-      // 1. Known field?
-      if (!ConfigMeta.isKnown(path)) {
-        errors.add(ValidationError(field: path, message: unknownConfigFieldMessage(path)));
-        continue;
-      }
-
-      final meta = ConfigMeta.fields[path]!;
-
-      // 2. Writable?
-      if (meta.mutability == ConfigMutability.readonly) {
-        errors.add(ValidationError(field: path, message: "Field '$path' is read-only"));
-        continue;
-      }
-
-      // 3. Declared constraints
-      final error = _validateValue(meta, value);
-      if (error != null) {
-        errors.add(error);
-        continue;
-      }
-
-      // 4. Declared entry shape, for the object-valued sections
-      errors.addAll(_validateEntries(meta, value));
+    for (final MapEntry(key: path, :value) in updates.entries) {
+      errors.addAll(_validateField(path, value));
     }
 
     _validateGoogleChatRequirements(updates, currentValues, errors);
@@ -83,6 +64,16 @@ class ConfigValidator {
     _validateTurnLimits(updates, currentValues, errors);
     _validateEmbeddingRequirements(updates, currentValues, errors);
     return errors;
+  }
+
+  List<ValidationError> _validateField(String path, Object? value) {
+    final meta = ConfigMeta.fields[path];
+    if (meta == null) return [ValidationError(field: path, message: unknownConfigFieldMessage(path))];
+    if (meta.mutability == ConfigMutability.readonly) {
+      return [ValidationError(field: path, message: "Field '$path' is read-only")];
+    }
+    final error = _validateValue(meta, value);
+    return error == null ? _validateEntries(meta, value) : [error];
   }
 
   void _validateEmbeddingRequirements(
@@ -322,31 +313,42 @@ class ConfigValidator {
     errors.add(ValidationError(field: field, message: "Field '$field' is required when $requiredByField is true"));
   }
 
-  /// Checks each object entry against the shape the registry declares for it,
-  /// reusing the one constraint evaluator.
+  /// Checks each entry against the shape the registry declares for it: its
+  /// declared keys through the one constraint evaluator, the rest through
+  /// [ConfigEntryShape.undeclaredKeys].
   ///
-  /// Only declared keys are judged. An entry shape does not say whether an entry
-  /// is closed, and several are open on purpose — `ProviderEntry.options`
-  /// absorbs unnamed `providers.<id>` keys, and `dartclaw init` writes some
-  /// itself — so refusing an undeclared key would refuse a config DartClaw
-  /// wrote. What this closes is the other half: a *declared* per-entry key that
-  /// decides placement or posture used to reach the runtime through a map
-  /// nothing inspected, and was caught at the next boot if at all.
+  /// A map key the registry describes as a field of its own, such as
+  /// `projects.localPathAllowlist`, is that field and not an entry, so its own
+  /// tier and constraints decide.
   List<ValidationError> _validateEntries(FieldMeta meta, Object? value) {
     final shape = meta.entry;
-    if (shape == null || value == null) return const [];
+    if (shape == null) return const [];
     return switch (value) {
       Map<Object?, Object?>() => [
-        for (final entry in value.entries) ..._validateEntry(shape, entry.value, '${meta.yamlPath}.${entry.key}'),
+        for (final MapEntry(:key, value: entry) in value.entries)
+          if ('${meta.yamlPath}.$key' case final path)
+            if (ConfigMeta.isKnown(path))
+              ..._validateField(path, entry)
+            else if (entry != null) ...[
+              ..._validateEntry(shape, entry, path),
+              ..._unknownEntryFields(shape, entry, path),
+            ],
       ],
       List<Object?>() => [
         for (final (index, element) in value.indexed)
-          if (meta.type != ConfigFieldType.stringList || element is! String)
+          if (meta.type != ConfigFieldType.stringList || element is! String) ...[
             ..._validateEntry(shape, element, '${meta.yamlPath}[$index]'),
+            ..._unknownEntryFields(shape, element, '${meta.yamlPath}[$index]'),
+          ],
       ],
       _ => const [],
     };
   }
+
+  List<ValidationError> _unknownEntryFields(ConfigEntryShape shape, Object? entry, String path) => [
+    for (final key in shape.undeclaredKeys(entry))
+      ValidationError(field: '$path.$key', message: unknownConfigFieldMessage('$path.$key')),
+  ];
 
   List<ValidationError> _validateEntry(ConfigEntryShape shape, Object? entry, String path) {
     switch (shape) {

@@ -4,7 +4,7 @@ import 'dart:io';
 import '../../../../packages/dartclaw_workflow/test/fixtures/e2e_fixture.dart';
 
 Future<void> main(List<String> args) async {
-  final [provider, dataDir, remote, image, project] = args;
+  final [provider, dataDir, seedDir, remote, image, project] = args;
   final fixture = E2EFixture(provider: provider);
   final rendered = fixture
       .renderProfileYaml(
@@ -16,6 +16,6 @@ Future<void> main(List<String> args) async {
       .replaceAll('__IMAGE__', jsonEncode(image))
       // The go record ships disabled; only the Go fixture's instance enables it.
       .replaceAll('__CONTAINER_REGISTRIES__\n', project == 'go' ? '  registries:\n    go:\n      enabled: true\n' : '');
-  File('$dataDir/dartclaw.yaml').writeAsStringSync(rendered);
-  stdout.writeln(jsonEncode(await fixture.retainWorkflowForInspection(dataDir, 'implement-plan')));
+  File('$seedDir/dartclaw.yaml').writeAsStringSync(rendered);
+  stdout.writeln(jsonEncode(await fixture.retainWorkflowForInspection(seedDir, 'implement-plan')));
 }

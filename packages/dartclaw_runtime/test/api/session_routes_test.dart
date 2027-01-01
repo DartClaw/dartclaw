@@ -123,6 +123,116 @@ void main() {
     }
   });
 
+  test('the current conversation view holds only unsettled work and pending approvals', () async {
+    final session = await sessions.createSession();
+    final base = '/api/sessions/${session.id}/conversation-state';
+    await api.expectJsonObject('GET', base);
+    final at = DateTime.utc(2026);
+    ConversationSubmissionClaim claim(
+      String id,
+      ConversationWorkState state, {
+      SubmissionCommitState commit = SubmissionCommitState.committed,
+      String? queueId,
+      int minute = 0,
+    }) => ConversationSubmissionClaim(
+      submissionId: id,
+      revisionId: 'revision',
+      messageId: 'message-$id',
+      queueId: queueId,
+      payloadDigest: 'sha256:$id',
+      message: 'request $id',
+      commitState: commit,
+      workState: state,
+      createdAt: at,
+      updatedAt: at.add(Duration(minutes: minute)),
+    );
+    ConversationDisplayRecord record(String id, ConversationRecordKind kind, ConversationRecordState state) =>
+        ConversationDisplayRecord(
+          id: id,
+          attemptId: 'attempt',
+          turnId: 'turn',
+          kind: kind,
+          state: state,
+          label: 'Bash',
+          createdAt: at,
+          updatedAt: at,
+        );
+    var state = await sessions.getConversationState(session.id);
+    for (final item in [
+      claim('settled', ConversationWorkState.completed, queueId: 'released'),
+      claim('uncertain', ConversationWorkState.uncertain),
+      claim(
+        'integrity',
+        ConversationWorkState.held,
+        commit: SubmissionCommitState.integrityFailed,
+        queueId: 'integrity-queue',
+      ),
+      claim('waiting', ConversationWorkState.queued, queueId: 'waiting-queue'),
+      claim('latest', ConversationWorkState.failed, minute: 1),
+    ]) {
+      state = state.put(item);
+    }
+    state = state
+        .putRecord(record('tool', ConversationRecordKind.tool, ConversationRecordState.succeeded))
+        .putRecord(record('decided', ConversationRecordKind.approval, ConversationRecordState.approved))
+        .putRecord(record('pending', ConversationRecordKind.approval, ConversationRecordState.pending))
+        .putBranch(
+          ConversationBranchLink(
+            mutationId: 'mutation',
+            kind: ConversationBranchKind.fork,
+            sourceSessionId: session.id,
+            sourceMessageId: 'message-settled',
+            destinationSessionId: 'destination',
+            destinationMessageId: 'copy',
+            createdAt: at,
+          ),
+        );
+    await sessions.updateConversationState(session.id, state);
+    final message = await messages.insertMessage(sessionId: session.id, role: 'assistant', content: 'answer');
+
+    final full = await api.expectJsonObject('GET', base);
+    expect(full.keys, [
+      'session_id',
+      'revision',
+      'submissions',
+      'queue',
+      'records',
+      'branches',
+      'next_context',
+      'effective_context',
+      'activity',
+    ]);
+    final stored = jsonDecode(jsonEncode(state.toJson())) as Map<String, dynamic>;
+    expect(full['submissions'], stored['submissions']);
+    expect(full['records'], stored['records']);
+    expect(full['branches'], stored['branches']);
+    expect((full['queue'] as List).map((item) => (item as Map)['submissionId']), ['settled', 'integrity', 'waiting']);
+    final activity = full['activity'] as Map<String, dynamic>;
+    expect(activity.keys, ['origin', 'ordinary_controls', 'message_id', 'message_cursor', 'turn']);
+    expect((activity['message_id'], activity['message_cursor']), (message.id, message.cursor));
+
+    final current = await api.expectJsonObject('GET', '$base?view=current');
+    bool unsettled(Object? item) => !{'settled', 'latest'}.contains((item! as Map)['submissionId']);
+    expect(
+      current,
+      {
+        ...full,
+        'submissions': (full['submissions'] as List).where(unsettled).toList(),
+        'queue': (full['queue'] as List).where(unsettled).toList(),
+        'records': (full['records'] as List).where((item) => (item as Map)['id'] == 'pending').toList(),
+        'activity': {...activity}
+          ..remove('message_id')
+          ..remove('message_cursor'),
+      }..remove('branches'),
+    );
+    expect(current['submissions'], hasLength(3));
+    expect(current['records'], hasLength(1));
+
+    for (final view in ['', 'full']) {
+      expect(await api.expectJsonErrorCode('GET', '$base?view=$view', status: 400), 'INVALID_INPUT', reason: view);
+    }
+  });
+
   test('steer rejects unavailable and nonordinary capability without side effects', () async {
     final ordinary = await sessions.createSession();
     final ordinaryTurnId = await turns.reserveTurn(ordinary.id);
@@ -1139,40 +1249,36 @@ void main() {
     });
   });
 
+  Request cancelRequest(String sessionId, String turnId) => apiRequest(
+    'POST',
+    '/api/sessions/$sessionId/turns/$turnId/cancel',
+    jsonBody: const {'reason': 'operator_cancel'},
+  );
+
   group('rich composer support endpoints', () {
-    test('POST /turn/stop cancels the active turn through identity-aware cancel', () async {
-      final session = await sessions.createSession();
-      final send = await api.sendSessionMessage(session.id);
-      expect(send.statusCode, 200);
+    test(
+      'POST /turns/<turn_id>/cancel preserves channel and cron admission while cancelling their active turns',
+      () async {
+        for (final type in const [SessionType.channel, SessionType.cron]) {
+          final session = await sessions.createSession(
+            type: type,
+            provider: type == SessionType.cron ? 'claude' : null,
+            channelKey: type == SessionType.channel ? 'signal:owner' : null,
+          );
+          final turnId = await turns.reserveTurn(
+            session.id,
+            isHumanInput: type == SessionType.channel,
+            origin: (channel: type.name, contact: null, group: false),
+          );
 
-      final res = await handler(Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/turn/stop')));
+          final response = await handler(cancelRequest(session.id, turnId));
 
-      expect(res.statusCode, equals(200));
-      expect(turns.isActive(session.id), isFalse);
-    });
-
-    test('POST /turn/stop preserves channel and cron admission while cancelling their active turns', () async {
-      for (final type in const [SessionType.channel, SessionType.cron]) {
-        final session = await sessions.createSession(
-          type: type,
-          provider: type == SessionType.cron ? 'claude' : null,
-          channelKey: type == SessionType.channel ? 'signal:owner' : null,
-        );
-        await turns.reserveTurn(
-          session.id,
-          isHumanInput: type == SessionType.channel,
-          origin: (channel: type.name, contact: null, group: false),
-        );
-
-        final response = await handler(
-          Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/turn/stop')),
-        );
-
-        expect(response.statusCode, 200, reason: type.name);
-        expect(turns.isActive(session.id), isFalse, reason: type.name);
-        expect((await sessions.getConversationState(session.id)).submissions, isEmpty, reason: type.name);
-      }
-    });
+          expect(response.statusCode, 200, reason: type.name);
+          expect(turns.isActive(session.id), isFalse, reason: type.name);
+          expect((await sessions.getConversationState(session.id)).submissions, isEmpty, reason: type.name);
+        }
+      },
+    );
 
     test('accepted attachment cannot be deleted while its submission claim is committing', () async {
       final session = await sessions.createSession();
@@ -1233,29 +1339,6 @@ void main() {
       expect(File(p.join(attachmentDirectory, '${attachment['id']}.data')).existsSync(), isTrue);
       expect(File(p.join(attachmentDirectory, '${attachment['id']}.json')).existsSync(), isTrue);
       expect((await sessions.getConversationState(session.id)).submissions, hasLength(1));
-    });
-
-    test('POST /turn/stop fails closed without admin context', () async {
-      final session = await sessions.createSession();
-      final turnId = await turns.reserveTurn(session.id);
-
-      final res = await rawHandler(Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/turn/stop')));
-
-      expect(res.statusCode, 403);
-      expect(await errorCode(res), 'TURN_CANCEL_FORBIDDEN');
-      expect(turns.activeTurnId(session.id), turnId);
-    });
-
-    test('POST /turn/stop preserves non-cancellable active turn', () async {
-      final session = await sessions.createSession();
-      final turnId = await turns.reserveTurn(session.id);
-      turns.canCancelActiveTurn = false;
-
-      final res = await handler(Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/turn/stop')));
-
-      expect(res.statusCode, 409);
-      expect(await errorCode(res), 'TURN_NOT_CANCELLABLE');
-      expect(turns.activeTurnId(session.id), turnId);
     });
 
     test('GET /turn-status returns waiting snapshot fields', () async {
@@ -1763,7 +1846,7 @@ void main() {
         ),
       );
       expect(send.statusCode, equals(200));
-      final stop = await handler(Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/turn/stop')));
+      final stop = await handler(cancelRequest(session.id, turns.activeTurnId(session.id)!));
       expect(stop.statusCode, 200);
 
       final reset = await handler(Request('POST', Uri.parse('http://localhost/api/sessions/${session.id}/reset')));

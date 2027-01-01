@@ -913,8 +913,7 @@ export default class DcChatController extends Stimulus.Controller {
     const textarea = this.textarea;
     const button = this.sendButton;
     const hasInput = Boolean(textarea && (textarea.value.trim() || this.attachments.length || this.references.length));
-    const richReady = !this.attachments.some((attachment) => attachment.state !== 'ready') &&
-      !(textarea?.value || '').match(/(^|\s)@[\w./:-]+/);
+    const richReady = !this.attachments.some((attachment) => attachment.state !== 'ready');
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     const submittable = hasInput && richReady && online && this.conversationReady && !this.chatRequestPending;
     const canQueue = this.streaming && this.ordinaryControls !== false;
@@ -981,6 +980,7 @@ export default class DcChatController extends Stimulus.Controller {
         return;
       }
       this.chatRequestPending = true;
+      this.closePalettes();
       this.submittedRevisionId = this.draftRevisionId;
       this.submittedDraft = this.currentDraft();
       if (this.submissionIdInput) this.submissionIdInput.value = this.submittedDraft.submissionId;
@@ -1599,15 +1599,20 @@ export default class DcChatController extends Stimulus.Controller {
       });
   }
 
-  maybeOpenReferencePalette() {
+  /// The text after the `@` of the token at the cursor, or null outside one.
+  referenceQuery() {
     const value = this.textarea?.value || '';
     const cursor = this.textarea?.selectionStart || value.length;
     const prefix = value.slice(0, cursor).split(/\s/).pop() || '';
-    if (!prefix.startsWith('@')) {
+    return prefix.startsWith('@') ? prefix.slice(1) : null;
+  }
+
+  maybeOpenReferencePalette() {
+    const query = this.referenceQuery();
+    if (query === null) {
       this.hideReferencePalette();
       return;
     }
-    const query = prefix.slice(1);
     this.loadReferences(query);
   }
 
@@ -1615,13 +1620,12 @@ export default class DcChatController extends Stimulus.Controller {
     if (!this.sessionId) return;
     fetch('/api/sessions/' + encodeURIComponent(this.sessionId) + '/references?q=' + encodeURIComponent(query))
       .then((response) => response.ok ? response.json() : { references: [] })
+      .catch(() => ({ references: [] }))
       .then((payload) => {
+        // The user typed on or sent the message while the lookup ran.
+        if (this.referenceQuery() !== query) return;
         this.filteredReferences = Array.isArray(payload.references) ? payload.references : [];
         this.activeReferenceIndex = 0;
-        this.renderReferencePalette();
-      })
-      .catch(() => {
-        this.filteredReferences = [{ type: 'unresolved', id: query, label: query || 'No match', state: 'unresolved' }];
         this.renderReferencePalette();
       });
   }
@@ -1631,7 +1635,7 @@ export default class DcChatController extends Stimulus.Controller {
     const list = palette?.querySelector('.composer-palette-list');
     if (!palette || !list) return;
     if (this.filteredReferences.length === 0) {
-      list.innerHTML = '<div class="composer-palette-empty">No references found. Keep typing or remove the token.</div>';
+      list.innerHTML = '<div class="composer-palette-empty">No references found. The text is sent as you typed it.</div>';
       palette.hidden = false;
       return;
     }
@@ -1828,7 +1832,7 @@ export default class DcChatController extends Stimulus.Controller {
 
   refreshConversationState() {
     if (!this.sessionId) return Promise.resolve();
-    return fetch('/api/sessions/' + encodeURIComponent(this.sessionId) + '/conversation-state')
+    return fetch('/api/sessions/' + encodeURIComponent(this.sessionId) + '/conversation-state?view=current')
       .then((response) => {
         if (response.status === 401 || response.status === 403) {
           document.body.dispatchEvent(new CustomEvent('dartclaw:authorization-revoked'));
@@ -2563,11 +2567,6 @@ export default class DcChatController extends Stimulus.Controller {
     }
     if (this.attachments.some((attachment) => attachment.state === 'failed')) {
       this.showRecovery('Attachment upload failed. Retry or remove the failed chip.');
-      return false;
-    }
-    const unresolved = (this.textarea?.value || '').match(/(^|\s)@[\w./:-]+/);
-    if (unresolved) {
-      this.showRecovery('Resolve or remove the reference token before sending.');
       return false;
     }
     return true;

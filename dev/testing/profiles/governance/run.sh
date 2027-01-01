@@ -23,44 +23,20 @@ fi
 if [ -n "${DARTCLAW_GOVERNANCE_DATA_DIR:-}" ]; then
   DATA_DIR="${DARTCLAW_GOVERNANCE_DATA_DIR}"
   mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/dartclaw.yaml" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
   trap profile_postgres_stop EXIT
 else
   DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dartclaw-governance-XXXXXX")"
   trap 'profile_postgres_stop; rm -rf "${DATA_DIR}"' EXIT
-  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
 fi
 
 CONFIG="${DATA_DIR}/dartclaw.yaml"
-KV_FILE="${DATA_DIR}/kv.json"
-chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
 profile_postgres_start
+profile_install "${SEED_DIR}" "${DATA_DIR}"
 
 # Seed the current UTC day near the 80% warning threshold so the governance
 # scenario can deterministically trigger a budget warning on the next turn.
-python3 - <<'PY' "$KV_FILE"
-from datetime import datetime, timezone
-import json
-import sys
-from pathlib import Path
-
-kv_path = Path(sys.argv[1])
-now = datetime.now(timezone.utc)
-date_key = f"usage_daily:{now.strftime('%Y-%m-%d')}"
-payload = {
-    date_key: {
-        "value": json.dumps({
-            "total_input_tokens": 4000,
-            "total_output_tokens": 4000,
-            "by_agent": {"main": {"input": 4000, "output": 4000, "turns": 1}},
-        }),
-        "updatedAt": now.isoformat().replace("+00:00", "Z"),
-    }
-}
-kv_path.write_text(json.dumps(payload))
-PY
+profile_seed_tool "${DATA_DIR}" --kv "usage_daily:$(date -u +%Y-%m-%d)={\"total_input_tokens\":4000,\
+\"total_output_tokens\":4000,\"by_agent\":{\"main\":{\"input\":4000,\"output\":4000,\"turns\":1}}}"
 
 cd "${DATA_DIR}"
 

@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:collection/collection.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show EvidenceDrop, PromptJobRunDetails;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -115,6 +118,44 @@ typedef JobPromptResolver = Future<String?> Function();
 /// Neither has a YAML surface.
 class ScheduledJob {
   final String id;
+  final String? configDigest;
+  bool get canRotate => !perFireSession && scheduleType != ScheduleType.once;
+
+  String get sessionKey => SessionKey.cronSession(jobId: sessionJobId);
+  String get sessionJobId => effectiveJobId(id, workspace);
+  static String effectiveJobId(String id, AgentWorkspace? workspace) {
+    return workspace == null ? id : '$id:workspace-${digestWorkspace(workspace)}';
+  }
+
+  static String digestWorkspace(AgentWorkspace binding) =>
+      sha256.convert(utf8.encode('${binding.storagePrincipal}\u0000${binding.directory}')).toString();
+
+  static String digest(Object? value) => sha256.convert(utf8.encode(jsonEncode(value))).toString();
+
+  String get definition =>
+      configDigest ??
+      digest([
+        id,
+        jobType.name,
+        prompt,
+        scheduleType.name,
+        cronExpression?.expression,
+        intervalMinutes,
+        onceAt?.toUtc().toIso8601String(),
+        retryAttempts,
+        retryDelaySeconds,
+        model,
+        effort,
+        allowedTools,
+        taskDefinition?.toJson(),
+        shellDefinition?.command,
+        shellDefinition?.output,
+        workspace?.storagePrincipal,
+        workspace?.directory,
+        destination,
+      ]);
+
+  String get destination => digest([deliveryMode.name, webhookUrl]);
   final String prompt;
   final ScheduleType scheduleType;
   final CronExpression? cronExpression;
@@ -172,6 +213,7 @@ class ScheduledJob {
 
   new({
     required this.id,
+    this.configDigest,
     this.prompt = '',
     required this.scheduleType,
     this.cronExpression,
@@ -290,6 +332,7 @@ class ScheduledJob {
 
     return ScheduledJob(
       id: id,
+      configDigest: digest(config),
       prompt: prompt,
       scheduleType: scheduleType,
       cronExpression: cronExpression,

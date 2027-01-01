@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show InlineProcessEnvironmentPlan, runGit;
 import 'package:dartclaw_runtime/src/workspace/workspace_git_sync.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:test/test.dart';
@@ -363,6 +364,95 @@ void main() {
     });
   });
 
+  group('push to a real bare repository', () {
+    late Directory origin;
+    late Directory other;
+
+    // The developer's own Git config must not decide the outcome, e.g. through push.autoSetupRemote.
+    const isolated = InlineProcessEnvironmentPlan({
+      'GIT_CONFIG_GLOBAL': '/dev/null',
+      'GIT_AUTHOR_NAME': 'Fixture',
+      'GIT_AUTHOR_EMAIL': 'fixture@example.com',
+      'GIT_COMMITTER_NAME': 'Fixture',
+      'GIT_COMMITTER_EMAIL': 'fixture@example.com',
+    });
+
+    Future<String> git(List<String> args, {Directory? at}) async {
+      final result = await runGit(args, workingDirectory: (at ?? tmpDir).path, plan: isolated);
+      if (result.exitCode != 0) fail('git ${args.join(' ')}: ${result.stderr}');
+      return (result.stdout as String).trim();
+    }
+
+    Future<WorkspaceGitSync> startSync() async {
+      final sync = WorkspaceGitSync(
+        workspaceDir: tmpDir.path,
+        commandRunner: (args, {workingDirectory, plan = isolated, noSystemConfig = true}) =>
+            runGit(args, workingDirectory: workingDirectory, plan: isolated, noSystemConfig: noSystemConfig),
+      );
+      await sync.isGitAvailable();
+      await sync.initIfNeeded();
+      return sync;
+    }
+
+    void writeNote(String content) => File('${tmpDir.path}/note.md').writeAsStringSync(content);
+
+    setUp(() async {
+      origin = Directory.systemTemp.createTempSync('git_sync_origin_');
+      other = Directory.systemTemp.createTempSync('git_sync_other_');
+      addTearDown(() => origin.deleteSync(recursive: true));
+      addTearDown(() => other.deleteSync(recursive: true));
+      await git(['init', '-q', '--bare'], at: origin);
+      await git(['init', '-q', '--bare'], at: other);
+      // The setup the guide documents.
+      await git(['init', '-q', '-b', 'notes']);
+      await git(['remote', 'add', 'origin', origin.path]);
+    });
+
+    test('backs up a workspace whose branch has no upstream, then keeps pushing it', () async {
+      final sync = await startSync();
+      writeNote('first');
+      await sync.commitAndPush();
+
+      expect(await git(['show', 'notes:note.md'], at: origin), 'first');
+      expect(await git(['rev-parse', '--abbrev-ref', 'notes@{upstream}']), 'origin/notes');
+
+      writeNote('second');
+      await sync.commitAndPush();
+
+      expect(await git(['show', 'notes:note.md'], at: origin), 'second');
+    });
+
+    test('keeps an upstream the user configured', () async {
+      final sync = await startSync();
+      writeNote('first');
+      await sync.commitAll();
+      await git(['remote', 'add', 'mine', other.path]);
+      await git(['push', '-q', '--set-upstream', 'mine', 'notes']);
+
+      writeNote('second');
+      expect(await sync.commitAll(), isTrue);
+      expect(await sync.push(), isTrue);
+
+      expect(await git(['show', 'notes:note.md'], at: other), 'second');
+      expect(await git(['rev-parse', '--abbrev-ref', 'notes@{upstream}']), 'mine/notes');
+      expect(await git(['branch', '--list'], at: origin), isEmpty);
+    });
+
+    test('keeps a configured upstream whose tracking ref was never fetched', () async {
+      final sync = await startSync();
+      writeNote('first');
+      await sync.commitAll();
+      await git(['remote', 'add', 'mine', other.path]);
+      await git(['config', 'branch.notes.remote', 'mine']);
+      await git(['config', 'branch.notes.merge', 'refs/heads/notes']);
+
+      expect(await sync.push(), isTrue);
+
+      expect(await git(['show', 'notes:note.md'], at: other), 'first');
+      expect(await git(['branch', '--list'], at: origin), isEmpty);
+    });
+  });
+
   group('commitAndPush', () {
     test('commits then pushes', () async {
       runner.setResponse(['--version'], _ok());
@@ -377,7 +467,7 @@ void main() {
       await sync.commitAndPush(); // should not throw
 
       final ops = runner.calls.skip(1).map((c) => c.arguments.first).toList();
-      expect(ops, ['status', 'add', 'commit', 'remote', 'push']);
+      expect(ops, ['status', 'add', 'commit', 'remote', 'symbolic-ref', 'config', 'push']);
     });
 
     test('does not throw on git failure', () async {

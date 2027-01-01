@@ -227,6 +227,22 @@ void main() {
     await controller.close();
   });
 
+  test('bounds the encoded request before opening a connection', () async {
+    final client = RecordingHttpClient();
+    final provider = HttpEmbeddingProvider(
+      endpoint: Uri.parse('https://safe.example/embeddings'),
+      model: 'model',
+      checkNetworkAccess: (_) async {},
+      httpClientFactory: () => client,
+    );
+    addTearDown(provider.dispose);
+    // The UTF-16 input fits. Escaped quotes and UTF-8 bytes exceed one MiB.
+    final item = '測"' * 220000;
+    await expectLater(provider.embedDocuments([item]), throwsA(containsMessage('size limit')));
+    await expectLater(provider.embedQuery(item), throwsA(containsMessage('size limit')));
+    expect(client.requests, isEmpty);
+  });
+
   test('response bytes are capped before JSON decoding', () async {
     final client = RecordingHttpClient(chunks: [List.filled(8 * 1024 * 1024 + 1, 0x20)]);
     final provider = HttpEmbeddingProvider(

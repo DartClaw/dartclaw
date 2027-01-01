@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessLaunchOptions;
 import 'package:test/test.dart';
 
 import 'harness_test_support.dart';
@@ -12,7 +13,10 @@ void main() {
     });
 
     test('inherit_user_settings false passes --setting-sources project before --model', () async {
-      final capturedArgs = await startHarnessAndCaptureArgs(providerOptions: const {'inherit_user_settings': false});
+      final capturedArgs = await startHarnessAndCaptureArgs(
+        providerOptions: const {'inherit_user_settings': false},
+        harnessConfig: const HarnessLaunchOptions(model: 'opus'),
+      );
 
       final settingIdx = capturedArgs.indexOf('--setting-sources');
       final modelIdx = capturedArgs.indexOf('--model');
@@ -20,6 +24,14 @@ void main() {
       expect(modelIdx, isNot(-1));
       expect(settingIdx, lessThan(modelIdx));
       expect(capturedArgs[settingIdx + 1], 'project');
+    });
+
+    test('names a model only when one is configured, so Claude Code picks its own default', () async {
+      expect(await startHarnessAndCaptureArgs(), isNot(contains('--model')));
+      expect(
+        await startHarnessAndCaptureArgs(harnessConfig: const HarnessLaunchOptions(model: 'sonnet')),
+        containsAllInOrder(['--model', 'sonnet']),
+      );
     });
 
     test('--print and --output-format stream-json are also present (baseline)', () async {

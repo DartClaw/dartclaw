@@ -1373,7 +1373,10 @@ class _HeldReadSessionService extends InMemorySessionService {
 
 class _ThrowingTurnStateStore implements TurnStateStore {
   @override
-  Future<void> delete(String sessionId) async => throw StateError('delete failed');
+  bool get requiresReservation => false;
+  @override
+  Future<void> delete(String sessionId, {String? turnId, DateTime? startedAt}) async =>
+      throw StateError('delete failed');
 
   @override
   Future<void> dispose() async {}

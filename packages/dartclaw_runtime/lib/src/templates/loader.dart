@@ -35,7 +35,6 @@ const expectedTemplates = [
   'task_detail',
   'task_timeline',
   'projects',
-  'improvements',
   'workflow_detail',
   'workflow_step_detail',
   'workflow_list',

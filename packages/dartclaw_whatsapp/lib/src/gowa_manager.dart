@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show SidecarProcessManager;
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelClaims, SidecarProcessManager;
 import 'package:logging/logging.dart';
 
 /// Status record returned by [GowaManager.status].
@@ -39,7 +39,7 @@ class GowaManager extends SidecarProcessManager {
   final String? webhookUrl;
   final String osName;
 
-  /// Timeout for standard API calls (sendText, chat presence, status, loginQr, requestPairingCode).
+  /// Timeout for standard API calls (sendText, chat presence, status, loginQr).
   static const _apiTimeout = Duration(seconds: 10);
 
   /// Timeout for media uploads (sendMedia / multipart).
@@ -47,7 +47,7 @@ class GowaManager extends SidecarProcessManager {
 
   /// Regex to extract the WhatsApp JID from GOWA's LOGIN_SUCCESS stderr line.
   ///
-  /// Example: `msg="message received: {LOGIN_SUCCESS Successfully pair with 46725619417:4@s.whatsapp.net <nil>}"`
+  /// Example: `msg="message received: {LOGIN_SUCCESS Successfully pair with 15550100:4@s.whatsapp.net <nil>}"`
   static final _loginSuccessRe = RegExp(r'LOGIN_SUCCESS\b.*?\b(\d[\d]+:\d+@s\.whatsapp\.net)\b');
 
   bool _usingExternalService = false;
@@ -59,7 +59,7 @@ class GowaManager extends SidecarProcessManager {
 
   /// The WhatsApp JID captured from the LOGIN_SUCCESS event, if available.
   ///
-  /// Format: `PHONENUMBER:DEVICE@s.whatsapp.net` (e.g. `46725619417:4@s.whatsapp.net`).
+  /// Format: `PHONENUMBER:DEVICE@s.whatsapp.net` (e.g. `15550100:4@s.whatsapp.net`).
   /// This is the actual paired identity — distinct from [_deviceId] which is
   /// GOWA's internal device UUID.
   String? get pairedJid => _pairedJid;
@@ -155,7 +155,8 @@ class GowaManager extends SidecarProcessManager {
 
   /// Send a text message via GOWA.
   Future<void> sendText(String jid, String text, {bool Function()? canDeliver}) async {
-    await _post('/send/message', {'phone': jid, 'message': text}, canDeliver: canDeliver);
+    final result = await _post('/send/message', {'phone': jid, 'message': text}, canDeliver: canDeliver);
+    if (result['message_id'] case final String id) ChannelClaims.received(id);
   }
 
   /// Starts or stops chat presence for a direct recipient or group.
@@ -225,12 +226,6 @@ class GowaManager extends SidecarProcessManager {
       }
       rethrow;
     }
-  }
-
-  /// Request a pairing code for a phone number.
-  Future<Map<String, dynamic>> requestPairingCode(String phone) async {
-    final encodedPhone = Uri.encodeQueryComponent(phone);
-    return _get('/app/login-with-code?phone=$encodedPhone');
   }
 
   // ---- Health check ----

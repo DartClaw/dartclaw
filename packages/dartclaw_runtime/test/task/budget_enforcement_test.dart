@@ -6,7 +6,6 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryGoalRepository;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -15,7 +14,6 @@ import 'task_executor_test_support.dart';
 void main() {
   late FakeTaskWorker worker;
   late TaskExecutorTestHarness h;
-  late GoalService goals;
   late KvService kvService;
 
   setUp(() async {
@@ -24,12 +22,10 @@ void main() {
       ..outputTokens = 10;
     h = TaskExecutorTestHarness(worker);
     await h.setUp(tempPrefix: 'dartclaw_budget_test_');
-    goals = GoalService(InMemoryGoalRepository());
     kvService = KvService(filePath: p.join(h.tempDir.path, 'kv.json'));
   });
 
   tearDown(() async {
-    await goals.dispose();
     await kvService.dispose();
     await h.tearDown(workerDispose: worker.dispose);
   });
@@ -38,7 +34,6 @@ void main() {
     return TaskExecutor(
       services: TaskExecutorServices(
         tasks: h.tasks,
-        goals: goals,
         sessions: h.sessions,
         messages: h.messages,
         artifactCollector: h.collector,
@@ -274,42 +269,7 @@ void main() {
       expect((await h.tasks.get('task-override'))!.status, TaskStatus.failed);
     });
 
-    test('goal maxTokens used when task has no budget', () async {
-      final eventBus = EventBus();
-      addTearDown(eventBus.dispose);
-      final warningEvents = <BudgetWarningEvent>[];
-      eventBus.on<BudgetWarningEvent>().listen(warningEvents.add);
-
-      final executor = buildExecutor(eventBus: eventBus);
-      addTearDown(executor.stop);
-      worker.responseText = 'Done.';
-
-      // Goal with budget set.
-      await goals.create(id: 'goal-budget', title: 'Budget goal', mission: 'Test', maxTokens: 750);
-
-      final task = await h.tasks.create(
-        id: 'task-goal-budget',
-        title: 'Goal budget task',
-        description: 'Inherits budget from goal.',
-        goalId: 'goal-budget',
-        autoStart: true,
-      );
-
-      final session = await h.sessions.getOrCreateByKey(
-        SessionKey.taskSession(taskId: task.id),
-        type: SessionType.task,
-      );
-      // 640 tokens = ~85% of 750 — above 80% threshold.
-      await seedSessionCost(session.id, totalTokens: 640);
-
-      await executor.pollOnce();
-      await executor.drain();
-
-      expect(warningEvents, hasLength(1));
-      expect(warningEvents[0].limit, 750);
-    });
-
-    test('global config default used when no task or goal budget', () async {
+    test('global config default used when the task has no budget', () async {
       final executor = buildExecutor(budgetConfig: const TaskBudgetConfig(defaultMaxTokens: 1000));
       addTearDown(executor.stop);
       worker.responseText = 'Done.';
@@ -333,7 +293,7 @@ void main() {
       expect((await h.tasks.get('task-config-default'))!.status, TaskStatus.failed);
     });
 
-    test('warns at threshold against global config default when no task or goal budget', () async {
+    test('warns at threshold against global config default when the task has no budget', () async {
       // Regression guard for tasks.budget.default_max_tokens — proves the
       // pre-turn warn path fires when session cost approaches the configured
       // default cap even when the task itself declares no explicit budget.

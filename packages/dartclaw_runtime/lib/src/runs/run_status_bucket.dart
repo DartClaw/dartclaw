@@ -1,6 +1,6 @@
 import 'package:dartclaw_core/dartclaw_core.dart' show PromptJobRun, PromptJobRunStatus, Task, TaskStatus;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowRunSummary;
 
 /// The four status groups the runs list filters by.
 enum RunStatusBucket { running, waitingOnYou, failed, completed }
@@ -12,7 +12,7 @@ enum RunStatusBucket { running, waitingOnYou, failed, completed }
 /// other record type.
 RunStatusBucket? runStatusBucket(Object record) => switch (record) {
   Task(:final status) => _taskBucket(status),
-  WorkflowRun(:final status) => _workflowRunBucket(status),
+  WorkflowRun(:final status) || WorkflowRunSummary(:final status) => _workflowRunBucket(status),
   PromptJobRun(:final status) => _promptJobRunBucket(status),
   _ => throw ArgumentError.value(record, 'record', 'Not a task, workflow run or prompt-job run'),
 };

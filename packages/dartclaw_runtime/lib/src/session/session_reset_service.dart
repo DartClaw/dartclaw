@@ -11,7 +11,7 @@ import '../runtime/channel_agent_binding.dart';
 
 /// Describes the effect that a reset confirmation authorizes.
 String sessionResetConfirmation({required bool archives}) => archives
-    ? 'Archive this conversation and start a fresh session? Saved memory stays. You can only reverse changes while the source chat is active.'
+    ? 'Archive this conversation and start a fresh session? Saved memory stays. You can only reverse its approved changes while this chat is active. Changes waiting for review stay under Memory.'
     : 'Remove the messages, queued work and attachments? This chat keeps its settings. Saved memory stays, but you can no longer reverse its changes from Reviews.';
 
 typedef ChannelResetBinding = ({ChannelAgentBinding? binding, ChannelDmRoute? dmRoute});
@@ -27,6 +27,7 @@ class SessionResetService implements Reconfigurable {
   static final _log = Logger('SessionResetService');
 
   final SessionService _sessions;
+  Future<bool> Function(String key)? canRotateScheduled;
   final MessageService _messages;
   int? _configuredResetHour;
   int _idleTimeoutMinutes;
@@ -95,7 +96,7 @@ class SessionResetService implements Reconfigurable {
     final remaining = Duration(minutes: _idleTimeoutMinutes) - elapsed;
     final timer = Timer(remaining, () {
       _idleTimers.remove(sessionId);
-      unawaited(_onIdleTimeout(sessionId));
+      unawaited(runIdleReset(sessionId));
     });
     _idleTimers[sessionId] = (timer: timer, activity: activity);
   }
@@ -141,19 +142,10 @@ class SessionResetService implements Reconfigurable {
     if (expectedKey != null && expectedKey != key) {
       throw const ConversationMutationException(409, 'RESET_TARGET_CHANGED', 'Conversation route changed');
     }
-    if (expectedRevision != null) {
-      final current = await _sessions.getConversationState(sessionId);
-      if (current.revision != expectedRevision) {
-        throw ConversationMutationException(
-          409,
-          'STALE_CONVERSATION_REVISION',
-          'Conversation changed since this action was shown',
-          current: current,
-        );
-      }
-    }
+    final revision = await _checkRevision(sessionId, expectedRevision);
     if (key == null) {
       await _invalidateContinuity(sessionId);
+      await _checkRevision(sessionId, revision);
       final clear = _clearConversation;
       if (clear == null) {
         await clearConversation(sessions: _sessions, messages: _messages, sessionId: sessionId, now: _clock());
@@ -164,11 +156,24 @@ class SessionResetService implements Reconfigurable {
       if (_channelAdmissions.hasPending(key)) {
         throw const ConversationMutationException(409, 'SESSION_BUSY', 'Cannot reset: turn admission in progress');
       }
-      await _channelAdmissions.run(key, () => _rotate(session, key, command));
+      await _channelAdmissions.run(key, () => _rotate(session, key, command, revision));
     }
     _idleTimers.remove(sessionId)?.timer.cancel();
     return key == null ? sessionId : null;
   });
+
+  Future<int> _checkRevision(String sessionId, int? expectedRevision) async {
+    final current = await _sessions.getConversationState(sessionId);
+    if (expectedRevision != null && current.revision != expectedRevision) {
+      throw ConversationMutationException(
+        409,
+        'STALE_CONVERSATION_REVISION',
+        'Conversation changed since this action was shown',
+        current: current,
+      );
+    }
+    return current.revision;
+  }
 
   Future<void> _invalidateContinuity(String id) async {
     try {
@@ -205,14 +210,35 @@ class SessionResetService implements Reconfigurable {
     return reset;
   }
 
-  Future<void> _rotate(Session session, String key, ChannelMessage? command) async {
+  Future<void> _rotate(Session session, String key, ChannelMessage? command, int revision) async {
     await _requireCurrentKey(session, key);
     await _requireCurrentBinding(session, command);
     await _invalidateContinuity(session.id);
-    final needsArchiveTitle = session.title == null && (await _messages.getMessages(session.id)).isNotEmpty;
+    final needsArchiveTitle =
+        session.title == null && (await _messages.getMessagesPrefix(session.id, count: 1)).isNotEmpty;
+    final archiveTitle = needsArchiveTitle ? 'Session ${session.createdAt.toIso8601String().substring(0, 10)}' : null;
     // Provider teardown may wait while the loaded route is revoked or reconfigured.
     await _requireCurrentKey(session, key);
     final (:binding, :dmRoute) = await _requireCurrentBinding(session, command);
+    try {
+      if (await _sessions.rotateCurrent(
+        session,
+        expectedRevision: revision,
+        dmRoute: dmRoute,
+        archiveTitle: archiveTitle,
+        requireDmEvidence: command == null && dmRoute != null,
+      )) {
+        return;
+      }
+    } on ConversationRevisionMismatch {
+      throw const ConversationMutationException(
+        409,
+        'STALE_CONVERSATION_REVISION',
+        'Conversation changed during reset',
+      );
+    } on StateError {
+      throw const ConversationMutationException(409, 'RESET_TARGET_CHANGED', 'Conversation route changed');
+    }
     await _sessions.updateSessionType(session.id, SessionType.archive);
     if (session.type == SessionType.channel) {
       await getOrCreateChannelSession(_sessions, key, binding, dmRoute: dmRoute);
@@ -226,9 +252,7 @@ class SessionResetService implements Reconfigurable {
         workspace: session.workspace,
       );
     }
-    if (needsArchiveTitle) {
-      await _sessions.updateTitle(session.id, 'Session ${session.createdAt.toIso8601String().substring(0, 10)}');
-    }
+    if (archiveTitle != null) await _sessions.updateTitle(session.id, archiveTitle);
   }
 
   /// Cancels all timers.
@@ -254,7 +278,7 @@ class SessionResetService implements Reconfigurable {
     }
     final delay = next.difference(now);
     _dailyTimer = Timer(delay, () {
-      unawaited(_onDailyReset());
+      unawaited(runDailyReset());
       _scheduleDailyTimer(); // reschedule for next day
     });
     _log.info('Daily reset scheduled for $next (in ${delay.inMinutes} minutes)');
@@ -264,7 +288,17 @@ class SessionResetService implements Reconfigurable {
   /// (archive old, create fresh).
   static const _resettableTypes = {SessionType.main, SessionType.channel, SessionType.cron};
 
-  Future<void> _onDailyReset() async {
+  Future<void> _autoReset(Session session) async {
+    final key = session.channelKey!;
+    if (session.type == SessionType.cron &&
+        (!(await canRotateScheduled?.call(key) ?? false) ||
+            (await _messages.getMessagesPrefix(session.id, count: 1)).isEmpty)) {
+      return;
+    }
+    await resetSession(session.id, expectedKey: key);
+  }
+
+  Future<void> runDailyReset() async {
     _log.info('Daily reset triggered');
     final allSessions = await _sessions.listSessions();
     for (final session in allSessions) {
@@ -273,7 +307,7 @@ class SessionResetService implements Reconfigurable {
         continue;
       }
       try {
-        await resetSession(session.id);
+        await _autoReset(session);
       } catch (e) {
         _log.warning('Failed to reset session ${session.id}: $e');
       }
@@ -289,14 +323,14 @@ class SessionResetService implements Reconfigurable {
     }
   }
 
-  Future<void> _onIdleTimeout(String sessionId) async {
+  Future<void> runIdleReset(String sessionId) async {
     _log.info('Idle timeout for session $sessionId');
     try {
       final session = await _sessions.getSession(sessionId);
       if (session == null || session.channelKey == null || !_resettableTypes.contains(session.type)) {
         return;
       }
-      await resetSession(sessionId);
+      await _autoReset(session);
     } catch (e) {
       _log.warning('Failed to reset idle session $sessionId: $e');
     }

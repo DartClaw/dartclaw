@@ -14,6 +14,8 @@ void main() {
     final tasks = InMemoryTaskRepository();
     final workflowSteps = InMemoryWorkflowStepExecutionRepository();
     final feedback = RecordingReviewFeedbackRepository();
+    expect(TestPostgresInstallation.create, isA<Function>());
+    expect(PostgresWireCut.listen, isA<Function>());
 
     expect(harness.state, WorkerState.idle);
     expect(channel.type, ChannelType.signal);

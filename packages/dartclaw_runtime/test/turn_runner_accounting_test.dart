@@ -131,6 +131,7 @@ void main() {
     ]);
     final outcome = await runner.waitForOutcome(session.id, turnId);
     expect(outcome.status, TurnStatus.failed);
+    expect(outcome.failedBeforeDispatch, isTrue);
     expect(outcome.errorMessage, contains('Accounting persistence failed before provider dispatch'));
     expect(worker.turnCallCount, 0);
     expect(await kvService.get('session_cost:${session.id}'), prior);

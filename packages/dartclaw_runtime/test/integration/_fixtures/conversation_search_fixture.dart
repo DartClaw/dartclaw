@@ -80,7 +80,6 @@ final class ConversationSearchFixture {
           return harness;
         }),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           table == PostgresFtsTable.conversationChunks ? index : InMemoryFullTextIndex(),
       stderrLine: (_) {},

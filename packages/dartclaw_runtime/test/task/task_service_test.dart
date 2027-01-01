@@ -84,13 +84,11 @@ void main() {
         id: 'task-1',
         title: 'Task',
         description: 'Describe the work',
-        goalId: 'goal-1',
         acceptanceCriteria: 'Done',
         configJson: const {'model': 'sonnet'},
         now: DateTime.parse('2026-03-10T10:00:00Z'),
       );
 
-      expect(task.goalId, 'goal-1');
       expect(task.acceptanceCriteria, 'Done');
       expect(task.configJson, isEmpty);
       expect(task.model, 'sonnet');
@@ -607,7 +605,6 @@ void main() {
 Task _task({
   String id = 'task-1',
   TaskStatus status = TaskStatus.draft,
-  String? goalId,
   String? acceptanceCriteria,
   String? sessionId,
   Map<String, dynamic> configJson = const {},
@@ -620,7 +617,6 @@ Task _task({
     title: 'Task title',
     description: 'Describe the work',
     status: status,
-    goalId: goalId,
     acceptanceCriteria: acceptanceCriteria,
     sessionId: sessionId,
     configJson: configJson,

@@ -114,7 +114,7 @@
     <rect class="box" x="24" y="98" width="470" height="72" rx="9"/>
     <text class="name mono-name" x="36" y="121">ActionNode</text>
     <g class="badge"><rect x="430" y="109" width="54" height="16" rx="8"/><text x="457" y="121">LINEAR</text></g>
-    <text class="sub" x="36" y="139">entryGate false: outcome = skipped, StepSkippedEvent,</text>
+    <text class="sub" x="36" y="139">entryGate false: outcome = skipped, log the skip,</text>
     <text class="sub" x="36" y="155">advance; otherwise dispatch one step</text>
     <g class="d"><text class="p1" x="36" y="696"><tspan class="b">ActionNode</tspan> · entryGate is the only gate a step declares; it also guards parallel members, loop-body steps and foreach children</text><text class="p2" x="36" y="716">It is not evaluated on a foreach controller, and a request-changes round bypasses it for the revise step.</text></g>
   </g></a>

@@ -29,18 +29,18 @@ void main() {
 
       const grants = ['file_read'];
       final root = await fixture.step('root');
-      final entry = await WorkflowTurnHistory(
+      Future<List<Map<String, dynamic>>> entry(String turnId) => WorkflowTurnHistory(
         messages: fixture.messages,
         runId: root.workflowRunId,
         allowedTools: grants,
         readOnly: false,
-      ).admit(fixture.sessionId, 'initial workflow request');
+      ).admit(fixture.sessionId, 'initial workflow request', turnId: turnId);
       final work = await drive(
         fixture
             .runner(harness())
             .runStepTurn(
               sessionId: fixture.sessionId,
-              messages: entry,
+              admit: entry,
               directory: fixture.root.path,
               taskId: root.id,
               allowedTools: grants,
@@ -87,12 +87,12 @@ void main() {
       expect((await fixture.steps.getByTaskId(cold.id))?.providerSessionId, isNull);
 
       final blockedTask = await fixture.step('blocked');
-      final blockedEntry = await WorkflowTurnHistory(
+      Future<List<Map<String, dynamic>>> blockedEntry(String turnId) => WorkflowTurnHistory(
         messages: fixture.messages,
         runId: blockedTask.workflowRunId,
         allowedTools: grants,
         readOnly: false,
-      ).admit(fixture.sessionId, 'blocked work request');
+      ).admit(fixture.sessionId, 'blocked work request', turnId: turnId);
       final blocked = await drive(
         fixture
             .runner(
@@ -110,7 +110,7 @@ void main() {
             )
             .runStepTurn(
               sessionId: fixture.sessionId,
-              messages: blockedEntry,
+              admit: blockedEntry,
               directory: fixture.root.path,
               taskId: blockedTask.id,
               allowedTools: grants,

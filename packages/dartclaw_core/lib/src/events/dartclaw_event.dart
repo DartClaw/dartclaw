@@ -2,7 +2,6 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../task/task_status.dart';
 
-part 'agent_execution_events.dart';
 part 'runner_events.dart';
 part 'auth_events.dart';
 part 'compaction_events.dart';
@@ -10,7 +9,6 @@ part 'container_events.dart';
 part 'content_classifier_events.dart';
 part 'credential_events.dart';
 part 'governance_events.dart';
-part 'knowledge_events.dart';
 part 'project_events.dart';
 part 'scheduling_events.dart';
 part 'session_events.dart';

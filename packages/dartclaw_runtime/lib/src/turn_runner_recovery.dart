@@ -214,7 +214,7 @@ extension _TurnRunnerRecovery on TurnRunner {
     }
 
     Future<void> requireCurrentLifetime() async {
-      final current = await sessions.getConversationState(id);
+      final current = await sessions.getDispatchState(id);
       final currentSession = await sessions.getSession(id);
       if (current.clearing ||
           current.lifetime != admission.lifetime ||
@@ -298,6 +298,8 @@ extension _TurnRunnerRecovery on TurnRunner {
   Future<({T value})?> _tryRecoveryStorage<T>(Future<T> Function() readOrWrite) async {
     try {
       return (value: await readOrWrite());
+    } on StorageQueryException {
+      return null;
     } on FileSystemException {
       return null;
     } on FormatException {

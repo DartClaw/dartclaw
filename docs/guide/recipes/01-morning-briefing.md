@@ -110,7 +110,7 @@ The prompt is defined in the `dartclaw.yaml` config above. It instructs the agen
 
 ## Gotchas & Limitations
 
-- **`announce` delivery needs an active channel session**: `delivery: announce` broadcasts the result to the web UI over SSE and routes it to active channel DM sessions (WhatsApp, Signal, Google Chat). If no channel DM session is active, the result is broadcast to the web UI only – job results are also visible via cron session history in the web UI sidebar. Use `delivery: webhook` to POST results to an external endpoint instead
+- **`announce` delivery needs an active channel session**: `delivery: announce` shows a notification on every open web page and sends the result to active channel DM sessions (WhatsApp, Signal, Google Chat, Slack). If nobody is there, the run reads **not delivered** in Runs with **Show background runs** on, and its row opens the briefing. Use `delivery: webhook` to POST results to an external endpoint instead
 - **Timezone is server-local**: The cron expression uses the server's timezone, not the user's. If your server is in UTC but you want 7 AM Berlin time, adjust the expression accordingly
 - **Search agent results go through content-guard**: Web content is filtered before the agent sees it. Some sources may be partially truncated
 - **No state between briefings**: Each cron run is an isolated session. The agent relies on canonical memory tools for continuity, not previous briefing sessions

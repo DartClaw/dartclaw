@@ -26,7 +26,7 @@ class SetupApply {
       '# Drop custom workflow YAMLs in ./.dartclaw/workflows/custom/ to run them by name.\n';
 
   // Commit the config, project checks, and any custom workflow YAMLs; ignore runtime state
-  // (execution checkpoints, sessions, logs, worktrees). runs/ holds per-run execution state,
+  // (execution checkpoints, logs, worktrees). runs/ holds per-run execution state,
   // so it stays ignored even though the surrounding workflows/ tree is allowlisted.
   static const _workflowGitignore =
       '*\n'
@@ -54,7 +54,11 @@ class SetupApply {
   ///
   /// [databaseCredential] names the stored runtime connection `init` just
   /// provisioned; it replaces any `database.url` reference.
-  static Future<List<String>> apply(SetupState state, {String? databaseCredential}) async {
+  static Future<List<String>> apply(
+    SetupState state, {
+    String? databaseCredential,
+    bool configurationOnly = false,
+  }) async {
     final created = <String>[];
 
     final instanceDir = Directory(state.instanceDir);
@@ -265,6 +269,9 @@ class SetupApply {
       created.add('$configPath (updated)');
     }
 
+    // Until doctor publishes the pair, a workspace or log directory would look like an interrupted restore.
+    if (configurationOnly) return created;
+
     if (state.workflowTrack) {
       final gitignore = File(p.join(configFile.parent.path, '.gitignore'));
       if (!gitignore.existsSync()) {
@@ -279,7 +286,6 @@ class SetupApply {
     // --- Workspace scaffold ---
     final workspaceDir = p.join(state.instanceDir, 'workspace');
     Directory(workspaceDir).createSync(recursive: true);
-    Directory(p.join(state.instanceDir, 'sessions')).createSync(recursive: true);
     Directory(p.join(state.instanceDir, 'logs')).createSync(recursive: true);
 
     final existingBehaviorFiles = [

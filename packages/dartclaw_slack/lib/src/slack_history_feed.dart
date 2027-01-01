@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 
+import 'package:crypto/crypto.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show EvidenceDrop, KvService, defaultProcessOutputLimitBytes, secureWriteFile;
 import 'package:logging/logging.dart';
@@ -76,6 +77,19 @@ final class SlackHistoryFeed {
   Future<String> _readChannel(String id, Uri workspace, String botUser, int windowEnd) async {
     final key = 'slack_history_cursor:$id';
     final saved = await _kv.get(key);
+    final hosted = _kv.backend != null;
+    if ((hosted ? await _kv.get('pending:$key') : null) case final pending?) {
+      final name = (jsonDecode(pending) as List)[3] as String;
+      final staging = Directory.fromUri(_inbox.uri.resolve('.evidence-processing/'));
+      if (File.fromUri(_inbox.uri.resolve(name)).existsSync() ||
+          staging.existsSync() &&
+              staging
+                  .listSync(followLinks: false)
+                  .whereType<Directory>()
+                  .any((dir) => File.fromUri(dir.uri.resolve(name)).existsSync())) {
+        return _skip(id, 'awaiting_ingestion');
+      }
+    }
     final previous = saved == null ? windowEnd - _window.inMicroseconds : _timestamp(saved);
     final oldest = previous - _window.inMicroseconds;
     final domains = _config.feedLabelsFor(id).values;
@@ -166,12 +180,20 @@ final class SlackHistoryFeed {
       EvidenceDrop.parse(contents);
       try {
         final folder = await _inbox.create(recursive: true);
+        if (hosted) {
+          await _kv.set(
+            'pending:$key',
+            jsonEncode([saved, cursor, sha256.convert(utf8.encode(contents)).toString(), name]),
+          );
+        }
         await secureWriteFile(File.fromUri(folder.uri.resolve(name)), contents);
       } on FileSystemException {
+        if (hosted) await _kv.delete('pending:$key');
         return _skip(id, 'drop_write_failed');
       }
     }
 
+    if (hosted && records.isNotEmpty) return '$id records=${records.length} drop=$name';
     try {
       await _kv.set(key, cursor);
     } on FileSystemException {

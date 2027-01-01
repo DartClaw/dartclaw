@@ -164,7 +164,7 @@ harness:
     agents:
       goose:
         binary: goose
-        topology: direct
+        runs_unguarded_on_host: true
 ''',
     );
 
@@ -181,7 +181,7 @@ harness:
     agents:
       goose:
         binary: goose
-        topology: direct
+        runs_unguarded_on_host: true
 ''',
         harnessSectionPrimers: const {},
       ),

@@ -151,28 +151,15 @@ final class WorkflowIterationCancelled extends WorkflowFailure {
   String get kind => kindValue;
 }
 
-/// A resumed run's persisted failed slot carries no discriminator this release
-/// recognises, so its promotion-conflict recovery path cannot be reconstructed.
-///
-/// Produced only by iteration restore; keeps the persisted cursor so the failed
-/// run still shows where it stopped.
-final class WorkflowLegacyIterationStateFailure extends WorkflowFailure {
-  static const kindValue = 'legacy-iteration-state';
-
-  const new(super.message);
-
-  @override
-  String get kind => kindValue;
-}
-
 /// Rebuilds a persisted iteration-slot failure from its discriminator.
 ///
-/// Returns null when [kind] is absent or names no variant — a slot written
-/// before the typed vocabulary, or by a later release. Callers fail the resume
-/// rather than restoring such a slot as an ordinary failure.
-WorkflowFailure? workflowFailureFromPersisted(Object? kind, String message) {
+/// Throws a [FormatException] when [kind] names no variant: the slot may be a
+/// promotion conflict, and restoring it as an ordinary failure would make its
+/// dependents permanently undispatchable.
+WorkflowFailure workflowFailureFromPersisted(Object? kind, String message) {
   final build = _failureByKind[kind];
-  return build == null ? null : build(message);
+  if (build == null) throw FormatException('Unknown workflow failure kind "$kind"');
+  return build(message);
 }
 
 /// Every discriminator [workflowFailureFromPersisted] recognises.
@@ -187,7 +174,6 @@ const _failureByKind = <String, WorkflowFailure Function(String)>{
   WorkflowIterationFailure.kindValue: WorkflowIterationFailure.new,
   WorkflowIterationBlockedHold.kindValue: WorkflowIterationBlockedHold.new,
   WorkflowIterationCancelled.kindValue: WorkflowIterationCancelled.new,
-  WorkflowLegacyIterationStateFailure.kindValue: WorkflowLegacyIterationStateFailure.new,
 };
 
 /// Typed reason a workflow step attempt failed, chosen by the host that

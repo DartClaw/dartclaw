@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
-import 'package:dartclaw_runtime/src/turn_runner.dart' show CompactionObservationWriter, TurnRunner;
+import 'package:dartclaw_runtime/src/turn_runner.dart'
+    show CompactionCaptureStatus, CompactionObservationWriter, TurnRunner;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';

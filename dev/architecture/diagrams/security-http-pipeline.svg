@@ -218,8 +218,8 @@
     <text class="sub" x="708" y="285">WhatsApp query secret, Google Chat</text>
     <text class="sub" x="708" y="301">JWT, GitHub and Slack HMAC;</text>
     <text class="sub" x="708" y="317">1 MiB body cap</text>
-    <g class="chip k-neu"><rect x="708" y="328" width="138" height="16" rx="8"/><text x="715" y="340">FailedAuthEvent only</text></g>
-    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">webhooks</tspan> · each route verifies itself, so a new route under /webhook/ must bring its own check</text><text class="p2" x="36" y="688">Slack also checks a 300 s replay window and audits refusals; a failed verification fires FailedAuthEvent but no throttle applies.</text></g>
+    <g class="chip k-neu"><rect x="708" y="328" width="138" height="16" rx="8"/><text x="715" y="340">audited, no limiter</text></g>
+    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">webhooks</tspan> · each route verifies itself, so a new route under /webhook/ must bring its own check</text><text class="p2" x="36" y="688">Slack also checks a 300 s replay window. A failed verification is audited through FailedAuthEvent; no request throttle applies.</text></g>
   </g></a>
   <a href="../security-architecture.md#source-links"><g class="n tint k-sec" id="src">
     <rect class="box" x="696" y="364" width="276" height="88" rx="9"/>

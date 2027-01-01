@@ -1,3 +1,4 @@
+import '../runtime/channel_development_admission.dart';
 import '../web/channel_status.dart';
 import 'layout.dart';
 import 'loader.dart';
@@ -62,6 +63,7 @@ String channelDetailTemplate({
           'signal' =>
             'Set channels.signal.enabled: true in dartclaw.yaml and restart DartClaw. Then pair or register Signal.',
           'google_chat' => 'Configure the Google Chat service account, audience, and webhook; set channels.google_chat.enabled: true in dartclaw.yaml; then restart DartClaw.',
+          'slack' => 'Store the Slack credentials and name them in channels.slack, set channels.slack.enabled: true in dartclaw.yaml, then restart DartClaw.',
           _ => 'Enable this channel in dartclaw.yaml, then restart DartClaw.',
         }
       : null;
@@ -70,6 +72,7 @@ String channelDetailTemplate({
     'whatsapp' => 'Channel access rules, pairing approvals, and session routing.',
     'signal' => 'Access policy, group controls, and conversation scoping for Signal traffic.',
     'google_chat' => 'Access policy, group controls, and session routing for Google Chat.',
+    'slack' => 'Access policy, channel controls, and transport settings for Slack.',
     _ => 'Channel configuration and access controls.',
   };
   final dmCards = _buildModeCards(['pairing', 'allowlist', 'open', 'disabled'], dmAccessMode, _dmModeHelp);
@@ -121,6 +124,8 @@ String channelDetailTemplate({
     'channelAccessAction': '/settings/channels/$channelType/access',
     'dmAllowlistAction': '/settings/channels/$channelType/dm-allowlist',
     'groupAllowlistAction': '/settings/channels/$channelType/group-allowlist',
+    'allowlistChatHint': ChannelDevelopmentAdmission.addedRowHint,
+    'pairingApprovalChoice': ChannelDevelopmentAdmission.approvalChoice,
     'pairingAction': '/settings/channels/$channelType/pairings',
     'dmError': dmError,
     'dmValue': dmValue ?? '',
@@ -148,13 +153,13 @@ String channelDetailTemplate({
 const _dmModeHelp = <String, String>{
   'pairing': 'Unknown senders must request approval before a direct session is opened.',
   'allowlist': 'Only known senders can start direct conversations.',
-  'open': 'Any sender may start a direct conversation.',
+  'open': 'Any sender is let in, but only a listed sender with development access or a restricted agent can chat.',
   'disabled': 'All direct messages are blocked for this channel.',
 };
 
 const _groupModeHelp = <String, String>{
   'allowlist': 'Only approved groups may create or resume conversations.',
-  'open': 'Any group on this channel can reach the agent.',
+  'open': 'Any group is let in, but only a listed group with development access or a restricted agent can chat.',
   'disabled': 'All group conversations are blocked for this channel.',
 };
 

@@ -111,7 +111,7 @@
 - **Suppress binary's built-in tools when providing MCP equivalents.** Add tool names to `disallowedTools` in `HarnessConfig`.
 - **`includeParentEnvironment: false` is load-bearing with an explicit `environment:` map.** `Process.start` otherwise re-inherits the parent env past the sanitized overlay; spawn via `SafeProcess`.
 - **Sanitize git subprocess env, not just the binary.** `.git/config` can route through `core.sshCommand`, hooks, filters, and credential helpers that spawn shell children.
-- **Gating a chat action means gating its MCP tool twin in the same change.** The card gate left `task_review` open via the agent, `/bind` left `task_bind`; make the tool a `ContextualMcpTool` reading `context.turn`.
+- **Gating a chat action means gating its MCP tool twin in the same change.** The card gate left `task_review` open via the agent; make the tool a `ContextualMcpTool` reading `context.turn`.
 - **Collapse whitespace where a one-line report is assembled, not per text source.** A provider error, filename, or OS string the pipeline never authored can otherwise forge a report line.
 
 ## Package Architecture
@@ -134,11 +134,9 @@
 - **Config keys use `google_chat`, not `googlechat`.** Even though `ChannelType.googlechat` omits the underscore. Mismatch → channel wiring silently disappears.
 - **Use `argumentText`, not `message.text`.** `message.text` includes the `@mention` prefix.
 - **`spaces.members.get` uses bare numeric ID, not the `users/` prefix.** Strip `users/` from sender JIDs before constructing member URLs.
-- **`quotedMessageMetadata` and reactions require user OAuth.** `chat.bot` returns 403. When quoting fails with a typing placeholder present, *edit* the placeholder – *deleting* it leaves a permanent tombstone.
-- **Quoting unsupported in unthreaded spaces.** Check `spaceType` against `UNTHREADED_MESSAGES` (`DM`, `GROUP_CHAT`) before building the quote.
+- **`quotedMessageMetadata` and reactions require user OAuth.** `chat.bot` returns 403, so native quoted replies are not offered. *Edit* a typing placeholder – *deleting* it leaves a permanent tombstone.
 - **`CARD_CLICKED` payload is flat `Map<String, String>`, not nested JSON.** `invokedFunction` + flat string parameters.
 - **Slash commands have two event shapes.** `MESSAGE` with `message.slashCommand` AND `APP_COMMAND` with `appCommandMetadata` – write a compatibility parser.
-- **Thread binding endpoints must share the live `ThreadBindingStore` instance.** Per-request reconstruction reads stale file state.
 
 ### Workspace Events / Pub/Sub
 - **Workspace Events scopes differ from Chat API scopes.** Service account auth needs `chat.app.spaces` + `chat.app.memberships`; `chat.bot` is insufficient, and service-account auth is Developer Preview needing one-time admin approval (user OAuth does not).
@@ -161,6 +159,7 @@
 
 ## Workflow Engine
 
+- **An iteration can finish while its checkpoint write fails.** In `foreach_iteration_runner.dart`, stop scheduling siblings on a storage failure, drain those already running and propagate the failure. Recording a controller failure from in-memory progress can otherwise skip uncommitted results on resume.
 - **A copied Git index can run clean filters during `write-tree`.** Disable external filters for both `add` and `write-tree` when previewing an execution-surface candidate. Check the real sweep against the preview tree before delivery.
 - **Strict task-spawn dependencies need a lifecycle-only construction path.** `WorkflowService`'s default constructor requires task-persistence ports; tests that only exercise pause/resume/cancel/list use the explicit lifecycle-only constructor, not fabricated ports.
 - **Validator file splits must preserve diagnostic ordering.** `workflow validate` output order is observable; rule-group moves need the original call sequence in the composer or golden coverage for ordering.

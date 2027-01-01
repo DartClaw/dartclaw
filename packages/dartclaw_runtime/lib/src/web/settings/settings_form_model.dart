@@ -152,6 +152,10 @@ final class SettingsSubmissionRefused implements Exception {
 
 bool _isUnchanged(FieldMeta meta, ResolvedFieldValue current, Object? submitted) {
   if (_sameValue(submitted, current.value)) return true;
+  // The form renders a structured row as its text, so an untouched row comes back as that text.
+  if (meta.type == ConfigFieldType.stringList && current.value is List) {
+    return _sameValue(submitted, [for (final row in current.value as List) '$row']);
+  }
   if (current.isSet && current.value != null) return false;
   return switch (meta.type) {
     ConfigFieldType.bool_ => submitted == false,

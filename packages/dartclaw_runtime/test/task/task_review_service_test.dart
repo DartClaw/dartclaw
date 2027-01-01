@@ -746,6 +746,26 @@ void main() {
       expect(Directory(worktree.path).existsSync(), isTrue);
     });
 
+    test('a user file in the way keeps the task in review and lands once it is moved', () async {
+      final worktree = await reviewWorktree();
+      File(p.join(worktree.path, 'notes.md')).writeAsStringSync('from the task\n');
+      final mine = File(p.join(repo.path, 'notes.md'))..writeAsStringSync('mine\n');
+      Future<ReviewResult> accept() =>
+          reviewService().review('cleanup-task', 'accept', trigger: 'user', resolver: webReviewResolver);
+
+      expect(
+        await accept(),
+        isA<ReviewActionFailed>().having((result) => result.message, 'message', contains('notes.md')),
+      );
+      expect(mine.readAsStringSync(), 'mine\n');
+      expect((await tasks.get('cleanup-task'))!.status, TaskStatus.review);
+      expect(Directory(worktree.path).existsSync(), isTrue);
+
+      mine.renameSync(p.join(repo.path, 'my-notes.md'));
+      expect(await accept(), isA<ReviewSuccess>());
+      expect(mine.readAsStringSync(), 'from the task\n');
+    });
+
     test('keeps an attached branch even when already merged', () async {
       final worktree = await reviewWorktree(attachedBranch: 'wf/integration');
       await git(['merge', '--ff-only', worktree.branch]);

@@ -64,7 +64,6 @@ export 'src/in_memory_task_event_service.dart' show InMemoryTaskEventService;
 export 'src/in_memory_prompt_job_run_repository.dart' show InMemoryPromptJobRunRepository;
 export 'src/in_memory_turn_trace_service.dart' show InMemoryTurnTraceService;
 export 'src/in_memory_full_text_index.dart' show InMemoryFullTextIndex;
-export 'src/in_memory_goal_repository.dart' show InMemoryGoalRepository;
 export 'src/in_memory_index_rebuild_target.dart' show InMemoryIndexRebuildTarget;
 export 'src/in_memory_temporal_knowledge_graph_service.dart' show InMemoryTemporalKnowledgeGraphService;
 export 'src/in_memory_agent_execution_repository.dart' show InMemoryAgentExecutionRepository;
@@ -72,6 +71,8 @@ export 'src/in_memory_execution_repository_transactor.dart' show InMemoryExecuti
 export 'src/in_memory_workflow_step_execution_repository.dart' show InMemoryWorkflowStepExecutionRepository;
 export 'src/prepared_task_backend.dart' show openPreparedTaskBackend;
 export 'src/null_io_sink.dart' show NullIoSink;
+export 'src/postgres_installation_test_helpers.dart' show TestPostgresInstallation;
+export 'src/postgres_wire_test_helpers.dart' show PostgresCut, PostgresWireCut;
 export 'src/recording_message_queue.dart' show RecordingMessageQueue;
 export 'src/recording_review_feedback_repository.dart' show RecordingReviewFeedbackRepository;
 export 'src/test_event_bus.dart' show TestEventBus;

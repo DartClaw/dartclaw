@@ -43,7 +43,8 @@ void schemaContractGroups(ContractBackend Function() current) {
   group('[contract:schema.incompatible_refusal] fail closed', () {
     final mutations = <String, Future<void> Function(ContractSchemaAdapter)>{
       'epoch 0': (schema) => schema.setEpoch(0),
-      'epoch 2': (schema) => schema.setEpoch(2),
+      'epoch 1': (schema) => schema.setEpoch(1),
+      'epoch 3': (schema) => schema.setEpoch(3),
       'absent marker': (schema) => schema.removeMarker(),
       'duplicated marker': (schema) => schema.duplicateMarker(),
       'non-integer marker': (schema) => schema.setTextEpoch(),
@@ -65,14 +66,14 @@ void schemaContractGroups(ContractBackend Function() current) {
   group('[contract:schema.bootstrap_rollback] failed transition', () {
     test('preserves the empty store and a clean retry converges', () async {
       final schema = current().schema;
+      await schema.reset();
+      final empty = await schema.snapshot();
       for (var statement = 1; statement <= schema.bootstrapStatementCount; statement++) {
-        await schema.reset();
-        final empty = await schema.snapshot();
-        await expectLater(schema.prepareWithFailure(statement), throwsA(anything));
+        await expectLater(schema.prepareWithFailure(statement), throwsStateError, reason: 'statement $statement');
         expect(await schema.snapshot(), empty, reason: 'failed statement $statement');
-        await schema.prepare();
-        expect(await schema.snapshot(), isNot(empty));
       }
+      await schema.prepare();
+      expect(await schema.snapshot(), isNot(empty));
     });
   });
 }

@@ -174,10 +174,10 @@
   </g></a>
   <a href="../security-architecture.md#host-owned-provider-mediation"><g class="n line k-host" id="stopped">
     <rect class="box" x="24" y="318" width="190" height="104" rx="9"/>
-    <text class="name" x="36" y="341">ContainerStoppedEvent</text>
-    <text class="sub" x="36" y="359">fired only once the</text>
+    <text class="name" x="36" y="341">released</text>
+    <text class="sub" x="36" y="359">complete only once the</text>
     <text class="sub" x="36" y="375">container is gone</text>
-    <g class="d"><text class="p1" x="36" y="532"><tspan class="b">ContainerStoppedEvent</tspan> · the stopped event is reached only after manager.stop() confirmed removal</text><text class="p2" x="36" y="552">A failed destruction rethrows instead, so no stopped event is emitted for a container that may still exist.</text></g>
+    <g class="d"><text class="p1" x="36" y="532"><tspan class="b">released</tspan> · release completes only after manager.stop() confirmed removal</text><text class="p2" x="36" y="552">A failed destruction rethrows instead, so a container that may still exist is never reported as released.</text></g>
   </g></a>
   <g transform="translate(24,462)">
     <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">acquire step</text>

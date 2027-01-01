@@ -154,9 +154,9 @@
     <rect class="box" x="40" y="446" width="292" height="84" rx="9"/>
     <g class="step"><circle cx="60" cy="468" r="10"/><text x="60" y="472">2</text></g>
     <text class="name" x="78" y="469">keyed, with messages</text>
-    <text class="sub" x="78" y="487">archive, then a fresh session</text>
+    <text class="sub" x="78" y="487">archive and replace the target</text>
     <text class="sub" x="78" y="503">same key and validated execution</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, with messages</tspan> · the old session becomes type archive, titled from its title or its creation date</text><text class="p2" x="36" y="660">The replacement uses the current validated channel binding.</text></g>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, with messages</tspan> · the old session becomes type archive, titled from its title or its creation date</text><text class="p2" x="36" y="660">Epoch 2 checks the active route, revision and binding under the row lock before committing both changes.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-store" id="empty">
     <rect class="box" x="354" y="446" width="292" height="84" rx="9"/>
@@ -164,15 +164,15 @@
     <text class="name" x="392" y="469">keyed, empty</text>
     <text class="sub" x="392" y="487">marked archive, no title written</text>
     <text class="sub" x="392" y="503">then a fresh session, same key</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, empty</tspan> · an archived mapping is stale to the key index, so the empty session is archived rather than reused</text><text class="p2" x="36" y="660">getOrCreateByKey then creates the replacement at once, as for a session with messages.</text></g>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">keyed, empty</tspan> · an archived mapping is stale to the key index, so the empty session is archived rather than reused</text><text class="p2" x="36" y="660">The epoch 2 writer releases the unique key and installs the replacement in one transaction.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-store" id="clear">
     <rect class="box" x="668" y="446" width="292" height="84" rx="9"/>
     <g class="step"><circle cx="688" cy="468" r="10"/><text x="688" y="472">2</text></g>
     <text class="name" x="706" y="469">unkeyed</text>
-    <text class="sub" x="706" y="487">retire claims, files and messages</text>
+    <text class="sub" x="706" y="487">retire claims and originals</text>
     <text class="sub" x="706" y="503">new lifetime, same session ID</text>
-    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">unkeyed</tspan> · user sessions without a channel key are cleared in place</text><text class="p2" x="36" y="660">Advance the lifetime before removing files. Restart finishes an interrupted clear before admitting work.</text></g>
+    <g class="d"><text class="p1" x="36" y="640"><tspan class="b">unkeyed</tspan> · user sessions without a channel key are cleared in place</text><text class="p2" x="36" y="660">Epoch 2 advances the lifetime and retires originals, private rows and lexical hits together.</text></g>
   </g></a>
   <g transform="translate(24,566)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">reset entry</text>

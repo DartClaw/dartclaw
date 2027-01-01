@@ -314,8 +314,10 @@ Future<({ChannelWiring channels, StorageWiring storage})> wireTestChannels(
   ConfigNotifier? configNotifier,
   TaskRepository? taskRepository,
   SourceLinkSharing? sourceLinks,
+  PostgresBackend? preparedBackend,
 }) async {
   final storage = await wireTestStorage(
+    preparedBackend: preparedBackend,
     config: config,
     eventBus: eventBus,
     exitFn: neverExit,
@@ -344,17 +346,11 @@ Future<({ChannelWiring channels, StorageWiring storage})> wireTestChannels(
     sourceLinks: sourceLinks,
   );
   await channels.wire(
-    serverRefGetter: () => throw StateError('no server in this test'),
     turnManagerGetter: turnManagerGetter ?? () => throw StateError('no turn manager in this test'),
     sseBroadcast: SseBroadcast(),
     messageRedactor: messageRedactor,
     healthService:
-        healthService ??
-        HealthService(
-          worker: FakeAgentHarness(),
-          sessionsDir: config.sessionsDir,
-          tasksDir: p.join(config.server.dataDir, 'tasks'),
-        ),
+        healthService ?? HealthService(worker: FakeAgentHarness(), tasksDir: p.join(config.server.dataDir, 'tasks')),
     configNotifier: configNotifier ?? ConfigNotifier(config),
   );
   return (channels: channels, storage: storage);

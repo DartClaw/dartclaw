@@ -4,22 +4,15 @@ import 'package:http/http.dart' as http;
 
 import '../google_chat_rest_client.dart';
 
-typedef GoogleChatSendCallback =
-    Future<({String? messageName, String? threadName, bool usedQuotedMessageMetadata})> Function({
-      required String spaceName,
-      String? text,
-      Map<String, dynamic>? card,
-      String? threadKey,
-      String? threadName,
-      String? quotedMessageName,
-      String? quotedMessageLastUpdateTime,
-      String? textWithoutQuote,
-      bool fallbackOnQuoteFailure,
-    });
+typedef GoogleChatSendCallback = Future<({String? messageName, String? threadName})> Function({
+  required String spaceName,
+  String? text,
+  Map<String, dynamic>? card,
+  String? threadKey,
+  String? threadName,
+});
 
 typedef GoogleChatEditMessageCallback = Future<bool> Function(String messageName, String newText);
-
-typedef GoogleChatDeleteMessageCallback = Future<bool> Function(String messageName);
 
 typedef GoogleChatAddReactionCallback = Future<String?> Function(String messageName, String emoji);
 
@@ -36,16 +29,12 @@ typedef GoogleChatDownloadMediaCallback = Future<List<int>?> Function(String res
 /// Recording [GoogleChatRestClient] fake with configurable operation callbacks.
 class FakeGoogleChatRestClient extends GoogleChatRestClient {
   new({
-    this.quoteFallbackUsesQuotedMessageMetadata = true,
-    this.failQuotedSend = false,
     this.failCard = false,
     this.failEdit = false,
-    this.failDelete = false,
     this.failAddReaction = false,
     this.failRemoveReaction = false,
     this.onSend,
     this.onEditMessage,
-    this.onDeleteMessage,
     this.onAddReaction,
     this.onRemoveReaction,
     this.onGetMemberDisplayName,
@@ -56,17 +45,13 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
     this.onClose,
   }) : super(authClient: _NoopHttpClient());
 
-  bool quoteFallbackUsesQuotedMessageMetadata;
-  bool failQuotedSend;
   bool failCard;
   bool failEdit;
-  bool failDelete;
   bool failAddReaction;
   bool failRemoveReaction;
 
   final GoogleChatSendCallback? onSend;
   final GoogleChatEditMessageCallback? onEditMessage;
-  final GoogleChatDeleteMessageCallback? onDeleteMessage;
   final GoogleChatAddReactionCallback? onAddReaction;
   final GoogleChatRemoveReactionCallback? onRemoveReaction;
   final GoogleChatGetMemberDisplayNameCallback? onGetMemberDisplayName;
@@ -80,23 +65,11 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
   final List<(String, Map<String, dynamic>)> sentCards = [];
   final List<(String, String)> editedMessages = [];
   final List<(String, Map<String, dynamic>, String)> editedCards = [];
-  final List<String> deletedMessages = [];
   final List<(String, String)> addedReactions = [];
   final List<String> removedReactions = [];
   final List<(String, String)> getMemberDisplayNameCalls = [];
   final List<String> getSpaceCalls = [];
   final List<String> downloadMediaCalls = [];
-  final List<
-    ({
-      String spaceName,
-      String text,
-      String? quotedMessageName,
-      String? quotedMessageLastUpdateTime,
-      String? textWithoutQuote,
-    })
-  >
-  quoteFallbackCalls = [];
-
   final Map<String, String?> memberDisplayNames = {};
   final Map<String, ({String name, String? displayName})?> spaces = {};
   final Map<String, List<int>?> downloadedMedia = {};
@@ -104,8 +77,6 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
 
   bool closeCalled = false;
   bool testConnectionCalled = false;
-  String? lastQuotedMessageName;
-  String? lastQuotedMessageLastUpdateTime;
 
   int _messageCounter = 0;
   int _reactionCounter = 0;
@@ -123,100 +94,37 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
   }
 
   @override
-  Future<({String? messageName, String? threadName, bool usedQuotedMessageMetadata})> send({
+  Future<({String? messageName, String? threadName})> send({
     required String spaceName,
     String? text,
     Map<String, dynamic>? card,
     String? threadKey,
     String? threadName,
-    String? quotedMessageName,
-    String? quotedMessageLastUpdateTime,
-    String? textWithoutQuote,
-    bool fallbackOnQuoteFailure = true,
     bool Function()? canDeliver,
     String? privateViewer,
   }) async {
-    if (canDeliver?.call() == false) return (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
-    // A quote on a text send is what distinguishes a quote-fallback send from a
-    // plain one; no production caller quotes a card or a plain send.
-    final isQuoteFallback = card == null && quotedMessageName != null;
-    if (isQuoteFallback) {
-      quoteFallbackCalls.add((
-        spaceName: spaceName,
-        text: text ?? '',
-        quotedMessageName: quotedMessageName,
-        quotedMessageLastUpdateTime: quotedMessageLastUpdateTime,
-        textWithoutQuote: textWithoutQuote,
-      ));
-    } else if (card != null) {
+    if (canDeliver?.call() == false) return (messageName: null, threadName: null);
+    if (card != null) {
       sentCards.add((spaceName, Map<String, dynamic>.from(card)));
-      lastQuotedMessageName = quotedMessageName;
-      lastQuotedMessageLastUpdateTime = quotedMessageLastUpdateTime;
     } else {
       sentMessages.add((spaceName, text ?? ''));
-      lastQuotedMessageName = quotedMessageName;
-      lastQuotedMessageLastUpdateTime = quotedMessageLastUpdateTime;
     }
 
     final callback = onSend;
     if (callback != null) {
-      return callback(
-        spaceName: spaceName,
-        text: text,
-        card: card,
-        threadKey: threadKey,
-        threadName: threadName,
-        quotedMessageName: quotedMessageName,
-        quotedMessageLastUpdateTime: quotedMessageLastUpdateTime,
-        textWithoutQuote: textWithoutQuote,
-        fallbackOnQuoteFailure: fallbackOnQuoteFailure,
-      );
+      return callback(spaceName: spaceName, text: text, card: card, threadKey: threadKey, threadName: threadName);
     }
 
     final assignedThreadName = threadName ?? (threadKey == null ? null : '$spaceName/threads/$threadKey');
 
     if (card != null) {
       if (failCard) {
-        return (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
+        return (messageName: null, threadName: null);
       }
-      return (
-        messageName: _nextMessageName(spaceName, kind: 'card'),
-        threadName: assignedThreadName,
-        usedQuotedMessageMetadata: quotedMessageName != null,
-      );
+      return (messageName: _nextMessageName(spaceName, kind: 'card'), threadName: assignedThreadName);
     }
 
-    if (!isQuoteFallback) {
-      return (
-        messageName: _nextMessageName(spaceName),
-        threadName: assignedThreadName,
-        usedQuotedMessageMetadata: false,
-      );
-    }
-
-    if (failQuotedSend) {
-      if (!fallbackOnQuoteFailure) {
-        return (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
-      }
-      sentMessages.add((spaceName, textWithoutQuote ?? text ?? ''));
-      lastQuotedMessageName = null;
-      lastQuotedMessageLastUpdateTime = null;
-      return (
-        messageName: _nextMessageName(spaceName),
-        threadName: assignedThreadName,
-        usedQuotedMessageMetadata: false,
-      );
-    }
-
-    final usedQuotedMessageMetadata = quoteFallbackUsesQuotedMessageMetadata;
-    lastQuotedMessageName = usedQuotedMessageMetadata ? quotedMessageName : null;
-    lastQuotedMessageLastUpdateTime = usedQuotedMessageMetadata ? quotedMessageLastUpdateTime : null;
-    sentMessages.add((spaceName, usedQuotedMessageMetadata ? (text ?? '') : (textWithoutQuote ?? text ?? '')));
-    return (
-      messageName: _nextMessageName(spaceName),
-      threadName: assignedThreadName,
-      usedQuotedMessageMetadata: usedQuotedMessageMetadata,
-    );
+    return (messageName: _nextMessageName(spaceName), threadName: assignedThreadName);
   }
 
   @override
@@ -240,16 +148,6 @@ class FakeGoogleChatRestClient extends GoogleChatRestClient {
     if (canDeliver?.call() == false) return false;
     editedCards.add((messageName, Map<String, dynamic>.from(card), text));
     return !failEdit;
-  }
-
-  @override
-  Future<bool> deleteMessage(String messageName) async {
-    deletedMessages.add(messageName);
-    final callback = onDeleteMessage;
-    if (callback != null) {
-      return callback(messageName);
-    }
-    return !failDelete;
   }
 
   @override

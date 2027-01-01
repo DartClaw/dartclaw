@@ -13,7 +13,7 @@ import 'package:logging/logging.dart';
 /// this class holds the value and never reacts to config itself. It used to
 /// implement [Reconfigurable] on `workspace.*` and write the field directly,
 /// which silently reverted an ephemeral push toggle and left the value
-/// `GET /api/settings/runtime` reports disagreeing with the one in force.
+/// `GET /api/config` reports disagreeing with the one in force.
 class WorkspaceGitSync {
   static final _log = Logger('WorkspaceGitSync');
 
@@ -135,7 +135,9 @@ class WorkspaceGitSync {
     return true;
   }
 
-  /// Push to origin if remote exists and pushEnabled.
+  /// Push if an origin remote exists and pushEnabled.
+  ///
+  /// A branch without an upstream is pushed to origin and tracks it from then on. A configured upstream is kept.
   Future<bool> push() async {
     if (!_gitAvailable || !pushEnabled) return true;
 
@@ -143,7 +145,9 @@ class WorkspaceGitSync {
     final remote = await _git(['remote', 'get-url', 'origin']);
     if (remote.exitCode != 0) return true; // no remote, skip silently
 
-    final pushResult = await _git(['push']);
+    final pushResult = await _git(
+      await _branchHasUpstream() ? const ['push'] : const ['push', '--set-upstream', 'origin', 'HEAD'],
+    );
     if (pushResult.exitCode != 0) {
       _log.warning('git push failed: ${pushResult.stderr} — will retry next cycle');
       return false;
@@ -151,6 +155,15 @@ class WorkspaceGitSync {
 
     _log.fine('Pushed workspace to origin');
     return true;
+  }
+
+  // Reads the configuration rather than resolving `@{upstream}`, which also fails for an upstream that is configured
+  // but not fetched yet.
+  Future<bool> _branchHasUpstream() async {
+    final branch = await _git(const ['symbolic-ref', '--short', 'HEAD']);
+    if (branch.exitCode != 0) return false;
+    final merge = await _git(['config', '--get', 'branch.${(branch.stdout as String).trim()}.merge']);
+    return merge.exitCode == 0;
   }
 
   /// Combined: commit, then push when a remote is configured and pushing is enabled.

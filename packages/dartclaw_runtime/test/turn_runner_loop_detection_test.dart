@@ -252,6 +252,65 @@ void main() {
     });
   });
 
+  group('TurnRunner — scheduled fires', () {
+    final cron = TurnProvenance.cron(jobId: 'daily');
+
+    Future<void> fire(TurnRunner runner, String sessionId) async {
+      final turnId = await runner.reserveTurn(sessionId, provenance: cron).timeout(const Duration(seconds: 2));
+      runner.executeTurn(sessionId, turnId, []);
+      await runner.waitForCompletion(sessionId).timeout(const Duration(seconds: 2));
+    }
+
+    test('each fire of a recurring job starts a new chain, which later autonomous turns still extend', () async {
+      final loopDetector = LoopDetector(config: loopConfig(maxConsecutiveTurns: 1));
+      final runner = buildRunner(loopDetector: loopDetector, loopAction: LoopAction.abort);
+      final session = await sessions.getOrCreateMainSession();
+      worker.responseText = 'ok';
+
+      for (var i = 0; i < 3; i++) {
+        await fire(runner, session.id);
+      }
+
+      await runner.startTurn(session.id, []).timeout(const Duration(seconds: 2));
+      await runner.waitForCompletion(session.id).timeout(const Duration(seconds: 2));
+      await expectLater(runner.reserveTurn(session.id), throwsA(isA<LoopDetectedException>()));
+    });
+
+    test('token velocity still refuses the next fire', () async {
+      final loopDetector = LoopDetector(config: loopConfig(maxTokensPerMinute: 10));
+      final runner = buildRunner(loopDetector: loopDetector, loopAction: LoopAction.abort);
+      final session = await sessions.getOrCreateMainSession();
+      worker.responseText = 'ok';
+
+      await fire(runner, session.id);
+      loopDetector.recordTokens(session.id, 100);
+
+      await expectLater(
+        runner.reserveTurn(session.id, provenance: cron),
+        throwsA(
+          isA<LoopDetectedException>().having((e) => e.detection.mechanism, 'mechanism', LoopMechanism.tokenVelocity),
+        ),
+      );
+    });
+
+    test('repeated identical tool calls within a fire are still detected', () async {
+      final loopDetector = LoopDetector(config: loopConfig(maxConsecutiveIdenticalToolCalls: 2));
+      final eventBus = EventBus();
+      addTearDown(eventBus.dispose);
+      final mechanisms = <String>[];
+      eventBus.on<LoopDetectedEvent>().listen((event) => mechanisms.add(event.mechanism));
+      final runner = buildRunner(loopDetector: loopDetector, loopAction: LoopAction.abort, eventBus: eventBus);
+      final session = await sessions.getOrCreateMainSession();
+      worker.toolsToEmit.addAll([
+        for (final id in ['id1', 'id2']) ToolUseEvent(toolId: id, toolName: 'bash', input: {'cmd': 'ls'}),
+      ]);
+
+      await fire(runner, session.id);
+
+      expect(mechanisms, [LoopMechanism.toolFingerprint.name]);
+    });
+  });
+
   // ── cleanupTurn in finally ─────────────────────────────────────────────────
 
   group('TurnRunner — cleanupTurn called in finally', () {
@@ -265,13 +324,13 @@ void main() {
 
       // First turn: emit one tool event
       worker.responseText = 'done';
-      worker.toolToEmit = ToolUseEvent(toolId: 'id1', toolName: 'bash', input: {'cmd': 'ls'});
+      worker.toolsToEmit.add(ToolUseEvent(toolId: 'id1', toolName: 'bash', input: {'cmd': 'ls'}));
       final t1 = await runner.startTurn(session.id, []).timeout(const Duration(seconds: 2));
       await runner.waitForCompletion(session.id).timeout(const Duration(seconds: 2));
 
       // After turn cleanup, turn state for t1 should be gone.
       // Second turn with same tool — if cleanup worked, count resets to 1.
-      worker.toolToEmit = ToolUseEvent(toolId: 'id2', toolName: 'bash', input: {'cmd': 'ls'});
+      worker.toolsToEmit.add(ToolUseEvent(toolId: 'id2', toolName: 'bash', input: {'cmd': 'ls'}));
       // This should NOT detect because cleanup erased t1's fingerprint state
       final t2 = await runner.startTurn(session.id, []).timeout(const Duration(seconds: 2));
       await runner.waitForCompletion(session.id).timeout(const Duration(seconds: 2));

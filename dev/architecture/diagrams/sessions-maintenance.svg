@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 774" width="1000" height="774" role="img" aria-labelledby="title desc">
   <title id="title">Session maintenance</title>
-  <desc id="desc">SessionMaintenanceService.run, started by the scheduled session-maintenance job or by dartclaw sessions cleanup, runs up to six stages in order: settle idle conversations, archive stale sessions, archive past the count cap, delete orphaned cron sessions, delete archived sessions over the disk budget, delete artifacts of terminal tasks. Stages 1, 2 and 4 skip protected sessions. In warn mode the run only plans and reports.</desc>
+  <desc id="desc">The scheduled job and CLI both read server sessions in PostgreSQL. They protect active work, apply age and count policies and check outstanding scheduled effects. Only the serving writer applies scheduled changes.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -91,7 +91,7 @@
 
   <text class="kick" x="24" y="32">PIPELINE · SessionMaintenanceService.run</text>
   <text class="title" x="24" y="58">Session maintenance</text>
-  <text class="lede" x="24" y="80">Six stages trim sessions by age, count, size and retention; protected sessions are never touched by the archive and disk stages.</text>
+  <text class="lede" x="24" y="80">The scheduled job and the CLI share PostgreSQL records. Stop the server before enforcing cleanup offline.</text>
 
   <g class="k-host"><rect class="band" x="24" y="262" width="620" height="370" rx="14"/><text class="kick" x="40" y="284">STAGES · IN ORDER</text></g>
 
@@ -107,20 +107,20 @@
     <g class="e main f-s4 t-s5"><path d="M334,564 V574"/></g>
     <g class="e dash bad f-prot t-s1"><path d="M676,374 H630"/><text class="el" x="653" y="366" text-anchor="middle">skips</text></g>
     <g class="e dash bad f-prot t-s2"><path d="M676,430 H630"/><text class="el" x="653" y="422" text-anchor="middle">skips</text></g>
-    <g class="e dash bad f-prot t-s4"><path d="M676,542 H630"/><text class="el" x="653" y="534" text-anchor="middle">skips</text></g>
+
   </g>
 
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="job">
     <rect class="box" x="24" y="104" width="300" height="52" rx="9"/>
     <text class="name mono-name" x="36" y="123">session-maintenance job</text>
     <text class="sub" x="36" y="139">sessions.maintenance.schedule, 0 3 * * *</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">session-maintenance job</tspan> · built-in scheduled job registered in scheduling_wiring.dart; an empty or disabled schedule registers nothing</text><text class="p2" x="36" y="746">It runs every stage, then audit-file cleanup, which is outside the session model.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">session-maintenance job</tspan> · built-in scheduled job registered in scheduling_wiring.dart; an empty or disabled schedule registers nothing</text><text class="p2" x="36" y="746">It plans from server rows and uses the serving lock for enforcement. Guard audit cleanup remains separate.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="cli">
     <rect class="box" x="344" y="104" width="300" height="52" rx="9"/>
     <text class="name mono-name" x="356" y="123">dartclaw sessions cleanup</text>
     <text class="sub" x="356" y="139">--dry-run: warn mode; --enforce: enforce</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">dartclaw sessions cleanup</tspan> · apps/dartclaw_cli cleanup_command.dart</text><text class="p2" x="36" y="746">Passes no inbox or task service, so stages 0 and 5 do not run; active channel keys and cron jobs are derived from config.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">dartclaw sessions cleanup</tspan> · apps/dartclaw_cli cleanup_command.dart</text><text class="p2" x="36" y="746">Previews verify the installation read-only. Enforced runs acquire the serving writer lock before mutation.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n solid k-host" id="run">
     <rect class="box" x="24" y="186" width="600" height="52" rx="9"/>
@@ -132,7 +132,7 @@
     <rect class="box" x="676" y="186" width="300" height="52" rx="9"/>
     <text class="name mono-name" x="688" y="205">MaintenanceReport</text>
     <text class="sub" x="688" y="221">counts, warnings, actions</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">MaintenanceReport</tspan> · sessions archived and deleted, bytes reclaimed, artifacts deleted, warnings, and one MaintenanceAction per session</text><text class="p2" x="36" y="746">Reasons: stale, count_cap, cron_retention, disk_budget, artifact_retention. applied is false in warn mode.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">MaintenanceReport</tspan> · archives, expirations, unlinked artifacts, store inventories and warnings</text><text class="p2" x="36" y="746">Reasons: stale, count_cap, cron_retention, artifact_retention. applied is false in warn mode.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="s0">
     <rect class="box" x="40" y="296" width="588" height="44" rx="9"/>
@@ -164,23 +164,23 @@
     <text class="name" x="78" y="483">cron retention</text>
     <g class="badge"><rect x="564" y="471" width="54" height="16" rx="8"/><text x="591" y="483">DELETE</text></g>
     <text class="sub" x="78" y="499">delete orphaned cron sessions older than cron_retention_hours (24)</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">cron retention</tspan> · deletes cron sessions whose job is no longer configured, once older than the window</text><text class="p2" x="36" y="746">The session type is flipped to user first so the protected-type guard in deleteSession passes.</text></g>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">cron retention</tspan> · deletes cron sessions whose job is no longer configured, once older than the window</text><text class="p2" x="36" y="746">The server rechecks age, route, loaded jobs and outstanding effects atomically before deleting a cron session.</text></g>
   </g></a>
-  <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="s4">
+  <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n line k-neu" id="s4">
     <rect class="box" x="40" y="520" width="588" height="44" rx="9"/>
     <g class="step"><circle cx="60" cy="542.0" r="10"/><text x="60" y="546.0">4</text></g>
-    <text class="name" x="78" y="539">disk budget</text>
-    <g class="badge"><rect x="564" y="527" width="54" height="16" rx="8"/><text x="591" y="539">DELETE</text></g>
-    <text class="sub" x="78" y="555">delete archived sessions oldest first until usage &lt;= 80% of max_disk_mb (0)</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">disk budget</tspan> · deletes archived sessions oldest first until usage is at most 80% of the budget</text><text class="p2" x="36" y="746">Skips protected sessions. Delete retires originals and derived search rows.</text></g>
+    <text class="name" x="78" y="539">Task artifact retention</text>
+    <g class="badge"><rect x="564" y="527" width="54" height="16" rx="8"/><text x="591" y="539">PRUNE</text></g>
+    <text class="sub" x="78" y="555">Protect retries and unresolved effects. Use terminal deletion receipts.</text>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">Task artifact retention</tspan> · Check age, completion and remaining holds.</text><text class="p2" x="36" y="746">Keep unverified folders and independent workspace copies.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-host" id="s5">
     <rect class="box" x="40" y="576" width="588" height="44" rx="9"/>
     <g class="step"><circle cx="60" cy="598.0" r="10"/><text x="60" y="602.0">5</text></g>
-    <text class="name" x="78" y="595">artifact retention</text>
-    <g class="badge"><rect x="564" y="583" width="54" height="16" rx="8"/><text x="591" y="595">DELETE</text></g>
-    <text class="sub" x="78" y="611">delete artifacts of terminal tasks past artifact_retention_days; scheduled only</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">artifact retention</tspan> · deletes artifacts of terminal tasks older than tasks.artifact_retention_days</text><text class="p2" x="36" y="746">Needs taskService and dataDir, which the CLI does not pass; outside the session model.</text></g>
+    <text class="name" x="78" y="595">Attachment cleanup and store inventory</text>
+    <g class="badge"><rect x="564" y="583" width="54" height="16" rx="8"/><text x="591" y="595">CHECK</text></g>
+    <text class="sub" x="78" y="611">Verify removal of retired bytes and report the remaining copies.</text>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">Attachment cleanup and store inventory</tspan> · reports confirmed removals separately from plans and held operations.</text><text class="p2" x="36" y="746">Shared files stay linked. Verify independently retained copies and backup expiry separately.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionmaintenanceservice"><g class="n tint k-sec" id="prot">
     <rect class="box" x="676" y="350" width="300" height="200" rx="9"/>
@@ -189,8 +189,8 @@
     <text class="sub" x="688" y="407">task sessions</text>
     <text class="sub" x="688" y="423">any session with an active turn</text>
     <text class="sub" x="688" y="439">channel sessions whose key is active</text>
-    <text class="sub" x="688" y="455">cron sessions whose job is active</text>
-    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">protected sessions</tspan> · _isProtected in session_maintenance_service.dart; stages 1, 2 and 4 skip these</text><text class="p2" x="36" y="746">The scheduled job treats every channel session key as active whenever a channel is registered; the CLI does so when a channel is enabled in config.</text></g>
+    <text class="sub" x="688" y="455">loaded jobs and unsettled cron fires</text>
+    <g class="d"><text class="p1" x="36" y="726"><tspan class="b">protected sessions</tspan> · SessionMaintenanceService in session_maintenance_service.dart; stages 1 and 2 skip these</text><text class="p2" x="36" y="746">The scheduled job checks registered channels. The CLI checks enabled channels in the configuration.</text></g>
   </g></a>
   <g transform="translate(24,652)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">entry point</text>

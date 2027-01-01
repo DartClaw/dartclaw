@@ -41,9 +41,13 @@ final class TaskConfigView {
     return trimmed;
   }
 
+  /// Whether this task's own review mode accepts a worktree, whose changes only the accept path delivers. A workflow
+  /// delivers its children's worktrees itself.
+  bool get autoAcceptsThroughReview => reviewMode == 'auto-accept' && needsWorktree && !isWorkflowOrchestrated;
+
   TaskStatus get postCompletionStatus {
     return switch (reviewMode) {
-      'auto-accept' => TaskStatus.accepted,
+      'auto-accept' => autoAcceptsThroughReview ? TaskStatus.review : TaskStatus.accepted,
       'mandatory' => TaskStatus.review,
       'worktree-only' => needsWorktree ? TaskStatus.review : TaskStatus.accepted,
       _ => TaskStatus.review,

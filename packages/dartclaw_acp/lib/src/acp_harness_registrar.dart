@@ -6,10 +6,8 @@ import 'package:logging/logging.dart';
 
 import 'acp_config.dart';
 import 'acp_config_parser.dart';
-import 'acp_container_admission.dart';
 import 'acp_harness_registration.dart';
 import 'acp_reverse_call_handlers.dart';
-import 'acp_target_validation.dart';
 
 final _log = Logger('AcpHarnessRegistrar');
 
@@ -23,19 +21,16 @@ final _log = Logger('AcpHarnessRegistrar');
 /// Two postures ride on this class and are enforced here rather than at the
 /// harness:
 ///
-/// - **Host-only, fail-closed.** [declare] refuses the whole assembly when any
-///   registration requires a container boundary DartClaw cannot mediate. It
-///   never downgrades one to host execution.
+/// - **Host-only, acknowledged.** Nothing DartClaw owns confines an ACP agent,
+///   so both [declare] and [activate] refuse the whole assembly when any
+///   registration lacks `runs_unguarded_on_host: true`.
 /// - **Credential isolation.** [HarnessRegistration.credentialOverlayFor]
 ///   presents only the API key the registration's own `credential:` names, so
 ///   no lane can resolve an ACP binary and then overlay a DartClaw-managed
 ///   provider credential onto it.
-///
-/// A registration's container profile is `harness.acp.agents.<id>.container_profile`
-/// and nothing else — there is no code-declared default here that could outrank
-/// what the operator configured.
 final class AcpHarnessRegistrar implements HarnessRegistrar {
   static const _builtInProviderIds = {'claude', 'codex'};
+  static const _supportedProviderIds = {'goose', 'vibe'};
 
   /// Creates a registrar, optionally reporting reverse-call decisions to
   /// [reverseCallAudit] instead of this package's own `fine` log.
@@ -49,12 +44,6 @@ final class AcpHarnessRegistrar implements HarnessRegistrar {
   @override
   HarnessRegistration declare(DartclawConfig config) {
     final agents = _normalizedAgents(config);
-    final requirementErrors = [
-      for (final entry in agents.entries) ?acpContainerRequirementError(entry.key, entry.value),
-    ];
-    if (requirementErrors.isNotEmpty) {
-      throw StateError(requirementErrors.join('\n'));
-    }
     return _registration(
       config: config,
       entries: {
@@ -77,16 +66,21 @@ final class AcpHarnessRegistrar implements HarnessRegistrar {
   @override
   Future<HarnessRegistration> activate(DartclawConfig config, HarnessFactory factory) async {
     final agents = _normalizedAgents(config);
-    final results = await _validateConfiguredTargets(config, agents);
-    for (final entry in agents.entries) {
-      if (results[entry.key]?.status != AcpTargetValidationStatus.passed) continue;
-      factory.registerAcpAgent(entry.key, entry.value, reverseCallAudit: _reverseCallAudit ?? _logReverseCall);
+    final startable = <String>{};
+    for (final MapEntry(key: providerId, value: agent) in agents.entries) {
+      if (!await _canStart(providerId, agent)) continue;
+      startable.add(providerId);
+      factory.registerAcpAgent(providerId, agent, reverseCallAudit: _reverseCallAudit ?? _logReverseCall);
     }
     return _registration(
       config: config,
       entries: {
         for (final entry in agents.entries)
-          entry.key: _refinedEntry(config, entry.key, entry.value, results[entry.key]),
+          entry.key: ProviderEntry(
+            executable: entry.value.binary,
+            poolSize: startable.contains(entry.key) ? config.providers[entry.key]?.poolSize ?? 0 : 0,
+            options: const {'credentials_required': false},
+          ),
       },
     );
   }
@@ -96,23 +90,23 @@ final class AcpHarnessRegistrar implements HarnessRegistrar {
     required Map<String, ProviderEntry> entries,
     List<String> toolPolicyWarnings = const [],
   }) {
-    // Both lookups resolve through `AcpConfig.operator []` rather than the
-    // normalized map above, so a post-normalization collision raises there
-    // instead of silently answering for one of the two colliding agents.
+    // Resolves through `AcpConfig.operator []` rather than the normalized map,
+    // so a post-normalization collision raises instead of silently answering
+    // for one of the two colliding agents.
     final acp = acpConfigFor(config);
     return HarnessRegistration(
       providerEntries: entries,
-      containerProfileFor: (providerId) => acpDeclaredContainerProfileFor(config, providerId),
       credentialOverlayFor: (providerId, environment) =>
           overlayAcpCredential(environment: environment, credentials: config.credentials, agent: acp[providerId]),
       toolPolicyWarnings: toolPolicyWarnings,
     );
   }
 
-  /// The registrations keyed by canonical provider identity.
+  /// The admissible registrations keyed by canonical provider identity.
   ///
   /// Raises rather than picking a winner when two configured ids normalize to
-  /// the same identity.
+  /// the same identity, and when any registration claims a built-in id or lacks
+  /// the host acknowledgement.
   Map<String, AcpAgentConfig> _normalizedAgents(DartclawConfig config) {
     final agents = ProviderIdentity.normalizeKeys(acpConfigFor(config).agents, subject: 'Configured ACP provider IDs');
     final reserved = agents.keys.where(_builtInProviderIds.contains).toList(growable: false);
@@ -121,64 +115,41 @@ final class AcpHarnessRegistrar implements HarnessRegistrar {
         reserved.map((providerId) => 'Invalid harness.acp.agents.$providerId: provider ID is built in').join('\n'),
       );
     }
+    final unacknowledged = agents.keys.where((providerId) => !agents[providerId]!.runsUnguardedOnHost);
+    if (unacknowledged.isNotEmpty) {
+      throw StateError(unacknowledged.map(_unacknowledgedMessage).join('\n'));
+    }
     return agents;
   }
 
-  ProviderEntry _refinedEntry(
-    DartclawConfig config,
-    String providerId,
-    AcpAgentConfig agent,
-    AcpTargetValidationResult? validation,
-  ) {
-    final validationJson = validation?.toJson();
-    return ProviderEntry(
-      executable: agent.binary,
-      poolSize: validation?.status == AcpTargetValidationStatus.passed
-          ? config.providers[providerId]?.poolSize ?? 0
-          : 0,
-      options: {
-        'credentials_required': false,
-        ...validationJson == null ? const <String, dynamic>{} : {'registration_validation_result': validationJson},
-        if (validationJson != null) 'registration_validation_owned': true,
-      },
-    );
+  static String _unacknowledgedMessage(String providerId) {
+    final path = 'harness.acp.agents.$providerId';
+    return 'Refusing to start ACP agent "$providerId": $path.runs_unguarded_on_host is not true. '
+        '"$providerId" runs directly on this host as the user running DartClaw. It can read or write any file that '
+        'user can, run any command and use the network. No container confines it, and DartClaw guards check only the '
+        'file and permission requests it chooses to send to DartClaw. To accept this, set '
+        '$path.runs_unguarded_on_host: true. Otherwise remove $path.';
   }
 
-  Future<Map<String, AcpTargetValidationResult>> _validateConfiguredTargets(
-    DartclawConfig config,
-    Map<String, AcpAgentConfig> agents,
-  ) async {
-    if (agents.isEmpty) {
-      return const {};
-    }
-    const validator = AcpTargetValidator();
-    final defaultProviderId = ProviderIdentity.normalize(config.agent.provider);
-    final capabilityFlags = AcpReverseCallHandlers().capabilityFlags;
-    final advertisedCapabilities = {
-      if (capabilityFlags['readTextFile'] == true || capabilityFlags['writeTextFile'] == true) 'fs',
-      if (capabilityFlags['terminal'] == true) 'terminal',
-    };
-    final results = await validator.validateConfiguredTargets(
-      agents: agents,
-      commandProbe: Process.run,
-      advertisedCapabilities: {for (final providerId in agents.keys) providerId: advertisedCapabilities},
-      requiredTargets: agents.entries
-          .where((entry) => entry.key == defaultProviderId || entry.value.requiresGuardMediation)
-          .map((entry) => entry.key)
-          .toSet(),
-    );
-    final failures = results.entries.where(
-      (entry) =>
-          entry.value.status == AcpTargetValidationStatus.failed && agents[entry.key]?.requiresGuardMediation == true,
-    );
-    if (failures.isNotEmpty) {
-      throw StateError(
-        failures
-            .map((entry) => 'Invalid harness.acp.agents.${entry.key}: ${entry.value.message ?? entry.value.errorCode}')
-            .join('\n'),
+  /// Whether [agent] is a supported target whose binary answers `--version`.
+  ///
+  /// An agent that cannot start is left unregistered, so an uninstalled
+  /// optional agent does not stop the others.
+  static Future<bool> _canStart(String providerId, AcpAgentConfig agent) async {
+    if (!_supportedProviderIds.contains(providerId)) {
+      _log.warning(
+        'ACP agent "$providerId" is unavailable: supported harness.acp.agents IDs are '
+        '${_supportedProviderIds.join(' and ')}',
       );
+      return false;
     }
-    return results;
+    try {
+      if ((await Process.run(agent.binary, const ['--version'])).exitCode == 0) return true;
+    } on ProcessException {
+      // Reported below with the non-zero exit.
+    }
+    _log.warning('ACP agent "$providerId" is unavailable: "${agent.binary} --version" did not succeed');
+    return false;
   }
 
   static void _logReverseCall(AcpReverseCallAuditEvent event) {
@@ -189,23 +160,12 @@ final class AcpHarnessRegistrar implements HarnessRegistrar {
   }
 }
 
-/// Returns the container profile an ACP registration declares for [providerId].
-///
-/// This is the ACP-owned mapping injected into `ExecutionPolicyResolver`; the
-/// runtime stays free of ACP types and profile-name knowledge.
-String? acpDeclaredContainerProfileFor(DartclawConfig config, String providerId) =>
-    switch (acpConfigFor(config)[providerId]?.containerProfile) {
-      AcpContainerProfile.restricted => 'restricted',
-      AcpContainerProfile.workspace => 'workspace',
-      null => null,
-    };
-
 /// The spawn environment an ACP registration presents, given [environment].
 ///
-/// An agent's `model_provider` selects no credential, so `credential:` is the
-/// one injection path — and it can only carry an API-key entry whose YAML
-/// captured a `${VAR}` reference to present it under. Config load warns about
-/// every other shape and drops the reference, so this then overlays nothing.
+/// `credential:` is the one injection path, and it can only carry an API-key
+/// entry whose YAML captured a `${VAR}` reference to present it under. Config
+/// load warns about every other shape and drops the reference, so this then
+/// overlays nothing.
 Map<String, String> overlayAcpCredential({
   required Map<String, String> environment,
   required CredentialsConfig credentials,

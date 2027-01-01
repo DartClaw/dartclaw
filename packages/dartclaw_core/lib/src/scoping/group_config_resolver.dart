@@ -35,6 +35,10 @@ class GroupConfigResolver {
     if (_dms[key]?.development == true) _dms.remove(key);
   }
 
+  /// Loads the development row an administrator approved for a newly paired DM peer.
+  void grantDmDevelopment(ChannelType channelType, String peerId) =>
+      _dms[(channelType, peerId)] = GroupEntry(id: peerId, development: true);
+
   /// Whether any loaded row has a domain restriction, including an empty set.
   bool get hasRowsWithDomains =>
       _groups.values.any((row) => row.domains != null) || _dms.values.any((row) => row.domains != null);

@@ -524,51 +524,6 @@ void main() {
       expect(body['childTaskIds'], isA<List<dynamic>>());
     });
 
-    test('carries a completed improvement run\'s report under contextJson._improvement', () async {
-      const report = {
-        'repeated': false,
-        'raised': [
-          {'proposal_id': 'p1', 'published': 'patch_draft', 'draft_reason': 'held_path'},
-        ],
-        'held_back': [
-          {'pattern': 'flaky retries', 'count': 2},
-        ],
-        'duplicates': <Object?>[],
-        'refused': [
-          {'index': 3, 'reason': 'path_not_allowed', 'detail': 'lib/main.dart'},
-        ],
-      };
-      workflows.getResult = _makeRun(status: WorkflowRunStatus.completed, contextJson: const {'_improvement': report});
-
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/runs/run-001')));
-
-      expect(response.statusCode, 200);
-      expect((decodeObject(await response.readAsString())['contextJson'] as Map)['_improvement'], report);
-    });
-
-    test('run detail carries the review evidence keys', () async {
-      const evidence = {
-        'review.reviewed_revision': '0123456789abcdef0123456789abcdef01234567',
-        'git.final_revision': 'fedcba9876543210fedcba9876543210fedcba98',
-        'plan-review.review_report_path': '/artifacts/plan-review/review_report.md',
-        'architecture-review.review_report_path': '/artifacts/architecture-review/review_report.md',
-        'plan-review.findings_count': 4,
-        'plan-review.gating_findings_count': 2,
-        'architecture-review.findings_count': 7,
-        'architecture-review.gating_findings_count': 1,
-      };
-      workflows.getResult = _makeRun(
-        status: WorkflowRunStatus.failed,
-        definitionName: 'implement-plan',
-        contextJson: const {'data': evidence},
-      );
-
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/workflows/runs/run-001')));
-
-      expect(response.statusCode, 200);
-      expect((decodeObject(await response.readAsString())['contextJson'] as Map)['data'], evidence);
-    });
-
     test('returns 404 for non-existent run', () async {
       workflows.getResult = null;
 

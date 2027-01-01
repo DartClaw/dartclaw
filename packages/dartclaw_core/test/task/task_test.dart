@@ -15,7 +15,6 @@ void main() {
       title: 'Write task model',
       description: 'Implement the task domain model',
       status: status,
-      goalId: 'goal-1',
       acceptanceCriteria: 'Tests pass',
       sessionId: 'session-1',
       configJson: configJson,
@@ -27,16 +26,15 @@ void main() {
   }
 
   group('origin', () {
-    test('a 0.28.1 chat origin reads as its channel surface with recipient, session key and sender', () {
+    test('a stored chat origin reads back with its surface, recipient, session key and sender', () {
       final task = createTask(
         configJson: const {
           'origin': {
+            'surface': 'googlechat',
             'channelType': 'googlechat',
             'sessionKey': 'agent:main:group:googlechat:spaces%2FAAA',
             'recipientId': 'spaces/AAA',
-            'contactId': 'users/42',
             'senderId': 'users/42',
-            'senderDisplayName': 'Ada',
           },
         },
       );
@@ -62,6 +60,9 @@ void main() {
           'origin': {'recipientId': 'spaces/AAA'},
         },
         const {
+          'origin': {'channelType': 'slack', 'sessionKey': 'agent:main:dm:slack:x', 'recipientId': 'x'},
+        },
+        const {
           'origin': {'surface': 'carrier-pigeon'},
         },
         const {
@@ -72,14 +73,18 @@ void main() {
       }
     });
 
-    test('a 0.28.1 origin naming no ChannelType keeps that name for provenance to refuse', () {
+    test('an origin whose channelType names no ChannelType keeps that name for provenance to refuse', () {
       final origin = createTask(
         configJson: const {
-          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:bogus:x', 'recipientId': 'x'},
+          'origin': {
+            'surface': 'slack',
+            'channelType': 'bogus',
+            'sessionKey': 'agent:main:dm:bogus:x',
+            'recipientId': 'x',
+          },
         },
       ).origin;
 
-      expect(origin.surface, 'bogus');
       expect(origin.channelType, 'bogus');
       expect(origin.chat, isNotNull);
     });
@@ -118,25 +123,6 @@ void main() {
         expect(updated.configJson, {'pushBackCount': 1});
       });
 
-      test('preserves a repository-derived legacy refusal', () {
-        final task = Task(
-          id: 'legacy',
-          title: 'Legacy task',
-          description: 'Persisted before upgrade',
-          legacyRefusal: TaskLegacyRefusal.securityProfileUndeclared,
-          createdAt: DateTime.parse('2026-03-10T10:00:00Z'),
-        );
-
-        final updated = task.copyWith(title: 'Updated');
-
-        expect(updated.legacyRefusal, TaskLegacyRefusal.securityProfileUndeclared);
-        expect(updated.toJson(), isNot(contains('legacyRefusal')));
-        expect(
-          Task.fromJson({...updated.toJson(), 'legacyRefusal': 'securityProfileUndeclared'}).legacyRefusal,
-          isNull,
-        );
-      });
-
       test('can clear nullable fields', () {
         final task = createTask(
           worktreeJson: const {'path': '/tmp/worktree'},
@@ -144,7 +130,6 @@ void main() {
           completedAt: DateTime.parse('2026-03-10T10:15:00Z'),
         );
         final updated = task.copyWith(
-          goalId: null,
           acceptanceCriteria: null,
           sessionId: null,
           worktreeJson: null,
@@ -152,7 +137,6 @@ void main() {
           completedAt: null,
         );
 
-        expect(updated.goalId, isNull);
         expect(updated.acceptanceCriteria, isNull);
         expect(updated.sessionId, isNull);
         expect(updated.worktreeJson, isNull);
@@ -354,7 +338,6 @@ void main() {
         );
         final json = task.toJson();
 
-        expect(json.containsKey('goalId'), isFalse);
         expect(json.containsKey('acceptanceCriteria'), isFalse);
         expect(json.containsKey('agentExecution'), isFalse);
         expect(json.containsKey('worktreeJson'), isFalse);

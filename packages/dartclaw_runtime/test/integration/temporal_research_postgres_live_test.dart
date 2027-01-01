@@ -16,6 +16,7 @@ import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_turn_attachments.dart';
 import 'package:dartclaw_runtime/src/turn_runner.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show TestPostgresInstallation;
 import 'package:test/test.dart';
 
 import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
@@ -28,9 +29,92 @@ final _eng = DomainLabels.parse(['eng'], field: 'domains');
 final _hidden = DomainLabels.parse(['sales'], field: 'domains');
 
 void main() {
+  test('restored correction keeps original intervals and proposal attribution', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final owner = await fixture.open(initialize: true);
+    final graph = TemporalKnowledgeGraphService(owner);
+    const entity = 'Bridge';
+    final previous = await _add(graph, entity, 'Monday', domains: _eng, validFrom: '2000-01-01');
+    await graph.invalidate(id: previous, invalidatedAt: '2001-01-01', reason: 'superseded');
+    final active = await _add(graph, entity, 'Thursday', domains: _eng, validFrom: '2002-01-01');
+    final proposed = DateTime.utc(2010);
+    await EvidenceStore(owner).applyDrop(
+      source: 'git:dates',
+      mode: EvidenceDropMode.append,
+      records: [
+        EvidenceRecordInput(
+          externalId: 'proposal',
+          body: 'Bridge Friday proposal',
+          url: 'https://example.test/plan',
+          author: 'Jo',
+          createdAt: proposed,
+          domains: _eng,
+        ),
+      ],
+    );
+    Future<void> check(PostgresBackend backend) async {
+      final kg = TemporalKnowledgeGraphService(backend);
+      final authority = KnowledgeReadAuthority(
+        kg: kg,
+        mcpClients: [McpClientConfig(name: 'eng', tokenReference: 'ENG', token: 'fixture-eng', domains: _eng)],
+        evidence: EvidenceStore(backend),
+        evidenceSearch: EvidenceProjection.bindLexicalSearch(
+          PostgresFtsIndex(backend, table: PostgresFtsTable.evidenceChunks, language: 'english'),
+        ),
+      );
+      final research = ContextResearchTool(
+        scopeResolver: (_) async => const ContextResearchScope.sharedOnly(),
+        authority: authority,
+        synthesisToolless: true,
+        synthesizer: ContextResearchSynthesizer.fromText((request) async {
+          final first = request.candidates.first;
+          return jsonEncode({
+            'statements': [
+              {
+                'text': first.text,
+                'sourceRefs': [
+                  for (final candidate in [first, request.candidates.last])
+                    {
+                      'layer': candidate.sourceRef.layer.wireName,
+                      'locator': candidate.sourceRef.locator,
+                      'role': candidate.sourceRef.role,
+                    },
+                ],
+              },
+            ],
+          });
+        }),
+      );
+      Future<Map<String, dynamic>> packet([String? instant]) async {
+        final response = await research.callWithContext({'query': entity, 'as_of': ?instant}, _engCaller);
+        expect(response, isA<ToolResultText>());
+        return (jsonDecode((response as ToolResultText).content) as Map)['packet'] as Map<String, dynamic>;
+      }
+
+      final current = await packet();
+      expect((current['statements'] as List).single, containsPair('text', endsWith('Thursday')));
+      final sources = current['sourceList'] as List;
+      expect(sources.first, containsPair('locator', '$active'));
+      expect(sources.last, containsPair('author', 'Jo'));
+      expect(sources.last, containsPair('sourceTime', proposed.toIso8601String()));
+      expect(sources.last, containsPair('provenance', 'third-party'));
+      final prior = ((await packet('2000-06-01'))['sourceList'] as List).first;
+      expect(prior, containsPair('locator', '$previous'));
+      expect(prior, containsPair('invalidated_at', '2001-01-01T00:00:00.000Z'));
+      expect((await packet('2001-01-01'))['statements'], isEmpty);
+      expect((await kg.query(entity: entity, anyLabelOf: _eng)).single.id, active);
+      expect((await kg.query(entity: entity, asOf: '2000-06-01', anyLabelOf: _eng)).single.id, previous);
+      expect((await kg.timeline(entity: entity, anyLabelOf: _eng)).map((row) => row.id), [previous, active]);
+    }
+
+    await check(owner);
+    await owner.close();
+    final restored = await fixture.database('restored', source: fixture.dsn);
+    await check(await fixture.open(dsn: restored));
+  });
+
   test('queries effective facts now when as_of is omitted', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final kg = TemporalKnowledgeGraphService(backend);
       final authority = KnowledgeReadAuthority(
         kg: kg,
@@ -73,7 +157,6 @@ void main() {
   // ADR-042 admits only scoped published facts to synthesis.
   test('bounds graph reads before synthesis and finds admitted entities', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final reads = _GraphReads(backend);
       final kg = TemporalKnowledgeGraphService(reads);
       final authority = KnowledgeReadAuthority(
@@ -136,7 +219,6 @@ void main() {
 
   test('reads and cites the published decision at both points in time', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final kg = TemporalKnowledgeGraphService(backend);
       final directory = await Directory.systemTemp.createTemp('temporal-research-');
       addTearDown(() => directory.delete(recursive: true));
@@ -239,13 +321,13 @@ void main() {
       }
 
       const current = {'query': 'When does Öresund launch?'};
-      const old = {'query': 'What held for Öresund on 2026-07-07?'};
+      const old = {'query': 'What held for Öresund on 2026-07-07?', 'as_of': '2026-07-07'};
       final eng = named('eng');
       expect((await call(eng, 'context_research', current))['status'], 'no_sources_found');
       expect(requests, isEmpty);
       final monday = await publish('Monday', '2026-07-06', through: '2026-07-08T09:00:00Z');
       for (final entry in [channel, eng]) {
-        final before = await call(entry, 'context_research', current);
+        final before = await call(entry, 'context_research', {...current, 'as_of': '2026-07-07'});
         _expectDecision(before, monday, 'Monday');
         expect(
           requests.last.candidates.single.toJson(),
@@ -270,13 +352,22 @@ void main() {
           'Thursday, pending Wednesday sign-off',
         );
         expect(requests.last.candidates.map((c) => c.sourceRef.locator), ['$thursday', '$monday']);
-        _expectDecision(await call(entry, 'context_research', old), monday, 'Monday');
-        final older = requests.last.candidates.last.toJson();
+        final historical = await call(entry, 'context_research', old);
+        _expectDecision(historical, monday, 'Monday');
+        final citation = ((historical['packet'] as Map)['sourceList'] as List).single;
+        expect(citation, containsPair('valid_from', '2026-07-06T00:00:00.000Z'));
+        expect(citation, containsPair('valid_to', '2026-07-08T09:00:00.000Z'));
+        expect(citation, containsPair('invalidated_at', '2026-07-08T10:00:00.000Z'));
+        final older = requests.last.candidates.first.toJson();
         expect(older, containsPair('valid_from', '2026-07-06T00:00:00.000Z'));
         expect(older, containsPair('valid_to', '2026-07-08T09:00:00.000Z'));
         expect(older, containsPair('invalidated_at', '2026-07-08T10:00:00.000Z'));
       }
       expect(requests, hasLength(6));
+      final gap = await call(eng, 'context_research', {...current, 'as_of': '2026-07-08T09:30:00Z'});
+      expect(gap['status'], 'no_relevant_sources');
+      expect(jsonEncode(gap), isNot(contains('Monday')));
+      expect(jsonEncode(gap), isNot(contains('Thursday')));
       final input = jsonEncode(requests.map((request) => request.toJson()).toList());
       for (final excluded in [
         'private-source-marker',
@@ -301,7 +392,7 @@ void main() {
       final denied = await call(named('sales'), 'context_research', current);
       expect(denied['status'], 'no_sources_found');
       expect(denied['metrics'], containsPair('sourcesCount', 0));
-      expect(requests, hasLength(6));
+      expect(requests, hasLength(7));
     });
   });
 }
@@ -361,8 +452,14 @@ Future<void> _recoverPrivateThread(
     historyConfig: const HistoryConfig(maxTotalChars: 1024),
     turnLimits: const TurnLimitsConfig.defaults(),
   );
-  final request = await messages.insertMessage(sessionId: source.id, role: 'user', content: 'Continue the discussion');
   final id = await runner.reserveTurn(source.id, provenance: turn, systemPromptOverride: 'Continue this discussion.');
+  final request = await TurnCompletion.admit(
+    messages,
+    sessionId: source.id,
+    turnId: id,
+    content: 'Continue the discussion',
+    replayScope: scope,
+  );
   final entry = await channelTurnEntry(messages, active: request, staged: const [], replayScope: scope);
   runner.executeTurn(source.id, id, [entry], source: 'slack');
   final synthesis = await wire.replyNext(

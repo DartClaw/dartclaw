@@ -15,7 +15,6 @@ export 'codex_refresh_authority.dart'
 export 'codex_vendor_refresh.dart' show refreshCodexAuth;
 export 'container_task_failure_subscriber.dart' show ContainerTaskFailureSubscriber;
 export 'diff_generator.dart' show DiffGenerator, DiffResult, DiffFileEntry, DiffHunk, DiffFileStatus;
-export 'goal_service.dart' show GoalService;
 export 'merge_executor.dart'
     show
         MergeExecutor,
@@ -25,19 +24,12 @@ export 'merge_executor.dart'
         MergeStrategy,
         PreMergeInvariantException,
         PreMergeInvariantReason,
+        RefusedByGit,
         TargetShaMismatch,
         UncleanIndex,
         UntrackedOverlap;
 export 'pr_attachment_upload.dart' show GitHubCliRunner, pullRequestBodyFileName, runGitHubCli;
-export 'pr_creator.dart'
-    show
-        PrCreator,
-        PrCreationResult,
-        PrCreated,
-        PrCreationFailed,
-        PullRequestStateResult,
-        PullRequestStateRead,
-        PullRequestStateUnavailable;
+export 'pr_creator.dart' show PrCreator, PrCreationResult, PrCreated, PrCreationFailed;
 export 'remote_push_service.dart'
     show RemotePushService, PushResult, PushSuccess, PushAuthFailure, PushRejected, PushError;
 export 'git_credential_env.dart' show GitCredentialPlan, resolveGitCredentialPlan;
@@ -64,7 +56,7 @@ export 'task_review_service.dart'
         ReviewInvalidTransition,
         ReviewInvalidRequest,
         ReviewActionFailed;
-export 'task_service.dart' show TaskService;
+export 'task_service.dart' show TaskService, TaskEffect, TaskEffects;
 export 'worktree_manager.dart'
     show WorktreeManager, WorktreeInfo, WorktreeException, NoLocalRepositoryException, GitNotFoundException;
 export 'workflow_git_port_process.dart' show WorkflowGitPortProcess;

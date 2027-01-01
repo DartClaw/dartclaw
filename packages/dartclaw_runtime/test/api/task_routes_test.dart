@@ -393,22 +393,6 @@ void main() {
       expect(code, 'INVALID_INPUT');
     });
 
-    test('echoes goalId on create', () async {
-      final body = await api.expectJsonObject(
-        'POST',
-        '/api/tasks',
-        json: {
-          'title': 'Goal-linked task',
-          'description': 'Describe the work',
-          'goalId': 'goal-1',
-          'configJson': {'needsWorktree': false},
-        },
-        status: 201,
-      );
-
-      expect(body['goalId'], 'goal-1');
-    });
-
     test('returns 400 for missing title', () async {
       final code = await api.expectJsonErrorCode(
         'POST',
@@ -441,13 +425,7 @@ void main() {
       final code = await api.expectJsonErrorCode(
         'POST',
         '/api/tasks',
-        json: {
-          'title': 'Task',
-          'description': 'Describe the work',
-          'type': 123,
-          'goalId': 456,
-          'acceptanceCriteria': 789,
-        },
+        json: {'title': 'Task', 'description': 'Describe the work', 'type': 123, 'acceptanceCriteria': 789},
         status: 400,
       );
 
@@ -459,7 +437,7 @@ void main() {
       final cases = <({Handler target, Map<String, Object?> input, String message, String field})>[
         (
           target: handler,
-          input: {'title': 'Task', 'description': 'Describe', 'type': 'invalid', 'goalId': 123},
+          input: {'title': 'Task', 'description': 'Describe', 'type': 'invalid', 'acceptanceCriteria': 123},
           message: 'Task category is retired; remove the type field.',
           field: 'type',
         ),
@@ -666,6 +644,26 @@ void main() {
       expect(body['artifactDiskBytes'], 5);
     });
 
+    test('embeds artifact metadata and inline content', () async {
+      final tempDir = Directory.systemTemp.createTempSync('dartclaw_task_detail_content_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final doc = File('${tempDir.path}/doc.md')..writeAsStringSync('# Findings');
+      await createTask('task-1');
+      await tasks.addArtifact(
+        id: 'artifact-1',
+        taskId: 'task-1',
+        name: 'Doc',
+        kind: ArtifactKind.document,
+        path: doc.path,
+      );
+
+      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/task-1')));
+
+      final artifact = (decodeObject(await response.readAsString())['artifacts'] as List).single as Map;
+      expect(artifact, allOf(containsPair('id', 'artifact-1'), containsPair('kind', 'document')));
+      expect(artifact['content'], '# Findings');
+    });
+
     test('returns 404 for missing task', () async {
       final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/missing')));
 
@@ -716,53 +714,6 @@ void main() {
       expect(events.single.oldStatus, TaskStatus.draft);
       expect(events.single.newStatus, TaskStatus.queued);
       expect(events.single.trigger, 'user');
-    });
-  });
-
-  group('POST /api/tasks/<id>/checkout', () {
-    test('transitions queued to running', () async {
-      await createTask('task-1', autoStart: true);
-
-      final response = await handler(jsonRequest('POST', '/api/tasks/task-1/checkout', const {}));
-
-      expect(response.statusCode, 200);
-      final body = decodeObject(await response.readAsString());
-      expect(body['status'], 'running');
-    });
-
-    test('returns 409 on concurrent checkout', () async {
-      await createTask('task-1', autoStart: true);
-      final first = await handler(jsonRequest('POST', '/api/tasks/task-1/checkout', const {}));
-      expect(first.statusCode, 200);
-
-      final second = await handler(jsonRequest('POST', '/api/tasks/task-1/checkout', const {}));
-
-      expect(second.statusCode, 409);
-      final body = decodeObject(await second.readAsString());
-      expect(body['error']['code'], 'CHECKOUT_CONFLICT');
-      expect(body['error']['details']['currentStatus'], 'running');
-    });
-
-    test('returns 404 for missing task', () async {
-      final response = await handler(jsonRequest('POST', '/api/tasks/missing/checkout', const {}));
-
-      expect(response.statusCode, 404);
-      expect(await errorCode(response), 'TASK_NOT_FOUND');
-    });
-
-    test('fires TaskStatusChangedEvent with system trigger', () async {
-      await createTask('task-1', autoStart: true);
-      final events = <TaskStatusChangedEvent>[];
-      eventBus.on<TaskStatusChangedEvent>().listen(events.add);
-
-      final response = await handler(jsonRequest('POST', '/api/tasks/task-1/checkout', const {}));
-      expect(response.statusCode, 200);
-      await Future<void>.delayed(Duration.zero);
-
-      expect(events, hasLength(1));
-      expect(events.single.oldStatus, TaskStatus.queued);
-      expect(events.single.newStatus, TaskStatus.running);
-      expect(events.single.trigger, 'system');
     });
   });
 
@@ -1303,72 +1254,6 @@ void main() {
       expect(response.statusCode, 500);
       expect(await errorCode(response), 'INTERNAL_ERROR');
       expect((await recording.get('task-api'))!.status, TaskStatus.review);
-    });
-  });
-
-  group('GET /api/tasks/<id>/artifacts', () {
-    test('lists artifacts for task', () async {
-      await createTask('task-1');
-      await tasks.addArtifact(
-        id: 'artifact-1',
-        taskId: 'task-1',
-        name: 'Patch',
-        kind: ArtifactKind.diff,
-        path: '/tmp/patch.diff',
-      );
-
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/task-1/artifacts')));
-
-      expect(response.statusCode, 200);
-      final body = decodeList(await response.readAsString());
-      expect(body, hasLength(1));
-      expect((body.single as Map<String, dynamic>)['id'], 'artifact-1');
-    });
-
-    test('returns 404 for missing task', () async {
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/missing/artifacts')));
-
-      expect(response.statusCode, 404);
-      expect(await errorCode(response), 'TASK_NOT_FOUND');
-    });
-
-    test('returns empty list when no artifacts', () async {
-      await createTask('task-1');
-
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/task-1/artifacts')));
-
-      expect(response.statusCode, 200);
-      expect(decodeList(await response.readAsString()), isEmpty);
-    });
-  });
-
-  group('GET /api/tasks/<id>/artifacts/<artifactId>', () {
-    test('returns artifact metadata', () async {
-      await createTask('task-1');
-      await tasks.addArtifact(
-        id: 'artifact-1',
-        taskId: 'task-1',
-        name: 'Doc',
-        kind: ArtifactKind.document,
-        path: '/tmp/doc.md',
-      );
-
-      final response = await handler(
-        Request('GET', Uri.parse('http://localhost/api/tasks/task-1/artifacts/artifact-1')),
-      );
-
-      expect(response.statusCode, 200);
-      final body = decodeObject(await response.readAsString());
-      expect(body['kind'], 'document');
-    });
-
-    test('returns 404 for missing artifact', () async {
-      await createTask('task-1');
-
-      final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/task-1/artifacts/missing')));
-
-      expect(response.statusCode, 404);
-      expect(await errorCode(response), 'ARTIFACT_NOT_FOUND');
     });
   });
 }

@@ -226,37 +226,29 @@ class TurnTraceService {
         ];
       });
     }
-    final sums = <TaskSessionTokens>[];
-    for (var start = 0; start < ids.length; start += _maxBindParameters) {
-      final chunk = ids.sublist(start, (start + _maxBindParameters).clamp(0, ids.length));
-      // Cast because PostgreSQL widens a BIGINT sum to NUMERIC.
-      final rows = await _backend!.query(
-        'SELECT task_id, session_id, provider, '
-        'CAST(SUM(input_tokens) AS BIGINT) AS input_tokens, CAST(SUM(output_tokens) AS BIGINT) AS output_tokens, '
-        'CAST(SUM(cache_read_tokens) AS BIGINT) AS cache_read_tokens, '
-        'CAST(SUM(cache_write_tokens) AS BIGINT) AS cache_write_tokens '
-        'FROM turns WHERE task_id IN (${List.filled(chunk.length, '?').join(', ')}) '
-        'GROUP BY task_id, session_id, provider',
-        chunk,
-      );
-      sums.addAll([
-        for (final row in rows)
-          TaskSessionTokens(
-            taskId: row['task_id'] as String,
-            sessionId: row['session_id'] as String,
-            provider: row['provider'] as String?,
-            inputTokens: row['input_tokens'] as int,
-            outputTokens: row['output_tokens'] as int,
-            cacheReadTokens: row['cache_read_tokens'] as int,
-            cacheWriteTokens: row['cache_write_tokens'] as int,
-          ),
-      ]);
-    }
-    return sums;
+    // Cast because PostgreSQL widens a BIGINT sum to NUMERIC.
+    final rows = await _backend!.query(
+      'SELECT task_id, session_id, provider, '
+      'CAST(SUM(input_tokens) AS BIGINT) AS input_tokens, CAST(SUM(output_tokens) AS BIGINT) AS output_tokens, '
+      'CAST(SUM(cache_read_tokens) AS BIGINT) AS cache_read_tokens, '
+      'CAST(SUM(cache_write_tokens) AS BIGINT) AS cache_write_tokens '
+      'FROM turns WHERE task_id IN (SELECT jsonb_array_elements_text(?::jsonb)) '
+      'GROUP BY task_id, session_id, provider',
+      [jsonEncode(ids)],
+    );
+    return [
+      for (final row in rows)
+        TaskSessionTokens(
+          taskId: row['task_id'] as String,
+          sessionId: row['session_id'] as String,
+          provider: row['provider'] as String?,
+          inputTokens: row['input_tokens'] as int,
+          outputTokens: row['output_tokens'] as int,
+          cacheReadTokens: row['cache_read_tokens'] as int,
+          cacheWriteTokens: row['cache_write_tokens'] as int,
+        ),
+    ];
   }
-
-  /// PostgreSQL's limit on the bind parameters of one statement.
-  static const _maxBindParameters = 65535;
 
   /// Returns aggregate summary for a specific task (no individual traces).
   Future<TurnTraceSummary> summaryForTask(String taskId) async {

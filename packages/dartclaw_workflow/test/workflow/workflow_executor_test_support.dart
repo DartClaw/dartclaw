@@ -187,7 +187,6 @@ final class WorkflowExecutorHarness {
     bool wirePersistence = true,
     Map<String, String>? hostEnvironment,
     List<String>? bashStepEnvAllowlist,
-    List<String>? bashStepExtraStripPatterns,
     WorkflowGitPort? workflowGitPort,
     String? defaultWorkspaceRoot,
     SkillIntrospector? skillIntrospector,
@@ -233,11 +232,10 @@ final class WorkflowExecutorHarness {
       dataDir: effectiveDataDir,
       roleDefaults: roleDefaults,
       serializeRemainingSettleTimeout: serializeRemainingSettleTimeout,
-      bashStepPolicy: hostEnvironment != null || bashStepEnvAllowlist != null || bashStepExtraStripPatterns != null
+      bashStepPolicy: hostEnvironment != null || bashStepEnvAllowlist != null
           ? BashStepPolicy(
               hostEnvironment: hostEnvironment,
               envAllowlist: bashStepEnvAllowlist ?? BashStepPolicy.defaultEnvAllowlist,
-              extraStripPatterns: bashStepExtraStripPatterns ?? const <String>[],
             )
           : const BashStepPolicy(),
     );
@@ -395,6 +393,19 @@ final class WorkflowExecutorHarness {
   Future<void> seedExecutionEnvelope(String taskId, Map<String, dynamic> envelope) async {
     final wse = await workflowStepExecutionRepository.getByTaskId(taskId);
     await workflowStepExecutionRepository.update(wse!.copyWith(structuredOutputJson: jsonEncode(envelope)));
+  }
+
+  /// The persisted serialize-remaining state of [runId], or null when the run never serialized.
+  Future<Map<String, dynamic>?> serializeState(String runId) async {
+    final data = (await repository.getById(runId))?.contextJson['data'] as Map?;
+    return (data?['_merge_resolve.serializeRemaining'] as Map?)?.cast<String, dynamic>();
+  }
+
+  /// Completes once [runId] has persisted a serialize-remaining transition.
+  Future<void> untilSerializing(String runId) async {
+    while (await serializeState(runId) == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
   }
 
   /// Simulates task completion: queued → running → [review →] terminal.

@@ -27,7 +27,6 @@ final class PostgresFtsTable {
     baseTable: 'memory_chunks',
     rowIdColumn: 'id',
     idColumn: 'locator',
-    legacyIdFallbackColumn: 'source',
     textColumn: 'text',
     chunkIndexColumn: 'chunk_index',
     timestampColumn: 'created_at',
@@ -82,7 +81,6 @@ final class PostgresFtsTable {
     required this.baseTable,
     required this.rowIdColumn,
     required this.idColumn,
-    this.legacyIdFallbackColumn,
     required this.textColumn,
     required this.chunkIndexColumn,
     required this.timestampColumn,
@@ -100,7 +98,6 @@ final class PostgresFtsTable {
       baseTable,
       rowIdColumn,
       idColumn,
-      ?legacyIdFallbackColumn,
       textColumn,
       chunkIndexColumn,
       timestampColumn,
@@ -132,9 +129,6 @@ final class PostgresFtsTable {
 
   /// Stable document identity column.
   final String idColumn;
-
-  /// Legacy identity fallback used when [idColumn] is null.
-  final String? legacyIdFallbackColumn;
 
   /// Stored chunk-text column.
   final String textColumn;
@@ -216,11 +210,6 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   final String _language;
   final bool _ownsTransactions;
 
-  String get _idExpression {
-    final fallback = _table.legacyIdFallbackColumn;
-    return fallback == null ? _table.idColumn : 'COALESCE(${_table.idColumn}, $fallback)';
-  }
-
   @override
   Future<List<SearchResult>> search(String naturalLanguageQuery, {required String userId, int limit = 20}) =>
       _search(naturalLanguageQuery, userId: userId, limit: limit);
@@ -245,7 +234,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
     if (scoped == null) return const [];
     final rows = await _backend.query(
       '''
-      SELECT $_idExpression AS document_id, ${_table.textColumn} AS chunk,
+      SELECT ${_table.idColumn} AS document_id, ${_table.textColumn} AS chunk,
              ${_table.chunkIndexColumn} AS chunk_index,
              ${_table.timestampColumn} AS document_timestamp,
              ${_metadataSelection()},
@@ -277,7 +266,7 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
   Future<List<SearchResult>> listRecent({required String userId, int limit = 20}) async {
     final rows = await _backend.query(
       '''
-      SELECT $_idExpression AS document_id, ${_table.textColumn} AS chunk,
+      SELECT ${_table.idColumn} AS document_id, ${_table.textColumn} AS chunk,
              ${_table.chunkIndexColumn} AS chunk_index,
              ${_table.timestampColumn} AS document_timestamp,
              ${_metadataSelection()}
@@ -312,17 +301,16 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
     final scoped = _table.scopeClause(scope, anyLabelOf);
     if (scoped == null || requested.isEmpty) return const [];
     final labels = _table.labelsColumn;
-    final placeholders = List.filled(requested.length, '?').join(',');
     final rows = await _backend.query(
       '''
-      SELECT $_idExpression AS document_id, ${_table.textColumn} AS chunk,
+      SELECT ${_table.idColumn} AS document_id, ${_table.textColumn} AS chunk,
              ${_table.timestampColumn} AS document_timestamp,
              ${_metadataSelection()}${labels == null ? '' : ', ${PostgresDomainLabels.projection(labels)} AS domain_labels'}
       FROM ${_table.baseTable}
-      WHERE ${_table.userColumn} = ? ${scoped.clause} AND $_idExpression IN ($placeholders)
-      ORDER BY $_idExpression, ${_table.chunkIndexColumn}
+      WHERE ${_table.userColumn} = ? ${scoped.clause} AND ${_table.idColumn} IN (SELECT jsonb_array_elements_text(?::jsonb))
+      ORDER BY ${_table.idColumn}, ${_table.chunkIndexColumn}
     ''',
-      [userId, ...scoped.parameters, ...requested],
+      [userId, ...scoped.parameters, jsonEncode(requested)],
     );
     final documents = <String, _StoredDocument>{};
     for (final row in rows) {
@@ -486,10 +474,10 @@ final class PostgresFtsIndex implements ScopedFullTextIndex {
 
   Future<void> _delete(DatabaseBackend backend, Set<String> ids, String userId) async {
     if (ids.isEmpty) return;
-    final placeholders = List.filled(ids.length, '?').join(',');
     await backend.execute(
-      'DELETE FROM ${_table.baseTable} WHERE ${_table.userColumn} = ? AND $_idExpression IN ($placeholders)',
-      [userId, ...ids],
+      'DELETE FROM ${_table.baseTable} WHERE ${_table.userColumn} = ? '
+      'AND ${_table.idColumn} IN (SELECT jsonb_array_elements_text(?::jsonb))',
+      [userId, jsonEncode(ids.toList())],
     );
   }
 

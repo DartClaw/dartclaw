@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 730" width="1000" height="730" role="img" aria-labelledby="title desc">
   <title id="title">Runtime governance</title>
-  <desc id="desc">An inbound channel message passes the pause intercept, admin commands and per-sender limits before the message queue and channel dispatch. Channel dispatch adds any bound task ID. Admission checks the token budget, session lock, loops and global rate window before choosing an execution lane.</desc>
+  <desc id="desc">An inbound channel message passes the pause intercept, admin commands and per-sender limits before the message queue and channel dispatch. Admission checks the token budget, session lock, loops and global rate window before choosing an execution lane.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -67,7 +67,7 @@
     .edges .el { --halo: color-mix(in srgb, var(--host) 6%, var(--bg)); }
     svg:has(#pause:hover) .edges :is(.f-pause,.t-pause) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#admin:hover) .edges :is(.f-admin,.t-admin) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#bind:hover) .edges :is(.f-bind,.t-bind) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#disp:hover) .edges :is(.f-disp,.t-disp) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#sender:hover) .edges :is(.f-sender,.t-sender) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#queue:hover) .edges :is(.f-queue,.t-queue) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#budget:hover) .edges :is(.f-budget,.t-budget) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -104,8 +104,8 @@
     <g class="e main f-pause t-admin"><path d="M200,182 H216"/></g>
     <g class="e main f-admin t-sender"><path d="M394,182 H410"/></g>
     <g class="e main f-sender t-queue"><path d="M588,182 H604"/></g>
-    <g class="e main f-queue t-bind"><path d="M782,182 H798"/></g>
-    <g class="e main f-bind t-budget"><path d="M888,234 V316"/><text class="el" x="896" y="268" text-anchor="start">channel turn</text></g>
+    <g class="e main f-queue t-disp"><path d="M782,182 H798"/></g>
+    <g class="e main f-disp t-budget"><path d="M888,234 V316"/><text class="el" x="896" y="268" text-anchor="start">channel turn</text></g>
     <g class="e main f-budget t-lock"><path d="M798,370 H782"/></g>
     <g class="e main f-lock t-loop"><path d="M604,370 H588"/></g>
     <g class="e main f-loop t-rate"><path d="M410,370 H394"/></g>
@@ -128,7 +128,7 @@
     <g class="step"><circle cx="238" cy="152" r="10"/><text x="238" y="156">2</text></g>
     <text class="name" x="256" y="153">admin commands</text>
     <text class="sub" x="256" y="171">/stop /pause /resume</text>
-    <text class="sub" x="256" y="187">/bind /unbind</text>
+    <text class="sub" x="256" y="187">matched exactly</text>
     <text class="sub" x="256" y="203">run before rate limit</text>
     <g class="chip k-sec"><rect x="256" y="210" width="126" height="16" rx="8"/><text x="263" y="222">→ refused, audited</text></g>
     <g class="d"><text class="p1" x="36" y="682"><tspan class="b">admin commands</tspan> · ReservedCommandHandler runs before rate limiting so emergency commands work during a flood</text><text class="p2" x="36" y="702">A non-admin sender gets "Only admin senders can use this command." and an audit entry (guard ReservedCommand, hook channel_command).</text></g>
@@ -152,14 +152,14 @@
     <text class="sub" x="644" y="203">max_queued per sender</text>
     <g class="d"><text class="p1" x="36" y="682"><tspan class="b">MessageQueue</tspan> · per-session queue with a global concurrency cap; max_queue_depth and max_queued reject with a queue-full reply</text><text class="p2" x="36" y="702">max_queued is skipped for admins. A budget-exhausted turn gets a polite reply and no retry.</text></g>
   </g></a>
-  <a href="../security-architecture.md#thread-binding-and-attribution"><g class="n tint k-host" id="bind">
+  <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-host" id="disp">
     <rect class="box" x="800" y="130" width="176" height="104" rx="9"/>
     <g class="step"><circle cx="820" cy="152" r="10"/><text x="820" y="156">5</text></g>
     <text class="name" x="838" y="153">channel dispatch</text>
     <text class="sub" x="838" y="171">uses the channel key</text>
-    <text class="sub" x="838" y="187">adds a bound task ID</text>
-    <text class="sub" x="838" y="203">as turn context</text>
-    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">channel dispatch</tspan> · looks up the current task binding and gives the active turn its task ID</text><text class="p2" x="36" y="702">The incoming channel session supplies the history, reader and execution policy.</text></g>
+    <text class="sub" x="838" y="187">persists the message</text>
+    <text class="sub" x="838" y="203">then starts one turn</text>
+    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">channel dispatch</tspan> · gets or creates the channel session, persists the message and starts the turn</text><text class="p2" x="36" y="702">The incoming channel session supplies the history, reader and execution policy.</text></g>
   </g></a>
   <a href="../security-architecture.md#daily-token-budget"><g class="n tint k-host" id="budget">
     <rect class="box" x="800" y="318" width="176" height="104" rx="9"/>
@@ -188,7 +188,7 @@
     <text class="sub" x="450" y="375">chain depth and token</text>
     <text class="sub" x="450" y="391">velocity</text>
     <g class="chip k-sec"><rect x="450" y="398" width="126" height="16" rx="8"/><text x="457" y="410">→ abort: exception</text></g>
-    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">loop pre-checks</tspan> · a human message resets the chain depth; each mechanism is disabled by a 0 threshold</text><text class="p2" x="36" y="702">LoopDetectedException fails a task as loopDetected; the detector returns results and TurnGovernanceEnforcer decides the action.</text></g>
+    <g class="d"><text class="p1" x="36" y="682"><tspan class="b">loop pre-checks</tspan> · a human message or scheduled fire resets the chain depth; each mechanism is disabled by a 0 threshold</text><text class="p2" x="36" y="702">LoopDetectedException fails a task as loopDetected; the detector returns results and TurnGovernanceEnforcer decides the action.</text></g>
   </g></a>
   <a href="../security-architecture.md#rate-limiting"><g class="n tint k-host" id="rate">
     <rect class="box" x="218" y="318" width="176" height="104" rx="9"/>

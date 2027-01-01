@@ -1,5 +1,6 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -250,6 +251,7 @@ class SignalChannel extends Channel {
       groupId = groupInfo['groupId'] as String?;
     }
 
+    final nativeTime = dataMessage['timestamp'] ?? envelope['timestamp'];
     return ChannelMessage(
       channelType: ChannelType.signal,
       senderJid: source,
@@ -257,6 +259,8 @@ class SignalChannel extends Channel {
       text: text,
       mentionedJids: const [],
       metadata: {
+        if (nativeTime case final int time)
+          'eventId': jsonEncode([sourceUuid == null ? source : canonicalSignalIdentifier(sourceUuid), groupId, time]),
         if (envelope['sourceName'] != null) 'sourceName': envelope['sourceName'],
         // Canonical, because the sealed-sender fallback above compares this
         // against allowlist entries by exact string.

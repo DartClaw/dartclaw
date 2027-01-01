@@ -103,7 +103,7 @@ class ThreadedPost {
 /// The one declaration that a [Channel] threads.
 ///
 /// A channel exposes it through [Channel.threadedNotifications]; its presence is
-/// the only answer to whether the channel can hold a thread binding, and
+/// the only answer to whether a workflow run can hold a thread there, and
 /// every thread reader and notification sender goes through it.
 abstract interface class ThreadedNotifications {
   /// The thread identity of an inbound message carrying [metadata], or `null`

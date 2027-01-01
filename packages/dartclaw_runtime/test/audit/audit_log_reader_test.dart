@@ -131,6 +131,10 @@ void main() {
       final page = await reader.read();
 
       expect(page.entries.map((entry) => entry.guard), ['PartitionGuard', 'LegacyGuard']);
+      expect((await reader.partitions()).map((file) => file.uri.pathSegments.last), [
+        'audit.ndjson',
+        'audit-2026-03-01.ndjson',
+      ]);
     });
 
     test('skips malformed lines gracefully', () async {

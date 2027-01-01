@@ -7,6 +7,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
+import 'package:dartclaw_runtime/src/scheduling/schedule_mutation.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:path/path.dart' as p;
@@ -298,12 +299,9 @@ github:
       expect(shown.containsKey('lifecycle'), isFalse);
 
       // Edit and delete were the two verbs the reserved-ID 409 specifically blocked.
-      final edited = await api(router).expectJsonObject(
-        'PUT',
-        '/api/scheduling/jobs/$memoryCurationJobId',
-        json: {'prompt': 'edited by the operator'},
-      );
-      expect((edited['job']! as Map)['prompt'], 'edited by the operator');
+      final edited = await ScheduleMutationService(writer: ConfigWriter(configPath: configPath))
+          .updateJob(memoryCurationJobId, {'prompt': 'edited by the operator'});
+      expect((edited as ScheduleMutationApplied).value!['prompt'], 'edited by the operator');
       await api(router).expectJsonObject('DELETE', '/api/scheduling/jobs/$memoryCurationJobId');
       await api(router).expectJsonObject(
         'POST',
@@ -379,7 +377,7 @@ github:
       // Described in the published schema, and still refused here: the YAML
       // file stays the only place guard enforcement can be turned off.
       (name: 'read-only guard switch', patch: {'guards.enabled': false}, field: 'guards.enabled'),
-      // An object-valued field is written wholesale, so a settable container
+      // An entry is written whole, so a settable container
       // would carry the read-only fields inside it past their own refusal.
       (
         name: 'read-only channel container',
@@ -862,28 +860,6 @@ channels:
       expect(json['error']['message'], contains('cron'));
     });
 
-    test('PUT updates existing job', () async {
-      final jobs = [
-        {'name': 'my-job', 'schedule': '0 7 * * *', 'prompt': 'hi', 'delivery': 'announce'},
-      ];
-      writeJobsToYaml(jobs);
-      final config = DartclawConfig(scheduling: SchedulingConfig(jobs: jobs));
-      final router = createRouter(config: config);
-      final json = await api(router)
-          .expectJsonObject('PUT', '/api/scheduling/jobs/my-job', json: {'schedule': '0 8 * * *'});
-
-      expect(json['job']['schedule'], '0 8 * * *');
-      expect(json['job']['name'], 'my-job');
-      expect(json.containsKey('pendingRestart'), isFalse);
-      expect(File(p.join(dataDir, 'restart.pending')).existsSync(), false);
-    });
-
-    test('PUT non-existent job returns 404', () async {
-      final router = createRouter();
-      await api(router)
-          .expectResponse('PUT', '/api/scheduling/jobs/nonexistent', json: {'schedule': '0 8 * * *'}, status: 404);
-    });
-
     test('DELETE removes job', () async {
       final jobs = [
         {'name': 'my-job', 'schedule': '0 7 * * *', 'prompt': 'hi', 'delivery': 'announce'},
@@ -905,11 +881,11 @@ channels:
 
     // shelf_router exposes the matched <name> segment still percent-encoded, so
     // names the client encodes (encodeURIComponent) must be decoded server-side
-    // before matching stored job names. Without the decode, GET/PUT/DELETE fail
+    // before matching stored job names. Without the decode, GET/DELETE fail
     // to find the job. Each case round-trips: POST the name, then address it via
     // the percent-encoded path.
     for (final specialName in const ['A&B job', "Johns'job", 'x<y>z', 'Q&A digest', 'has space']) {
-      test('special-character name "$specialName" round-trips through GET/PUT/DELETE', () async {
+      test('special-character name "$specialName" round-trips through GET/DELETE', () async {
         final router = createRouter();
         final encoded = Uri.encodeComponent(specialName);
 
@@ -923,11 +899,6 @@ channels:
         final fetched = await api(router).expectJsonObject('GET', '/api/scheduling/jobs/$encoded');
         expect(fetched['name'], specialName);
 
-        final updated = await api(router)
-            .expectJsonObject('PUT', '/api/scheduling/jobs/$encoded', json: {'schedule': '0 8 * * *'});
-        expect(updated['job']['name'], specialName);
-        expect(updated['job']['schedule'], '0 8 * * *');
-
         final deleted = await api(router).expectJsonObject('DELETE', '/api/scheduling/jobs/$encoded');
         expect(deleted['deleted'], true);
 
@@ -937,140 +908,7 @@ channels:
     }
   });
 
-  /// Writes task jobs to the YAML config file so [ConfigWriter.readSchedulingJobs]
-  /// returns them (tests that need pre-existing task jobs must call this).
-  void writeTaskJobsToYaml(List<Map<String, dynamic>> jobs) {
-    final buffer = StringBuffer();
-    buffer.writeln('port: 3000');
-    buffer.writeln('host: localhost');
-    buffer.writeln('scheduling:');
-    buffer.writeln('  heartbeat:');
-    buffer.writeln('    enabled: true');
-    buffer.writeln('    interval_minutes: 30');
-    buffer.writeln('  jobs:');
-    for (final j in jobs) {
-      buffer.writeln('  - id: ${j['id']}');
-      buffer.writeln('    type: task');
-      buffer.writeln('    schedule: "${j['schedule']}"');
-      buffer.writeln('    enabled: ${j['enabled'] ?? true}');
-      if (j['task'] != null) {
-        final t = j['task'] as Map<String, dynamic>;
-        buffer.writeln('    task:');
-        buffer.writeln('      title: "${t['title']}"');
-        buffer.writeln('      description: "${t['description']}"');
-      }
-    }
-    buffer.writeln('workspace:');
-    buffer.writeln('  git_sync:');
-    buffer.writeln('    enabled: true');
-    buffer.writeln('    push_enabled: true');
-    File(configPath).writeAsStringSync(buffer.toString());
-  }
-
-  group('Task Job CRUD via scheduling.jobs', () {
-    test('POST /api/scheduling/tasks creates entry under scheduling.jobs', () async {
-      final router = createRouter();
-      final json = await api(router).expectJsonObject(
-        'POST',
-        '/api/scheduling/tasks',
-        json: {
-          'id': 'daily-review',
-          'schedule': '0 9 * * 1-5',
-          'title': 'Daily review',
-          'description': 'Review open items',
-        },
-        status: 201,
-      );
-
-      expect(json['task']['id'], 'daily-review');
-      expect(json['task']['type'], 'task');
-      expect(json.containsKey('pendingRestart'), isFalse);
-      expect(File(p.join(dataDir, 'restart.pending')).existsSync(), false);
-    });
-
-    test('POST /api/scheduling/tasks with duplicate id returns 409', () async {
-      writeTaskJobsToYaml([
-        {
-          'id': 'existing-task',
-          'schedule': '0 9 * * *',
-          'task': {'title': 'Existing', 'description': 'Desc'},
-        },
-      ]);
-      final router = createRouter();
-      await api(router).expectResponse(
-        'POST',
-        '/api/scheduling/tasks',
-        json: {'id': 'existing-task', 'schedule': '0 10 * * *', 'title': 'Another', 'description': 'Desc'},
-        status: 409,
-      );
-    });
-
-    test('PUT /api/scheduling/tasks/<id> updates task job in scheduling.jobs', () async {
-      writeTaskJobsToYaml([
-        {
-          'id': 'my-task',
-          'schedule': '0 9 * * *',
-          'task': {'title': 'Old title', 'description': 'Desc'},
-        },
-      ]);
-      final router = createRouter();
-      final json = await api(router)
-          .expectJsonObject('PUT', '/api/scheduling/tasks/my-task', json: {'enabled': false, 'title': 'New title'});
-
-      expect(json['task']['enabled'], false);
-      expect(json['task']['task']['title'], 'New title');
-      expect(json.containsKey('pendingRestart'), isFalse);
-      expect(File(p.join(dataDir, 'restart.pending')).existsSync(), false);
-    });
-
-    test('PUT /api/scheduling/tasks/<id> returns 404 for missing task', () async {
-      final router = createRouter();
-      await api(router)
-          .expectResponse('PUT', '/api/scheduling/tasks/nonexistent', json: {'enabled': false}, status: 404);
-    });
-
-    test('DELETE /api/scheduling/tasks/<id> removes from scheduling.jobs', () async {
-      writeTaskJobsToYaml([
-        {
-          'id': 'removable-task',
-          'schedule': '0 9 * * *',
-          'task': {'title': 'Remove me', 'description': 'Desc'},
-        },
-      ]);
-      final router = createRouter();
-      final json = await api(router).expectJsonObject('DELETE', '/api/scheduling/tasks/removable-task');
-
-      expect(json['deleted'], true);
-      expect(json.containsKey('pendingRestart'), isFalse);
-      expect(File(p.join(dataDir, 'restart.pending')).existsSync(), false);
-    });
-
-    test('DELETE /api/scheduling/tasks/<id> returns 404 for missing task', () async {
-      final router = createRouter();
-      await api(router).expectResponse('DELETE', '/api/scheduling/tasks/nonexistent', status: 404);
-    });
-
-    test('special-character task id round-trips through PUT/DELETE', () async {
-      // Same percent-encoded <id> decode contract as scheduling jobs.
-      const taskId = "R&D 'review'";
-      final encoded = Uri.encodeComponent(taskId);
-      final router = createRouter();
-
-      await api(router).expectResponse(
-        'POST',
-        '/api/scheduling/tasks',
-        json: {'id': taskId, 'schedule': '0 9 * * *', 'title': 'Review', 'description': 'Desc'},
-        status: 201,
-      );
-
-      final updated = await api(router)
-          .expectJsonObject('PUT', '/api/scheduling/tasks/$encoded', json: {'enabled': false});
-      expect(updated['task']['enabled'], false);
-
-      final deleted = await api(router).expectJsonObject('DELETE', '/api/scheduling/tasks/$encoded');
-      expect(deleted['deleted'], true);
-    });
-
+  group('Task jobs via scheduling.jobs', () {
     test('POST /api/scheduling/jobs with type: task does not require delivery', () async {
       final router = createRouter();
       final json = await api(router).expectJsonObject(
@@ -1089,36 +927,6 @@ channels:
       expect(json['job']['type'], 'task');
       // delivery should not be present for task-type jobs
       expect(json['job'].containsKey('delivery'), isFalse);
-    });
-
-    test('PUT /api/scheduling/jobs/<id> finds a job by id field', () async {
-      // Write a job that uses 'id' instead of 'name'
-      File(configPath).writeAsStringSync('''
-port: 3000
-host: localhost
-scheduling:
-  heartbeat:
-    enabled: true
-    interval_minutes: 30
-  jobs:
-  - id: job-with-id
-    type: task
-    schedule: "0 9 * * *"
-    enabled: true
-    task:
-      title: Original
-      description: Desc
-      type: research
-workspace:
-  git_sync:
-    enabled: true
-    push_enabled: true
-''');
-      final router = createRouter();
-      final json = await api(router)
-          .expectJsonObject('PUT', '/api/scheduling/jobs/job-with-id', json: {'enabled': false});
-
-      expect(json['job']['enabled'], false);
     });
   });
 
@@ -1205,16 +1013,6 @@ workspace:
       final router = createRouter();
 
       await api(router).expectResponse('GET', '/api/channels/whatsapp/dm-pairing', status: 404);
-    });
-
-    test('pairing-counts returns counts for both channels', () async {
-      final ctrl = DmAccessController(mode: DmAccessMode.pairing, random: Random(42));
-      ctrl.createPairing('+15551234567');
-      final router = createRouterWithPairing(dmAccessController: ctrl);
-      final json = await api(router).expectJsonObject('GET', '/api/channels/pairing-counts');
-
-      expect(json['whatsapp'], 1);
-      expect(json['signal'], 0);
     });
   });
 

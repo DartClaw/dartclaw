@@ -5,12 +5,12 @@ import 'package:test/test.dart';
 // scenario-types: loop, plain
 
 void main() {
-  test('untracked overlap with stash fails before any stash-pop mutation', () async {
+  test('an untracked file the branch also adds refuses the merge before any mutation', () async {
     final git = FakeGitGateway();
     git
       ..initWorktree('/repo', files: {'README.md': 'base'})
       ..addUntracked('/repo', 'foo.md', content: 'local')
-      ..addStash('/repo', ['foo.md']);
+      ..commitRef('feature', {'README.md': 'base', 'foo.md': 'feature'});
 
     final executor = MergeExecutor(projectDir: '/repo', gitPort: git);
 
@@ -25,7 +25,8 @@ void main() {
       ),
     );
 
-    expect(git.stashPopAttempts, 0);
-    expect(git.events, isNot(contains('stash pop')));
+    expect(git.events, isNot(contains('checkout main')));
+    expect(git.events, isNot(contains('merge feature')));
+    expect(await git.untrackedFiles('/repo', projectDir: '/repo'), ['foo.md']);
   });
 }

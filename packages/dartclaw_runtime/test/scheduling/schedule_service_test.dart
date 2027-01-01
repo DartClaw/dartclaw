@@ -680,6 +680,33 @@ void main() {
       service.stop();
     });
 
+    test('a due one-time job waits for writer admission before it can be spent', () {
+      fakeAsync((async) {
+        final start = DateTime(2026, 9, 2, 8);
+        final once = ScheduledJob.fromConfig({
+          'id': 'waiting',
+          'prompt': 'Await ownership',
+          'schedule': {'type': 'once', 'at': start.add(const Duration(minutes: 1)).toIso8601String()},
+        });
+        final removed = <String>[];
+        final service = ScheduleService(
+          writer: PostgresInterlock(),
+          turns: turns,
+          sessions: sessions,
+          jobs: [once],
+          now: () => async.getClock(start).now(),
+          onOneTimeComplete: (id, _) async => removed.add(id),
+        )..start();
+        addTearDown(service.stop);
+
+        async.elapse(const Duration(minutes: 1));
+        expect(turns.startTurnCallCount, 0);
+        expect(removed, isEmpty);
+        expect(service.hasJob(once.id), isTrue);
+        expect(async.pendingTimers, hasLength(1));
+      });
+    });
+
     test('one-time job does not reschedule after execution', () async {
       var now = DateTime(2026, 8, 11, 8);
       final timers = <ManualTimer>[];
@@ -886,7 +913,7 @@ void main() {
           sessions: sessions,
           jobs: [once('Remind me')],
           now: () => async.getClock(start).now(),
-          onOneTimeComplete: (id) async => removed.add(id),
+          onOneTimeComplete: (id, _) async => removed.add(id),
         )..start();
         addTearDown(service.stop);
         service.pauseJob('remind');

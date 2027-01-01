@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 960" width="1000" height="960" role="img" aria-labelledby="title desc">
   <title id="title">Turn admission and locking, session side</title>
-  <desc id="desc">A request for one session runs through TurnManager.reserveTurn inside a per-session arrival-order chain: ExecutionCoordinator.acquire runs TurnRunner.admitTurn (budget check, session lock and global cap, loop check, rate-limit wait), then takes a lane permit. Only then does reserveAdmittedTurn write the turn id to turn_state.json; settlement deletes it and releases the lock. TaskExecutor enters at acquire, outside the chain.</desc>
+  <desc id="desc">A request for one session runs through TurnManager.reserveTurn inside a per-session arrival-order chain: ExecutionCoordinator.acquire runs TurnRunner.admitTurn (budget check, session lock and global cap, loop check, rate-limit wait), then takes a lane permit. Only then does reserveAdmittedTurn write the turn id to turn_markers; settlement deletes it and releases the lock. TaskExecutor enters at acquire, outside the chain.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -199,7 +199,7 @@
     <text class="name mono-name" x="658" y="617">TurnRunner.reserveAdmittedTurn</text>
     <text class="sub" x="658" y="635">new turnId, then TurnStateStore.set</text>
     <text class="sub" x="658" y="651">crash marker durable before execution</text>
-    <g class="d"><text class="p1" x="36" y="912"><tspan class="b">TurnRunner.reserveAdmittedTurn</tspan> · turn_runner.dart _reserveTurnState</text><text class="p2" x="36" y="932">The set call is synchronous (secureWriteFileSync) although the call site is unawaited, so a rejected request leaves no marker.</text></g>
+    <g class="d"><text class="p1" x="36" y="912"><tspan class="b">TurnRunner.reserveAdmittedTurn</tspan> · turn_runner.dart _reserveTurnState</text><text class="p2" x="36" y="932">A durable server turn waits for its reservation to commit before dispatch. Temporary conversations keep it in memory.</text></g>
   </g></a>
   <a href="../control-protocol.md#6-turn-lifecycle"><g class="n line k-ext" id="s5">
     <rect class="box" x="620" y="670" width="356" height="44" rx="9"/>
@@ -219,15 +219,15 @@
   </g></a>
   <a href="../session-state-architecture.md#11-crash-recovery"><g class="n tint k-store" id="store">
     <rect class="box" x="24" y="730" width="536" height="60" rx="9"/>
-    <text class="name mono-name" x="36" y="753">turn_state.json</text>
-    <text class="sub" x="36" y="771">{ sessionId: { turnId, startedAt } }, one record per active turn</text>
-    <g class="d"><text class="p1" x="36" y="912"><tspan class="b">turn_state.json</tspan> · TurnStateStore in dartclaw_core storage; mutations are synchronous atomic writes and open quarantines malformed JSON</text><text class="p2" x="36" y="932">A record that survives a crash is removed by detectAndCleanOrphanedTurns at the next serving start, which flags the session.</text></g>
+    <text class="name mono-name" x="36" y="753">turn_markers</text>
+    <text class="sub" x="36" y="771">One durable PostgreSQL reservation per active session.</text>
+    <g class="d"><text class="p1" x="36" y="912"><tspan class="b">turn_markers</tspan> · Session ID, turn ID and start time identify exactly one reservation.</text><text class="p2" x="36" y="932">Recovery records a notice before acknowledging the matching marker. Standalone workers use their own files.</text></g>
   </g></a>
   <g transform="translate(24,838)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">entry</text>
     <g class="tint k-host"><rect class="box" x="75.0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="97.0" y="10">step</text>
     <g class="tint k-sec"><rect class="box" x="143.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="165.8" y="10">governance check</text>
-    <g class="tint k-store"><rect class="box" x="287.0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="309.0" y="10">file</text>
+    <g class="tint k-store"><rect class="box" x="287.0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="309.0" y="10">store</text>
     <g class="e main"><path d="M355.8,6 H387.8"/></g><text class="lg" x="395.8" y="10">turn proceeds</text>
     <g class="e "><path d="M498.40000000000003,6 H530.4000000000001"/></g><text class="lg" x="538.4000000000001" y="10">call or write</text>
     <g class="e dash"><path d="M641.0,6 H673.0"/></g><text class="lg" x="681.0" y="10">lock and cap</text>

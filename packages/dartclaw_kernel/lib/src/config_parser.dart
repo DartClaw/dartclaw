@@ -48,7 +48,6 @@ const _knownKeys = {
   'workflow',
   'search',
   'database',
-  'usage',
   'guard_audit',
   'memory',
   'knowledge',
@@ -732,21 +731,16 @@ SessionMaintenanceConfig _parseSessionMaintenance(
       defaultMaint.pruneAfterDays;
   final maxSessions =
       readInt('max_sessions', maintMap, warns, defaultValue: defaultMaint.maxSessions) ?? defaultMaint.maxSessions;
-  final maxDiskMb =
-      readInt('max_disk_mb', maintMap, warns, defaultValue: defaultMaint.maxDiskMb) ?? defaultMaint.maxDiskMb;
   final cronRetentionHours =
       readInt('cron_retention_hours', maintMap, warns, defaultValue: defaultMaint.cronRetentionHours) ??
       defaultMaint.cronRetentionHours;
 
-  var schedule = defaultMaint.schedule;
-  final schedRaw = readString('schedule', maintMap, warns);
-  if (schedRaw != null && schedRaw.isNotEmpty) schedule = schedRaw;
+  final schedule = readString('schedule', maintMap, warns) ?? defaultMaint.schedule;
 
   return SessionMaintenanceConfig(
     mode: mode,
     pruneAfterDays: pruneAfterDays,
     maxSessions: maxSessions,
-    maxDiskMb: maxDiskMb,
     cronRetentionHours: cronRetentionHours,
     schedule: schedule,
   );
@@ -929,21 +923,6 @@ SchedulingConfig _parseScheduling(Map<String, dynamic> yaml, SchedulingConfig de
     heartbeatIntervalMinutes: heartbeatIntervalMinutes,
     mutationApproval: mutationApproval,
   );
-}
-
-UsageConfig _parseUsage(Map<String, dynamic> yaml, UsageConfig defaults, List<String> warns) {
-  int? budgetWarningTokens = defaults.budgetWarningTokens;
-  var maxFileSizeBytes = defaults.maxFileSizeBytes;
-
-  final usageMap = _sectionMap('usage', yaml, warns);
-  if (usageMap != null) {
-    budgetWarningTokens = readInt('budget_warning_tokens', usageMap, warns, defaultValue: budgetWarningTokens);
-    maxFileSizeBytes =
-        readInt('max_file_size_bytes', usageMap, warns, defaultValue: defaults.maxFileSizeBytes) ??
-        defaults.maxFileSizeBytes;
-  }
-
-  return UsageConfig(budgetWarningTokens: budgetWarningTokens, maxFileSizeBytes: maxFileSizeBytes);
 }
 
 MemoryConfig _parseMemory(
@@ -1273,14 +1252,6 @@ ExecutionMode? _parseTaskExecution(Map<String, dynamic>? tasksMap, ExecutionMode
     );
   }
   return AgentDefinition.parseExecutionMode(rawExecution, 'tasks.execution');
-}
-
-FeaturesConfig _parseFeatures(Map<String, dynamic> yaml) {
-  final raw = yaml['features'];
-  if (raw is Map) {
-    return FeaturesConfig.fromYaml(Map<String, dynamic>.from(raw));
-  }
-  return const FeaturesConfig();
 }
 
 void _warnRetiredAndthenConfig(Map<String, dynamic> yaml, List<String> warns) {

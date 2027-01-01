@@ -24,6 +24,9 @@ enum ExecutionMode {
   static const acceptedYamlValues = ['host', 'container'];
 }
 
+/// Container security profiles an operator may declare.
+const containerSecurityProfiles = {'workspace', 'restricted'};
+
 /// A complete, validated execution placement decision.
 ///
 /// Carries both policy axes so no consumer has to infer placement from the

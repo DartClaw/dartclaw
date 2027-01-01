@@ -156,7 +156,7 @@ Preparation (Owner, once per transport): in `$DATA/dartclaw.yaml`, set `channels
 ### Expected
 
 - `/pause` and `/resume` are answered ephemerally to you only, and the channel gains no message from either
-- Only `/stop`, `/pause` and `/resume` are offered; `/bind` and `/unbind` are not registered, since a slash payload carries no thread
+- Only `/stop`, `/pause` and `/resume` are offered
 
 
 ## S11: Images Reach The Model

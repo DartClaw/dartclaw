@@ -383,9 +383,11 @@ The PostgreSQL gate runs first against plain PostgreSQL 14 without `public.vecto
 database for explicit hybrid behavior. [CI-equivalent gate](KEY_DEVELOPMENT_COMMANDS.md#ci-equivalent-gate)
 
 Each database has one serial test process. Keep these files independent of the package working directory
-and never change `Directory.current`. For plain PostgreSQL, Docker runs core tests and application tests on
-two independent clusters in parallel. A supplied endpoint runs both sets serially. The pgvector phase starts
-only after both pass and the manifest matches. Each disposable Docker cluster uses at most 1 GiB of tmpfs
+and never change `Directory.current`. For plain PostgreSQL, Docker runs four independent clusters in parallel so
+advisory lock probes cannot observe another group. Operator recovery runs after core to balance the CLI load.
+A supplied endpoint runs the same files serially. The pgvector phase starts only after all groups pass
+and the manifest matches. CLI suites reuse compiled kernels only within one gate invocation.
+Each disposable Docker cluster uses at most 1 GiB of tmpfs
 for its data. Tests can restart the application against the same database. The runner removes disposable
 resources on success, failure or interruption.
 
@@ -394,11 +396,11 @@ databases and terminate test connections, so never point them at a retained depl
 own restricted role; a supplied database needs no container engine.
 
 Coverage: backend/repository contracts, schema/vector preparation, lexical/vector search, serving interlocks,
-hybrid/runtime wiring, workspace isolation and CLI rebuilds. The `full` workspace tier skips these live suites.
+hybrid/runtime wiring, temporary retention in both search modes, workspace isolation and CLI rebuilds. The `full` workspace tier skips these live suites.
 Provider-dependent retention is excluded. Run it from the workspace root with `DARTCLAW_POSTGRES_URL` and `CODEX_API_KEY`:
 
 ```bash
-dart test --run-skipped -t integration packages/dartclaw_runtime/test/integration/temporary_retention_postgres_live_test.dart
+dart test --run-skipped -t integration packages/dartclaw_runtime/test/integration/temporary_retention_profile_test.dart
 ```
 
 Every contract group name starts with `[contract:<id>]`, and the same change must classify that id in

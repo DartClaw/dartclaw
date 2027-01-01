@@ -113,6 +113,7 @@ class FakePrCreator extends PrCreator {
     required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
+    Future<void> Function(String url)? onCreated,
   }) async {
     calls.add((branch: branch, base: base, pullRequest: pullRequest));
     return result;

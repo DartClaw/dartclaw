@@ -428,8 +428,8 @@ final class _SessionFaults extends SessionService {
   Future<void> Function()? afterStateRead;
 
   @override
-  Future<ConversationState> getConversationState(String id) async {
-    final state = await super.getConversationState(id);
+  Future<ConversationState> getConversationState(String id, {bool withRecords = true}) async {
+    final state = await super.getConversationState(id, withRecords: withRecords);
     final afterRead = afterStateRead;
     afterStateRead = null;
     await afterRead?.call();
@@ -444,6 +444,7 @@ final class _SessionFaults extends SessionService {
     required String? generation,
     required Map<String, dynamic> next,
     required bool Function() stillAllowed,
+    bool archived = false,
   }) async {
     final fault = stop;
     stop = null;
@@ -455,6 +456,7 @@ final class _SessionFaults extends SessionService {
       generation: generation,
       next: next,
       stillAllowed: stillAllowed,
+      archived: archived,
     );
     if (fault == _Stop.after) throw const FileSystemException('Interrupted after settlement');
     return written;

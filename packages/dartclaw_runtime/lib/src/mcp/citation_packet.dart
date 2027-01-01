@@ -61,6 +61,12 @@ final class SourceRef {
   /// Domain labels for rendering in-process. They are omitted from the wire shape.
   final DomainLabels? labels;
 
+  /// Stored graph interval, supplied only by the host.
+  final ({String from, String? to, String? invalidatedAt})? validity;
+
+  /// When the cited third-party original was created.
+  final DateTime? sourceTime;
+
   /// Creates a source reference.
   const new({
     required this.layer,
@@ -71,6 +77,8 @@ final class SourceRef {
     this.author,
     this.provenance,
     this.labels,
+    this.validity,
+    this.sourceTime,
   });
 
   /// Hydrates a source reference from JSON.
@@ -93,17 +101,26 @@ final class SourceRef {
     author: author,
     provenance: provenance,
     labels: labels,
+    validity: validity,
+    sourceTime: sourceTime,
   );
 
-  /// Converts this reference to the shared JSON wire shape.
-  Map<String, dynamic> toJson() => {
+  /// Inline references retain the link. Evidence author and time live once
+  /// on the matching source-list entry to preserve the packet budget.
+  Map<String, dynamic> toJson({bool inline = false}) => {
     'layer': layer.wireName,
     'locator': locator,
     'label': label,
     if (role != null) 'role': role,
     if (url != null) 'url': url,
-    if (author != null) 'author': author,
+    if (author != null && (!inline || layer != CitationLayer.evidence)) 'author': author,
     if (provenance != null) 'provenance': provenance,
+    if (validity case final interval?) ...{
+      'valid_from': interval.from,
+      'valid_to': ?interval.to,
+      'invalidated_at': ?interval.invalidatedAt,
+    },
+    if (sourceTime case final instant? when !inline) 'sourceTime': instant.toUtc().toIso8601String(),
   };
 }
 
@@ -134,7 +151,7 @@ final class CitationStatement {
   /// Converts this statement to the shared JSON wire shape.
   Map<String, dynamic> toJson() => {
     'text': text,
-    'sourceRefs': sourceRefs.map((ref) => ref.toJson()).toList(),
+    'sourceRefs': sourceRefs.map((ref) => ref.toJson(inline: true)).toList(),
     if (unattributed) 'unattributed': true,
   };
 }

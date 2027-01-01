@@ -119,8 +119,8 @@ DartclawServer composeServer({
     hasChannels:
         channelDeps.whatsAppChannel != null ||
         channelDeps.signalChannel != null ||
-        channelDeps.googleChatWebhookHandler?.channel != null,
-    hasTaskService: taskDeps.taskService != null,
+        channelDeps.googleChatWebhookHandler?.channel != null ||
+        channelDeps.slackChannel != null,
     hasMemoryReviews: observabilityDeps.memoryAdminService?.findings != null,
     schedulingJobs: webDeps.schedulingJobs,
   );
@@ -132,13 +132,13 @@ DartclawServer composeServer({
     whatsAppChannel: channelDeps.whatsAppChannel,
     signalChannel: channelDeps.signalChannel,
     googleChatWebhookHandler: channelDeps.googleChatWebhookHandler,
+    slackChannel: channelDeps.slackChannel,
     guardChain: core.guardChain,
     providerStatus: observabilityDeps.providerStatus,
     configWriter: core.configWriter,
     workflowService: webDeps.workflowService,
     projectService: taskDeps.projectService,
     promptJobRuns: taskDeps.promptJobRuns,
-    improvementInbox: taskDeps.improvementInbox,
     config: core.config,
     visibility: visibility,
   );

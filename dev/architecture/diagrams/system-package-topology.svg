@@ -142,89 +142,89 @@
     <rect class="box" x="780" y="128" width="184" height="44" rx="9"/>
     <text class="name mono-name" x="792" y="147">dartclaw_testing</text>
     <text class="sub" x="792" y="163">shared test doubles</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_testing</tspan> · FakeAgentHarness, FakeGuard, InMemorySessionService, TestEventBus</text><text class="p2" x="36" y="800">Direct: core, kernel. Reached only via dev_dependencies, not a tier edge. lib LOC ceiling 5026.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_testing</tspan> · FakeAgentHarness, FakeGuard, InMemorySessionService, TestEventBus</text><text class="p2" x="36" y="800">Direct: core, kernel. Reached only via dev_dependencies, not a tier edge.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n solid k-host" id="dartclaw_cli">
     <rect class="box" x="380" y="220" width="230" height="44" rx="9"/>
     <text class="name mono-name" x="392" y="239">dartclaw_cli</text>
     <g class="badge"><rect x="518" y="227" width="82" height="16" rx="8"/><text x="559" y="239">AOT BINARY</text></g>
     <text class="sub" x="392" y="255">composition root</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_cli</tspan> · thin command layer: serve, workflow, tasks, config, sessions, maintenance</text><text class="p2" x="36" y="800">Direct: acp, client, core, google_chat, kernel, runtime, search, slack, workflow. Only member that composes a binary. lib LOC ceiling 14480.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_cli</tspan> · thin command layer: serve, workflow, tasks, config, sessions, maintenance</text><text class="p2" x="36" y="800">Direct: acp, client, core, google_chat, kernel, runtime, search, slack, workflow. Only member that composes a binary.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-host" id="dartclaw_runtime">
     <rect class="box" x="36" y="312" width="700" height="44" rx="9"/>
     <text class="name mono-name" x="48" y="331">dartclaw_runtime</text>
     <g class="badge"><rect x="672" y="319" width="54" height="16" rx="8"/><text x="699" y="331">SERVER</text></g>
     <text class="sub" x="48" y="347">DartclawRuntime.build · HTTP API and web UI · task runtime · container orchestration · MCP server</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_runtime</tspan> · the server-only service graph; the one package that reaches the workflow engine, the channels, search and the bridge</text><text class="p2" x="36" y="800">Direct: bridge, core, google_chat, kernel, search, signal, slack, whatsapp, workflow. Only the CLI uses it in production. lib LOC ceiling 79050.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_runtime</tspan> · the server-only service graph; the one package that reaches the workflow engine, the channels, search and the bridge</text><text class="p2" x="36" y="800">Direct: bridge, core, google_chat, kernel, search, signal, slack, whatsapp, workflow. Only the CLI uses it in production.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-host" id="dartclaw_acp">
     <rect class="box" x="780" y="312" width="184" height="44" rx="9"/>
     <text class="name mono-name" x="792" y="331">dartclaw_acp</text>
     <text class="sub" x="792" y="347">ACP harness adapter</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_acp</tspan> · ACP client and harness; implements the HarnessRegistrar contract that core owns</text><text class="p2" x="36" y="800">Direct: core, kernel. The runtime never imports it (same tier). lib LOC ceiling 3646.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_acp</tspan> · ACP client and harness; implements the HarnessRegistrar contract that core owns</text><text class="p2" x="36" y="800">Direct: core, kernel. The runtime never imports it (same tier).</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n line k-host" id="dartclaw">
     <rect class="box" x="36" y="404" width="176" height="44" rx="9"/>
     <text class="name mono-name" x="48" y="423">dartclaw</text>
     <text class="sub" x="48" y="439">client-tier umbrella</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw</tspan> · umbrella re-export of dartclaw_client and a part of dartclaw_kernel</text><text class="p2" x="36" y="800">Direct: client, kernel. Never re-exports runtime packages. lib LOC ceiling 58.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw</tspan> · umbrella re-export of dartclaw_client and a part of dartclaw_kernel</text><text class="p2" x="36" y="800">Direct: client, kernel. Never re-exports runtime packages.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-host" id="dartclaw_workflow">
     <rect class="box" x="462" y="404" width="170" height="44" rx="9"/>
     <text class="name mono-name" x="474" y="423">dartclaw_workflow</text>
     <text class="sub" x="474" y="439">definitions, executor</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_workflow</tspan> · definitions, parser and validator, registry, execution engine</text><text class="p2" x="36" y="800">Direct: core, kernel. Framework-agnostic: the runtime and the standalone CLI both compose it. lib LOC ceiling 26799.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_workflow</tspan> · definitions, parser and validator, registry, execution engine</text><text class="p2" x="36" y="800">Direct: core, kernel. Framework-agnostic: the runtime and the standalone CLI both compose it.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-chan" id="dartclaw_google_chat">
     <rect class="box" x="662" y="408" width="112" height="34" rx="9"/>
     <text class="name mono-name" x="674" y="427">google_chat</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">google_chat</tspan> · Google Chat adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other. lib LOC ceiling 7509.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">google_chat</tspan> · Google Chat adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-chan" id="dartclaw_slack">
     <rect class="box" x="782" y="408" width="112" height="34" rx="9"/>
     <text class="name mono-name" x="794" y="427">slack</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">slack</tspan> · Slack adapter (Socket Mode and Events API) with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other. lib LOC ceiling 3077.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">slack</tspan> · Slack adapter (Socket Mode and Events API) with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-chan" id="dartclaw_signal">
     <rect class="box" x="662" y="450" width="112" height="34" rx="9"/>
     <text class="name mono-name" x="674" y="469">signal</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">signal</tspan> · Signal adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other. lib LOC ceiling 1796.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">signal</tspan> · Signal adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-chan" id="dartclaw_whatsapp">
     <rect class="box" x="782" y="450" width="112" height="34" rx="9"/>
     <text class="name mono-name" x="794" y="469">whatsapp</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">whatsapp</tspan> · WhatsApp adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other. lib LOC ceiling 1184.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">whatsapp</tspan> · WhatsApp adapter with its sidecar or transport client and config parsing</text><text class="p2" x="36" y="800">Direct: core, kernel. Siblings cannot import each other.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n line k-host" id="dartclaw_client">
     <rect class="box" x="36" y="542" width="150" height="44" rx="9"/>
     <text class="name mono-name" x="48" y="561">dartclaw_client</text>
     <text class="sub" x="48" y="577">HTTP/SSE · 0 deps</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_client</tspan> · HTTP and SSE client with transport DTOs (DartclawApiClient)</text><text class="p2" x="36" y="800">Direct: none. Zero deps: client to core would be same-tier. lib LOC ceiling 625.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_client</tspan> · HTTP and SSE client with transport DTOs (DartclawApiClient)</text><text class="p2" x="36" y="800">Direct: none. Zero deps: client to core would be same-tier.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-host" id="dartclaw_search">
     <rect class="box" x="202" y="542" width="150" height="44" rx="9"/>
     <text class="name mono-name" x="214" y="561">dartclaw_search</text>
     <text class="sub" x="214" y="577">hybrid search</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_search</tspan> · HybridSearch, VectorSynchronizer and embedding providers over injected indexes</text><text class="p2" x="36" y="800">Direct: kernel. Owns no corpus and no database driver. lib LOC ceiling 1979.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_search</tspan> · HybridSearch, VectorSynchronizer and embedding providers over injected indexes</text><text class="p2" x="36" y="800">Direct: kernel. Owns no corpus and no database driver.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n line k-host" id="dartclaw_bridge">
     <rect class="box" x="368" y="542" width="150" height="44" rx="9"/>
     <text class="name mono-name" x="380" y="561">dartclaw_bridge</text>
     <text class="sub" x="380" y="577">bridge exe · 0 deps</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_bridge</tspan> · framed stdio bridge protocol and the in-container loopback bridge executable</text><text class="p2" x="36" y="800">Direct: none. Zero deps by gate: compile exe rejects build hooks. lib LOC ceiling 928.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_bridge</tspan> · framed stdio bridge protocol and the in-container loopback bridge executable</text><text class="p2" x="36" y="800">Direct: none. Zero deps by gate: compile exe rejects build hooks.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n tint k-host" id="dartclaw_core">
     <rect class="box" x="534" y="542" width="418" height="44" rx="9"/>
     <text class="name mono-name" x="546" y="561">dartclaw_core</text>
     <text class="sub" x="546" y="577">harnesses, channels, events, storage, PostgresBackend</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_core</tspan> · runtime and persistence authority</text><text class="p2" x="36" y="800">Direct: kernel. No server or workflow dependency. lib LOC ceiling 32652.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_core</tspan> · runtime and persistence authority</text><text class="p2" x="36" y="800">Direct: kernel. No server or workflow dependency.</text></g>
   </g></a>
   <a href="../system-architecture.md#package-architecture"><g class="n solid k-host" id="dartclaw_kernel">
     <rect class="box" x="36" y="634" width="916" height="44" rx="9"/>
     <text class="name mono-name" x="48" y="653">dartclaw_kernel</text>
     <text class="sub" x="48" y="669">models, typed configuration, guards, audit and redaction primitives, PlatformCapabilities, shared utilities · depends on nothing</text>
-    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_kernel</tspan> · shared data, typed configuration and guards</text><text class="p2" x="36" y="800">Direct: none. No EventBus, so guards and typed config work without server wiring. lib LOC ceiling 21444.</text></g>
+    <g class="d"><text class="p1" x="36" y="780"><tspan class="b">dartclaw_kernel</tspan> · shared data, typed configuration and guards</text><text class="p2" x="36" y="800">Direct: none. No EventBus, so guards and typed config work without server wiring.</text></g>
   </g></a>
   <g transform="translate(24,708)">
     <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">shipping package</text>

@@ -527,14 +527,7 @@ void main() {
         ],
       ),
       harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiresGuardMediation: false,
-          requiredBuiltins: const ['developer'],
-        ),
+        'goose': AcpAgentConfig(binary: Platform.resolvedExecutable, runsUnguardedOnHost: true),
       }),
       providers: ProvidersConfig(
         entries: {
@@ -750,6 +743,49 @@ void main() {
     expect(unknown['isError'], isTrue);
     expect((unknown['content'] as List).first['text'], contains('Unknown logical-agent session'));
     expect(await storage!.sessions.listSessions(type: SessionType.logicalAgent), hasLength(sessionsBefore.length));
+  });
+
+  test('a logical agent called repeatedly from a scheduled turn is refused at the chain limit', () async {
+    config = config.copyWith(
+      governance: const GovernanceConfig(
+        loopDetection: LoopDetectionConfig(enabled: true, maxConsecutiveTurns: 2, action: LoopAction.abort),
+      ),
+      agent: const AgentConfig(
+        provider: 'claude',
+        definitions: [AgentDefinition(id: 'search', description: 'Search', prompt: 'SEARCH PERSONA')],
+      ),
+    );
+    await wireStorageAndSecurity();
+    await wireHarnessWithServer(fakeFactory(['claude']));
+    final agents = harnessWiring!.logicalAgentSessions;
+    const scheduledTurn = TurnProvenance.cron(jobId: 'nightly');
+
+    Future<Map<String, dynamic>> completeCall(Future<Map<String, dynamic>> Function() call) async {
+      final harnessCount = createdHarnesses.length;
+      final result = call();
+      await _pollFor(() => createdHarnesses.length, (length) => length == harnessCount + 1);
+      final harness = createdHarnesses.last;
+      await harness.turnInvoked;
+      harness.emit(DeltaEvent('done'));
+      harness.completeSuccess();
+      return result;
+    }
+
+    final spawned = await completeCall(
+      () => agents.handleSessionsSpawn({'agent': 'search', 'message': 'Start'}, provenance: scheduledTurn),
+    );
+    expect(spawned['isError'], isNull);
+    final send = {'session_id': spawned['sessionId'], 'message': 'Continue'};
+    final second = await completeCall(() => agents.handleSessionsSend(send, provenance: scheduledTurn));
+    expect(second['isError'], isNull);
+
+    final harnessCount = createdHarnesses.length;
+    final refused = await agents
+        .handleSessionsSend(send, provenance: scheduledTurn)
+        .timeout(const Duration(seconds: 5), onTimeout: () => fail('The third call was admitted.'));
+    expect(refused['isError'], isTrue);
+    expect((refused['content'] as List).first['text'], contains('Consecutive turn chain depth 3'));
+    expect(createdHarnesses, hasLength(harnessCount));
   });
 
   /// Spawns a schema-bound logical agent and returns the schema its harness saw.
@@ -1120,15 +1156,7 @@ void main() {
     addTearDown(subscription.cancel);
     config = config.copyWith(
       harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          args: const ['acp'],
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiresGuardMediation: false,
-          requiredBuiltins: const ['developer'],
-        ),
+        'goose': AcpAgentConfig(binary: Platform.resolvedExecutable, args: const ['acp'], runsUnguardedOnHost: true),
       }),
     );
 
@@ -1151,19 +1179,9 @@ void main() {
         'goose': AcpAgentConfig(
           binary: Platform.resolvedExecutable,
           args: const ['acp', '--with-builtin', 'developer'],
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiresGuardMediation: false,
-          requiredBuiltins: const ['developer'],
+          runsUnguardedOnHost: true,
         ),
-        'vibe': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'mistral',
-          verification: 'vibe_acp_direct_probe',
-          requiresGuardMediation: false,
-        ),
+        'vibe': AcpAgentConfig(binary: Platform.resolvedExecutable, runsUnguardedOnHost: true),
       }),
       credentials: const CredentialsConfig(
         entries: {
@@ -1181,52 +1199,12 @@ void main() {
     expect(factory.supports('goose'), isTrue);
     expect(factory.supports('vibe'), isTrue);
     expect(factory.supports('missing_acp_agent'), isFalse);
-    expect(
-      harnessWiring!.providerStatusEntries['goose']!.options['registration_validation_result'],
-      containsPair('securityClassification', 'host_only'),
-    );
-    expect(harnessWiring!.providerStatusEntries['goose']!.options['registration_validation_owned'], isTrue);
-    expect(
-      harnessWiring!.providerStatusEntries['vibe']!.options['registration_validation_result'],
-      containsPair('securityClassification', 'host_only'),
-    );
-  });
-
-  test('guarded ACP agent without runtime probe evidence fails before registration', () async {
-    config = config.copyWith(
-      harness: acpHarnessConfig({
-        'vibe': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'mistral',
-          verification: 'vibe_acp_direct_probe',
-          requiresGuardMediation: true,
-        ),
-      }),
-    );
-
-    await wireStorageAndSecurity();
-
-    final factory = fakeFactory(['claude']);
-    await wireHarnessExpectingFailure(
-      factory,
-      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('operation probe evidence'))),
-    );
-    expect(factory.supports('vibe'), isFalse);
   });
 
   test('ACP agents are included in task capacity when providers section is absent', () async {
     config = config.copyWith(
       harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          args: const ['acp'],
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiresGuardMediation: false,
-          requiredBuiltins: const ['developer'],
-        ),
+        'goose': AcpAgentConfig(binary: Platform.resolvedExecutable, args: const ['acp'], runsUnguardedOnHost: true),
       }),
       providers: const ProvidersConfig(),
     );
@@ -1243,15 +1221,7 @@ void main() {
   test('providers pool_size overrides configured ACP agent default capacity', () async {
     config = config.copyWith(
       harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          args: const ['acp'],
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiresGuardMediation: false,
-          requiredBuiltins: const ['developer'],
-        ),
+        'goose': AcpAgentConfig(binary: Platform.resolvedExecutable, args: const ['acp'], runsUnguardedOnHost: true),
       }),
       providers: ProvidersConfig(
         entries: {
@@ -1279,18 +1249,8 @@ void main() {
     );
   });
 
-  test('a container-required ACP registration is rejected at startup with its exact configuration path', () async {
-    config = config.copyWith(
-      harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          topology: AcpAgentTopology.relay,
-          containerIsolationRequired: true,
-          containerProfile: AcpContainerProfile.restricted,
-        ),
-      }),
-      providers: const ProvidersConfig(),
-    );
+  test('an ACP agent without the host acknowledgement refuses startup before registration', () async {
+    config = config.copyWith(harness: acpHarnessConfig({'goose': AcpAgentConfig(binary: Platform.resolvedExecutable)}));
 
     await wireStorageAndSecurity();
 
@@ -1301,11 +1261,11 @@ void main() {
         isA<StateError>().having(
           (error) => error.message,
           'message',
-          allOf(contains('harness.acp.agents.goose.topology'), contains('mediation for an ACP client')),
+          contains('set harness.acp.agents.goose.runs_unguarded_on_host: true'),
         ),
       ),
     );
-    expect(factory.supports('goose'), isFalse, reason: 'a doomed registration never reaches the factory');
+    expect(factory.supports('goose'), isFalse);
   });
 
   test('a container policy this deployment cannot provide fails closed naming the profile', () async {
@@ -1338,14 +1298,7 @@ void main() {
   test('a host-only ACP registration composes the inventory and is refused a container policy', () async {
     config = config.copyWith(
       harness: acpHarnessConfig({
-        'goose': AcpAgentConfig(
-          binary: Platform.resolvedExecutable,
-          args: const ['acp'],
-          topology: AcpAgentTopology.direct,
-          modelProvider: 'anthropic',
-          verification: 'a0_1_goose_direct',
-          requiredBuiltins: const ['developer'],
-        ),
+        'goose': AcpAgentConfig(binary: Platform.resolvedExecutable, args: const ['acp'], runsUnguardedOnHost: true),
       }),
       providers: const ProvidersConfig(),
     );

@@ -11,14 +11,6 @@ void main() {
     maxTokens: maxTokens,
   );
 
-  Goal baseGoal({int? maxTokens}) => Goal(
-    id: 'goal-1',
-    title: 'Test goal',
-    mission: 'Budget test mission',
-    createdAt: DateTime.parse('2026-04-02T10:00:00Z'),
-    maxTokens: maxTokens,
-  );
-
   group('Task.maxTokens', () {
     test('defaults to null when not set', () {
       final task = baseTask();
@@ -69,41 +61,6 @@ void main() {
       final task = baseTask(maxTokens: 50000);
       final updated = task.copyWith(title: 'changed');
       expect(updated.maxTokens, 50000);
-    });
-  });
-
-  group('Goal.maxTokens', () {
-    test('defaults to null when not set', () {
-      final goal = baseGoal();
-      expect(goal.maxTokens, isNull);
-    });
-
-    test('is set when provided', () {
-      final goal = baseGoal(maxTokens: 75000);
-      expect(goal.maxTokens, 75000);
-    });
-
-    test('toJson omits maxTokens when null', () {
-      final json = baseGoal().toJson();
-      expect(json.containsKey('maxTokens'), isFalse);
-    });
-
-    test('toJson includes maxTokens when set', () {
-      final json = baseGoal(maxTokens: 75000).toJson();
-      expect(json['maxTokens'], 75000);
-    });
-
-    test('fromJson round-trips maxTokens', () {
-      final goal = baseGoal(maxTokens: 75000);
-      final restored = Goal.fromJson(goal.toJson());
-      expect(restored.maxTokens, 75000);
-    });
-
-    test('fromJson defaults maxTokens to null when absent', () {
-      final json = baseGoal().toJson();
-      expect(json.containsKey('maxTokens'), isFalse);
-      final restored = Goal.fromJson(json);
-      expect(restored.maxTokens, isNull);
     });
   });
 

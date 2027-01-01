@@ -343,7 +343,7 @@ void main() {
       expect(lightTheme, contains('--glass-bg: color-mix(in srgb, #ffffff 66%, transparent);'));
       expect(lightTheme, contains('--bg-base:     #e4e7ef;'));
       expect(lightTheme, contains('--bg-ground-edge: color-mix(in oklab, var(--bg-base) 98%, var(--bg-crust));'));
-      expect(lightTheme, contains('--fg-sub0:     #565b71;'));
+      expect(lightTheme, contains('--fg-sub0:     #52576d;'));
       expect(lightTheme, contains('--fg-overlay:  #50556b;'));
       expect(lightTheme, isNot(contains('--ambient-a: color-mix(in oklab, var(--bg-mantle)')));
 
@@ -369,7 +369,7 @@ void main() {
       // One channel below the rounded 98/2 ground-edge mix is a conservative
       // bound for its unrounded darkest endpoint beneath every wash.
       const ground = '#e3e6ee';
-      const mutedTexts = ['#565b71', '#50556b'];
+      const mutedTexts = ['#52576d', '#50556b'];
       for (final wash in const [('#1e66f5', 0.14), ('#8839ef', 0.13), ('#179299', 0.12), ('#40a02b', 0.10)]) {
         for (final mutedText in mutedTexts) {
           expect(_contrastRatio(_mixHex(wash.$1, ground, wash.$2), mutedText), greaterThanOrEqualTo(4.5));

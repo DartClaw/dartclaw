@@ -18,19 +18,15 @@ class _FakeRestClient extends GoogleChatRestClient {
   new() : super(authClient: MockClient((_) async => http.Response('{}', 200)));
 
   @override
-  Future<({String? messageName, String? threadName, bool usedQuotedMessageMetadata})> send({
+  Future<({String? messageName, String? threadName})> send({
     required String spaceName,
     String? text,
     Map<String, dynamic>? card,
     String? threadKey,
     String? threadName,
-    String? quotedMessageName,
-    String? quotedMessageLastUpdateTime,
-    String? textWithoutQuote,
-    bool fallbackOnQuoteFailure = true,
     bool Function()? canDeliver,
     String? privateViewer,
-  }) async => (messageName: null, threadName: null, usedQuotedMessageMetadata: false);
+  }) async => (messageName: null, threadName: null);
   @override
   Future<void> testConnection() async {}
 }
@@ -210,7 +206,7 @@ void main() {
 
     test('health service includes pubsub section when reporter is provided', () async {
       final reporter = PubSubHealthReporter(enabled: false);
-      final service = HealthService(worker: harness, sessionsDir: '/nonexistent/sessions', pubsubReporter: reporter);
+      final service = HealthService(worker: harness, tasksDir: '/nonexistent/sessions', pubsubReporter: reporter);
 
       final status = await service.getStatus();
       expect(status.containsKey('pubsub'), isTrue);
@@ -220,7 +216,7 @@ void main() {
     });
 
     test('health service omits pubsub section when reporter is null', () async {
-      final service = HealthService(worker: harness, sessionsDir: '/nonexistent/sessions');
+      final service = HealthService(worker: harness, tasksDir: '/nonexistent/sessions');
 
       final status = await service.getStatus();
       expect(status.containsKey('pubsub'), isFalse);
@@ -228,7 +224,7 @@ void main() {
 
     test('health service includes pubsub enabled status', () async {
       final reporter = PubSubHealthReporter(enabled: true, subscriptionCount: () => 2);
-      final service = HealthService(worker: harness, sessionsDir: '/nonexistent/sessions', pubsubReporter: reporter);
+      final service = HealthService(worker: harness, tasksDir: '/nonexistent/sessions', pubsubReporter: reporter);
 
       final status = await service.getStatus();
       final pubsub = status['pubsub'] as Map<String, dynamic>;

@@ -1,11 +1,11 @@
 import 'dart:async';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show ContainerCrashedEvent, ContainerStartedEvent, EventBus;
+import 'package:dartclaw_core/dartclaw_core.dart' show ContainerCrashedEvent, EventBus;
 import 'package:logging/logging.dart';
 
 import 'container_manager.dart';
 
-/// Periodically checks container health and fires lifecycle events on state transitions.
+/// Periodically checks container health and fires [ContainerCrashedEvent] when a container stops running.
 ///
 /// Monitoring is keyed by container name — one entry per live authority, not
 /// per profile — and an authority is unwatched *before* its teardown begins.
@@ -113,13 +113,6 @@ class ContainerHealthMonitor {
           );
         } else if (!wasHealthy && healthy) {
           _log.info('Container recovered: profile=${manager.profileId}, container=$containerName');
-          _eventBus.fire(
-            ContainerStartedEvent(
-              profileId: manager.profileId,
-              containerName: containerName,
-              timestamp: DateTime.now(),
-            ),
-          );
         }
 
         _lastHealthy[containerName] = healthy;

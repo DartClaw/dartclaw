@@ -106,12 +106,12 @@
     <g class="e  f-svc t-ad"><path d="M400,592 H663"/><text class="el" x="436" y="584" text-anchor="start">Resolved | Refused | Failed</text><g class="step k-host"><circle cx="420" cy="592" r="10"/><text x="420" y="596">8</text></g></g>
     <g class="e dash bad f-ad t-chat"><path d="M665,638 H891"/><text class="el" x="701" y="630" text-anchor="start">refused or failed: answered to the clicker</text><g class="step k-sec"><circle cx="685" cy="638" r="10"/><text x="685" y="642">9</text></g></g>
     <g class="e dash f-svc t-sub"><path d="M400,732 H146"/><text class="el" x="364" y="724" text-anchor="end">WorkflowApprovalResolvedEvent</text><g class="step k-host"><circle cx="380" cy="732" r="10"/><text x="380" y="736">10</text></g></g>
-    <g class="e  f-sub t-ad"><path d="M144,778 H663"/><text class="el" x="180" y="770" text-anchor="start">edit original post after recheck</text><g class="step k-host"><circle cx="164" cy="778" r="10"/><text x="164" y="782">11</text></g></g>
-    <g class="e  f-ad t-chat"><path d="M665,824 H891"/><text class="el" x="701" y="816" text-anchor="start">post edited: Approved by &lt;name&gt;</text><g class="step k-host"><circle cx="685" cy="824" r="10"/><text x="685" y="828">12</text></g></g>
+    <g class="e  f-sub t-ad"><path d="M144,778 H663"/><text class="el" x="180" y="770" text-anchor="start">claim edit and recheck original route</text><g class="step k-host"><circle cx="164" cy="778" r="10"/><text x="164" y="782">11</text></g></g>
+    <g class="e  f-ad t-chat"><path d="M665,824 H891"/><text class="el" x="701" y="816" text-anchor="start">receipt for edited post</text><g class="step k-host"><circle cx="685" cy="824" r="10"/><text x="685" y="828">12</text></g></g>
   </g>
 
   <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="sub">
-    <title>task/workflow_run_notification_subscriber.dart. Renders the post, issues the interaction, binds the sent message and route, and rechecks access before editing the post on resolution.</title>
+    <title>The installed subscriber claims each native post or edit, verifies its original route and records the native ID. An uncertain result blocks duplicate sends.</title>
     <rect class="box" x="24" y="100" width="240" height="64" rx="9"/>
     <text class="name" x="36" y="123">subscriber</text>
     <text class="sub" x="36" y="141">WorkflowRunNotificationSubscriber</text>

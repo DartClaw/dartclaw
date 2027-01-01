@@ -10,7 +10,7 @@ extension _WorkflowGitStrategyRules on WorkflowDefinitionValidator {
     if (strategy == null) return;
 
     const worktreeValues = {'shared', 'per-task', 'per-map-item', 'inline', 'auto'};
-    const promotionValues = {'merge', 'rebase', 'none'};
+    const promotionValues = {'merge', 'none'};
 
     final worktree = strategy.worktreeMode;
     if (worktree != null && !worktreeValues.contains(worktree)) {

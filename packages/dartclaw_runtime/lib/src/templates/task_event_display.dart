@@ -9,7 +9,6 @@ String eventIconClass(TaskEventKind kind, {String? newStatus}) {
     TaskEventKind.toolCalled => 'icon-wrench',
     TaskEventKind.artifactCreated => 'icon-file-text',
     TaskEventKind.structuredOutputFinalizerUsed => 'icon-file-json',
-    TaskEventKind.structuredOutputInlineUsed => 'icon-file-json',
     TaskEventKind.structuredOutputFallbackUsed => 'icon-file-warning',
     TaskEventKind.structuredOutputValidationFailed => 'icon-file-warning',
     TaskEventKind.pushBack => 'icon-message-circle',
@@ -26,7 +25,6 @@ String eventKindClass(TaskEventKind kind, {bool? success}) {
     TaskEventKind.toolCalled => (success == false) ? 'tl-event-error' : 'tl-event-tool',
     TaskEventKind.artifactCreated => 'tl-event-artifact',
     TaskEventKind.structuredOutputFinalizerUsed => 'tl-event-tool',
-    TaskEventKind.structuredOutputInlineUsed => 'tl-event-tool',
     TaskEventKind.structuredOutputFallbackUsed => 'tl-event-warning',
     TaskEventKind.structuredOutputValidationFailed => 'tl-event-error',
     TaskEventKind.pushBack => 'tl-event-pushback',
@@ -42,41 +40,19 @@ String statusBadgeClass(String? statusName) {
   return 'status-badge-$statusName';
 }
 
-/// CSS color class for compact dashboard event icon (`.task-event-icon-*`).
-///
-/// Used by the `/tasks` dashboard preview and SSE `task_event` payloads.
+/// The `task-event-icon-*` class the SSE `task_event` payload carries.
 String compactEventIconClass(TaskEventKind kind) {
   return switch (kind) {
     TaskEventKind.statusChanged => 'task-event-icon-status',
     TaskEventKind.toolCalled => 'task-event-icon-tool',
     TaskEventKind.artifactCreated => 'task-event-icon-artifact',
     TaskEventKind.structuredOutputFinalizerUsed => 'task-event-icon-tool',
-    TaskEventKind.structuredOutputInlineUsed => 'task-event-icon-tool',
     TaskEventKind.structuredOutputFallbackUsed => 'task-event-icon-warning',
     TaskEventKind.structuredOutputValidationFailed => 'task-event-icon-error',
     TaskEventKind.pushBack => 'task-event-icon-pushback',
     TaskEventKind.tokenUpdate => 'task-event-icon-token',
     TaskEventKind.taskError => 'task-event-icon-error',
     TaskEventKind.compaction => 'task-event-icon-compaction',
-  };
-}
-
-/// Unicode character for compact dashboard event icon.
-///
-/// Used by the `/tasks` dashboard preview and SSE `task_event` payloads.
-String compactEventIconChar(TaskEventKind kind) {
-  return switch (kind) {
-    TaskEventKind.statusChanged => '●', // ● filled circle
-    TaskEventKind.toolCalled => '🔧', // 🔧 wrench
-    TaskEventKind.artifactCreated => '📄', // 📄 page
-    TaskEventKind.structuredOutputFinalizerUsed => '📦', // 📦 envelope package
-    TaskEventKind.structuredOutputInlineUsed => '📥', // 📥 inbox tray
-    TaskEventKind.structuredOutputFallbackUsed => '⚠', // ⚠ warning
-    TaskEventKind.structuredOutputValidationFailed => '⚠', // ⚠ warning
-    TaskEventKind.pushBack => '💬', // 💬 speech bubble
-    TaskEventKind.tokenUpdate => '📊', // 📊 chart
-    TaskEventKind.taskError => '⚠', // ⚠ warning
-    TaskEventKind.compaction => '⊓', // ⊓ compaction
   };
 }
 

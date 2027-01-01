@@ -10,8 +10,6 @@ Future<OutboundMcpPool?> _registerMcpTools(
   StorageWiring storage,
   SecurityWiring security,
   TaskWiring task,
-  ThreadBindingStore? threadBindingStore,
-  ChannelManager? channelManager,
   SchedulingWiring scheduling,
   WorkflowDefinitionSource workflowDefinitions,
   WorkflowService workflowService,
@@ -43,29 +41,8 @@ Future<OutboundMcpPool?> _registerMcpTools(
   );
 
   server.registerTool(ReviewListTool(tasks: storage.taskService, authority: workAuthority));
-  // The binding tools register unconditionally: an absent store is reported at
-  // call time, so their availability does not change with an operator toggle.
-  server.registerTool(
-    TaskBindTool(
-      tasks: storage.taskService,
-      bindings: threadBindingStore,
-      channels: channelManager,
-      authority: workAuthority,
-      isAdmin: config.governance.isAdmin,
-      auditLogger: auditLogger,
-    ),
-  );
-  server.registerTool(
-    TaskUnbindTool(
-      tasks: storage.taskService,
-      bindings: threadBindingStore,
-      authority: workAuthority,
-      isAdmin: config.governance.isAdmin,
-      auditLogger: auditLogger,
-    ),
-  );
-  // Registered whatever the store, as the binding tools are: the standalone file store has no feedback record, and
-  // the tool reports that at call time.
+  // Registered whatever the store: the standalone file store has no feedback record, and the tool reports that at
+  // call time.
   server.registerTool(
     FeedbackListTool(
       feedback: storage.reviewFeedbackRepository,
@@ -74,10 +51,22 @@ Future<OutboundMcpPool?> _registerMcpTools(
       authority: workAuthority,
     ),
   );
-  // Registered whatever the store, like feedback_list: without the PostgreSQL proposal record it answers
+  // Registered whatever the store, like feedback_list: without the feedback record it answers
   // improvement_not_enabled at call time.
-  final improvement = ImprovementWiring.of(storage);
-  server.registerTool(ImprovementSignalsTool(signals: improvement.signals, proposals: improvement.proposals));
+  final reviewFeedback = storage.reviewFeedbackRepository;
+  server.registerTool(
+    ImprovementSignalsTool(
+      signals: reviewFeedback == null
+          ? null
+          : ImprovementSignalReader(
+              storage.workflowRunRepository,
+              storage.taskRepository,
+              storage.agentExecutionRepository,
+              storage.taskEventService,
+              reviewFeedback,
+            ),
+    ),
+  );
   // Orchestration and content tools take caller identity from the dispatch,
   // through the shared canonical mapping on both host and container.
   // The only seam instance that carries the approval mode: model-originated
@@ -120,15 +109,8 @@ Future<OutboundMcpPool?> _registerMcpTools(
   for (final tool in harness.semanticMcpTools) {
     server.registerTool(tool);
   }
-  // Register onboarding_complete only when onboarding is active at startup.
-  // The single global MCP surface is shared with task/cron/channel agents;
-  // the tool's onboardingActive flag refuses calls from non-onboarding contexts
-  // even if registration were to occur (belt-and-suspenders).
-  final onboardingFile = File('${config.workspaceDir}/ONBOARDING.md');
-  final onboardingActive = onboardingFile.existsSync();
-  if (onboardingActive) {
-    server.registerTool(OnboardingCompleteTool(workspaceDir: config.workspaceDir, onboardingActive: true));
-  }
+  // Always, because `dartclaw init --personalize` can start onboarding while the server runs.
+  server.registerTool(OnboardingCompleteTool(workspaceDir: config.workspaceDir));
   final sharedWiki = WikiSearchSource(workspaceDir: config.workspaceDir);
   final knowledgeReads = KnowledgeReadAuthority(
     kg: storage.kg,
@@ -220,18 +202,6 @@ Future<OutboundMcpPool?> _registerMcpTools(
       ),
       synthesizer: ContextResearchTool.oneShotSynthesizer(harness.logicalAgentSessions),
       synthesisToolless: contextResearchSynthesisToolless(config, harnessFactory),
-      metricsSink: (metrics) async {
-        ctx.eventBus.fire(
-          ContextResearchMetricsEvent(
-            inputTokens: metrics.inputTokens,
-            outputTokens: metrics.outputTokens,
-            sourcesCount: metrics.sourcesCount,
-            truncated: metrics.truncated,
-            cacheBypass: metrics.cacheBypass,
-            timestamp: DateTime.now(),
-          ),
-        );
-      },
     ),
   );
   return _registerOutboundMcpTools(config, ctx, server, security, transportFactory: outboundMcpTransportFactory);
@@ -257,7 +227,6 @@ Future<OutboundMcpPool?> _registerOutboundMcpTools(
     transportFactory: transportFactory,
     guardDecisionHook: policy.decide,
     auditLogger: security.auditLogger,
-    eventBus: ctx.eventBus,
     contentScan: security.contentScan,
   );
   try {

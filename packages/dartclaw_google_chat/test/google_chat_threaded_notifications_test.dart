@@ -21,23 +21,12 @@ void main() {
   });
 
   /// Scripts the rest client to record each send and answer with [result].
-  void script(({String? messageName, String? threadName, bool usedQuotedMessageMetadata}) Function(bool card) result) {
+  void script(({String? messageName, String? threadName}) Function(bool card) result) {
     restClient = FakeGoogleChatRestClient(
-      onSend:
-          ({
-            required spaceName,
-            text,
-            card,
-            threadKey,
-            threadName,
-            quotedMessageName,
-            quotedMessageLastUpdateTime,
-            textWithoutQuote,
-            fallbackOnQuoteFailure = true,
-          }) async {
-            sends.add((threadKey: threadKey, threadName: threadName, card: card, text: text));
-            return result(card != null);
-          },
+      onSend: ({required spaceName, text, card, threadKey, threadName}) async {
+        sends.add((threadKey: threadKey, threadName: threadName, card: card, text: text));
+        return result(card != null);
+      },
     );
     threaded = GoogleChatChannel(
       config: const GoogleChatConfig(enabled: true),
@@ -116,7 +105,11 @@ void main() {
     });
 
     test('falls back to the plain text, without a card, when card construction fails', () {
-      final failing = GoogleChatThreadedNotifications(restClient, cards: const _ThrowingChatCardBuilder());
+      final failing = GoogleChatThreadedNotifications(
+        restClient,
+        noteParticipation: (_, _) {},
+        cards: const _ThrowingChatCardBuilder(),
+      );
 
       final response = failing.render(
         const ChannelNotification(
@@ -165,13 +158,7 @@ void main() {
 
   group('sendToNewThread', () {
     test('passes the thread key and returns the thread and message names', () async {
-      script(
-        (_) => (
-          messageName: 'spaces/AAA/messages/M1',
-          threadName: 'spaces/AAA/threads/T1',
-          usedQuotedMessageMetadata: false,
-        ),
-      );
+      script((_) => (messageName: 'spaces/AAA/messages/M1', threadName: 'spaces/AAA/threads/T1'));
       final card = builder.confirmationCard(title: 'Run', message: 'Started.');
 
       final post = await threaded.sendToNewThread(
@@ -190,12 +177,8 @@ void main() {
     test('falls back to plain text when the card is refused', () async {
       script(
         (card) => card
-            ? (messageName: null, threadName: null, usedQuotedMessageMetadata: false)
-            : (
-                messageName: 'spaces/AAA/messages/M2',
-                threadName: 'spaces/AAA/threads/T2',
-                usedQuotedMessageMetadata: false,
-              ),
+            ? (messageName: null, threadName: null)
+            : (messageName: 'spaces/AAA/messages/M2', threadName: 'spaces/AAA/threads/T2'),
       );
 
       final post = await threaded.sendToNewThread(
@@ -214,21 +197,15 @@ void main() {
     });
 
     test('returns null when the API returns no message name or no thread name', () async {
-      script((_) => (messageName: null, threadName: null, usedQuotedMessageMetadata: false));
+      script((_) => (messageName: null, threadName: null));
       expect(await threaded.sendToNewThread('spaces/AAA', const ChannelResponse(text: 'x'), threadKey: 'k'), isNull);
 
-      script((_) => (messageName: 'spaces/AAA/messages/M3', threadName: null, usedQuotedMessageMetadata: false));
+      script((_) => (messageName: 'spaces/AAA/messages/M3', threadName: null));
       expect(await threaded.sendToNewThread('spaces/AAA', const ChannelResponse(text: 'x'), threadKey: 'k'), isNull);
     });
 
     test('returns null without sending when there is nothing to deliver', () async {
-      script(
-        (_) => (
-          messageName: 'spaces/AAA/messages/M4',
-          threadName: 'spaces/AAA/threads/T4',
-          usedQuotedMessageMetadata: false,
-        ),
-      );
+      script((_) => (messageName: 'spaces/AAA/messages/M4', threadName: 'spaces/AAA/threads/T4'));
 
       expect(await threaded.sendToNewThread('spaces/AAA', const ChannelResponse(text: ''), threadKey: 'k'), isNull);
       expect(sends, isEmpty);
@@ -237,13 +214,7 @@ void main() {
 
   group('sendToThread', () {
     test('passes the thread name and returns where the message landed', () async {
-      script(
-        (_) => (
-          messageName: 'spaces/AAA/messages/M5',
-          threadName: 'spaces/AAA/threads/T5',
-          usedQuotedMessageMetadata: false,
-        ),
-      );
+      script((_) => (messageName: 'spaces/AAA/messages/M5', threadName: 'spaces/AAA/threads/T5'));
       final card = builder.confirmationCard(title: 'Run', message: 'Finished.');
 
       final post = await threaded.sendToThread(
@@ -259,7 +230,7 @@ void main() {
     });
 
     test('returns null when the API returns none', () async {
-      script((_) => (messageName: null, threadName: null, usedQuotedMessageMetadata: false));
+      script((_) => (messageName: null, threadName: null));
 
       expect(
         await threaded.sendToThread('spaces/AAA', const ChannelResponse(text: 'x'), threadId: 'spaces/AAA/threads/T5'),

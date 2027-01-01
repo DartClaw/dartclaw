@@ -51,7 +51,12 @@ void main() {
   );
 
   test('reopening retains the resume cursor, accounting and authored definition', () async {
-    final original = run('resume-me');
+    final original = run('resume-me').copyWith(
+      contextJson: const {
+        '_approval.pending.stepId': 'gate',
+        'data': {'gate.approval.status': 'pending', 'plan.stdout': 'saved plan'},
+      },
+    );
     await repository.insert(original);
     await store.close();
     store = await FileExecutionStore.open(p.join(directory.path, 'execution.json'));

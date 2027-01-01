@@ -309,6 +309,7 @@ scheduling:
             shellEntry('good', {'FEED_TOKEN': 'feed-secret'}),
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService,
         credentials: const CredentialsConfig(
           entries: {
@@ -335,13 +336,14 @@ scheduling:
     test('a shell entry with enabled: false is not loaded and is not reported missed', () {
       final composed = composeConfigJobs(
         SchedulingConfig(jobs: [shellEntry('paused', const {})..['enabled'] = false]),
+        outstandingDefinitions: const {},
         taskService: taskService,
         credentials: const CredentialsConfig(),
         dataDir: '/tmp/dartclaw-data',
       );
 
       expect(composed.jobs, isEmpty);
-      expect(composed.missedOnceIds, isEmpty);
+      expect(composed.missedOnce.keys, isEmpty);
     });
 
     test('a one-time shell entry is refused at parse, so it never reaches the self-removal path', () {
@@ -352,21 +354,23 @@ scheduling:
             shellEntry('recurring', const {}),
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService,
         credentials: const CredentialsConfig(),
         dataDir: '/tmp/dartclaw-data',
       );
 
-      // Refused as malformed, never as a *missed* one-time entry: `missedOnceIds`
+      // Refused as malformed, never as a *missed* one-time entry: `missedOnce`
       // is what `SchedulingJobsApplier` hands to `removeJobs`, and a shell entry
       // must never reach that write.
       expect(composed.jobs.map((job) => job.id), ['recurring']);
-      expect(composed.missedOnceIds, isEmpty);
+      expect(composed.missedOnce.keys, isEmpty);
     });
 
     test('a shell entry needing no credential loads with its parsed definition', () {
       final composed = composeConfigJobs(
         SchedulingConfig(jobs: [shellEntry('plain', const {})]),
+        outstandingDefinitions: const {},
         taskService: taskService,
         credentials: const CredentialsConfig(),
         dataDir: '/tmp/dartclaw-data',

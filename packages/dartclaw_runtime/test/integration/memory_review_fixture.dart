@@ -14,6 +14,7 @@ import 'package:dartclaw_testing/dartclaw_testing.dart' show seedCanonicalMemory
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:test/test.dart';
+import 'package:uuid/uuid.dart';
 
 final class ReviewFixture {
   new _(this.root);
@@ -22,11 +23,15 @@ final class ReviewFixture {
   late MessageService messages;
   late SessionFindings service;
   late MemoryCorpusService corpus;
+  late MemoryCorpusService agentCorpus;
+  String get agentDir => '${root.path}/agent';
   late Handler handler;
   late String sessionId;
   late int base;
   MemoryCorpusTransition? crashAt;
   var calls = 0;
+  bool invalidOutput = false;
+  final inputs = <Map<String, dynamic>>[];
   bool destinationAvailable = true;
   bool notesOnly = false;
   bool useEarlierSource = false;
@@ -37,12 +42,21 @@ final class ReviewFixture {
   Future<bool> Function()? projection;
   static const token = 'private-review-route-token';
 
-  static Future<ReviewFixture> open() async {
-    final root = await Directory.systemTemp.createTemp('private-review-');
+  factory restored(Directory root, String id, PostgresConversations conversations) => ReviewFixture._(root)
+    ..sessionId = id
+    ..wire(conversations: conversations);
+
+  Future<void> reopenServer(PostgresConversations conversations) async {
+    await close();
+    wire(conversations: conversations);
+  }
+
+  static Future<ReviewFixture> open({PostgresConversations? conversations, Directory? dataDir}) async {
+    final root = dataDir ?? await Directory.systemTemp.createTemp('private-review-');
     final fixture = ReviewFixture._(root);
     addTearDown(() async {
       await fixture.close();
-      await root.delete(recursive: true);
+      if (dataDir == null) await root.delete(recursive: true);
     });
     final workspace = '${root.path}/workspace';
     await Directory(workspace).create();
@@ -52,7 +66,7 @@ final class ReviewFixture {
         'launch': ['Monday'],
       },
     );
-    fixture.wire();
+    fixture.wire(conversations: conversations);
     fixture.sessionId = (await fixture.sessions.createSession()).id;
     await fixture.sessions.updateTitle(fixture.sessionId, 'Launch planning');
     fixture.base = (await fixture.corpus.manifest()).collectionRevision;
@@ -60,9 +74,15 @@ final class ReviewFixture {
     return fixture;
   }
 
-  void wire() {
-    sessions = SessionService(baseDir: '${root.path}/sessions');
-    messages = _ReviewMessages(sessions.baseDir, () async => onPrefix?.call(), () async => onScan?.call());
+  void wire({PostgresConversations? conversations}) {
+    sessions = SessionService(baseDir: '${root.path}/sessions', conversations: conversations);
+    messages = conversations == null
+        ? _ReviewMessages(sessions.baseDir, () async => onPrefix?.call(), () async => onScan?.call())
+        : MessageService(
+            baseDir: sessions.baseDir,
+            conversations: conversations,
+            retentionForSession: sessions.retentionFor,
+          );
     corpus = MemoryCorpusService(
       workspaceDir: '${root.path}/workspace',
       transitionHook: (transition, _) async {
@@ -73,20 +93,30 @@ final class ReviewFixture {
         }
       },
     );
+    agentCorpus = MemoryCorpusService(workspaceDir: agentDir);
     service = SessionFindings(
       sessions: sessions,
       messages: messages,
-      corpusFor: (_) => destinationAvailable ? corpus : null,
+      channelScope: (source, turn) => destinationAvailable && turn.senderId == 'actor-blair' ? 'granted' : null,
+      corpusFor: (session) {
+        if (!destinationAvailable) return null;
+        return session.workspace == null ? corpus : agentCorpus;
+      },
       projectionCurrent: (_) async => await projection?.call() ?? false,
-      extract: (_, _, serialized, _, _) async {
+      extract: (session, _, serialized, _, _) async {
         calls++;
         await onExtract?.call();
         final input = jsonDecode(serialized) as Map<String, dynamic>;
+        inputs.add(input);
+        if (invalidOutput) return FindingsExtraction(payload: {'changes': 'invalid'});
         final supplied = (input['new_originals'] as List).cast<Map<String, dynamic>>().where(
           (row) => row['role'] == 'user',
         );
         final source = (useEarlierSource ? supplied.first : supplied.last)['message_id'] as String;
-        final entry = (await corpus.readCorpus()).topics.firstWhere((topic) => topic.topic == 'launch').entries.first;
+        final entry = (await (session.workspace == null ? corpus : agentCorpus).readCorpus()).topics
+            .firstWhere((topic) => topic.topic == 'launch')
+            .entries
+            .first;
         return FindingsExtraction(
           payload: {
             'findings': [
@@ -97,7 +127,7 @@ final class ReviewFixture {
               },
             ],
             'changes': [
-              if (!notesOnly) ...[
+              if (!notesOnly && input['private_base'] != null) ...[
                 {
                   'entry_id': entry.id,
                   'topic': 'launch',
@@ -133,6 +163,7 @@ final class ReviewFixture {
   }
 
   Future<void> close() async {
+    await agentCorpus.close();
     await corpus.close();
     await messages.dispose();
   }
@@ -142,22 +173,36 @@ final class ReviewFixture {
     wire();
   }
 
-  Future<String> exchange(String text, {String? inSession}) async {
+  Future<String> exchange(String text, {String? inSession, String? scope}) async {
     final id = inSession ?? sessionId;
-    final original = await messages.insertMessage(
+    final original = await request(id, text);
+    await complete(id, original, scope: scope);
+    return original;
+  }
+
+  Future<String> request(String id, String text) async {
+    final requestId = const Uuid().v4();
+    final original = await messages.insertMessageWithIdentity(
       sessionId: id,
+      messageId: requestId,
+      createdAt: DateTime.now(),
+      admission: (turnId: 'turn-$requestId', submissionId: requestId, revisionId: requestId, intent: 'message'),
       role: 'user',
       content: text,
       metadata: '{"senderId":"actor-blair","senderDisplayName":"Blair"}',
     );
+    return original.id;
+  }
+
+  Future<void> complete(String id, String requestId, {String? scope}) async {
     await TurnCompletion.persistSuccess(
       messages,
       sessionId: id,
-      requestId: original.id,
-      turnId: 'turn-${original.id}',
+      requestId: requestId,
+      turnId: 'turn-$requestId',
       answer: 'Confirmed this update.',
+      channelReplayScope: scope,
     );
-    return original.id;
   }
 
   Future<({int status, Map<String, dynamic> json})> call(
@@ -211,7 +256,29 @@ final class ReviewFixture {
       for (final entry in topic.entries) entry.content,
   ]..sort();
 
-  Future<void> otherEdit() async {
+  Future<Map<String, dynamic>> scheduledDecision(int index) async {
+    final fixture = this;
+    final next = await fixture.service.prepare(
+      fixture.sessionId,
+      scheduled: true,
+      scheduledExtract: (session, state, input, provenance, check) async {
+        final reply = await fixture.service.extract(session, state, input, provenance, check);
+        final changes = (reply.payload!['changes'] as List).cast<Map<String, dynamic>>();
+        changes.first['after'] = 'Decision $index';
+        return FindingsExtraction(
+          payload: {
+            ...reply.payload!,
+            'changes': [changes.first],
+          },
+        );
+      },
+    );
+    final current = await fixture.service.reviewDetail(fixture.sessionId, next.summary!.reviewId!);
+
+    return current!;
+  }
+
+  Future<void> otherEdit({String outcome = 'committed'}) async {
     final revision = (await corpus.manifest()).collectionRevision;
     final result = await MemoryApplyService(corpus: corpus, reconcileIndex: (_, _, _, _, _) {}).apply(
       {
@@ -223,7 +290,7 @@ final class ReviewFixture {
       userId: 'owner',
       provenance: MemorySourceRef(sourceLocator: 'operator edit', caller: 'owner'),
     );
-    expect(result['canonicalOutcome'], 'committed');
+    expect(result['canonicalOutcome'], outcome);
   }
 }
 

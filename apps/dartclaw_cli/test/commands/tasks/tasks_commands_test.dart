@@ -39,6 +39,20 @@ void main() {
       expect(transport.requests.single.uri.query, contains('status=running'));
     });
 
+    test('list refuses a non-numeric limit without a request', () async {
+      final transport = FakeApiTransport();
+      final command = TasksListCommand(
+        apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+        writeLine: (_) {},
+      );
+
+      await expectLater(
+        (CommandRunner<void>('dartclaw', 'test')..addCommand(command)).run(['list', '--limit', 'ten']),
+        throwsA(isA<UsageException>().having((e) => e.message, 'message', contains('--limit'))),
+      );
+      expect(transport.requests, isEmpty);
+    });
+
     test('list refuses the retired type option', () {
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(TasksListCommand());
 

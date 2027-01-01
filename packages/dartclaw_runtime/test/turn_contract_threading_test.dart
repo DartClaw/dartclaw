@@ -154,7 +154,9 @@ void main() {
     expect(costData['cache_read_tokens'], 3);
     expect(costData['cost_reported_turn_count'], 1);
     expect(costData['turn_count'], 2);
-    expect((await readSessionUsage(kvService, session.id)).estimatedCostUsd, isNull);
+    final usage = await readSessionUsage(kvService, session.id);
+    expect(usage.reportedCostUsd, 0.20);
+    expect(usage.costReportedTurnCount, lessThan(usage.turnCount));
   });
 
   test('resumed Claude snapshots add only their native-session increments', () async {

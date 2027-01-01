@@ -1083,18 +1083,22 @@ final class _PausingApprovalSessionService extends SessionService {
   final releaseWrite = Completer<void>();
 
   @override
-  Future<ConversationState> getConversationState(String id) {
+  Future<ConversationState> getConversationState(String id, {bool withRecords = true}) {
     reads += 1;
-    return super.getConversationState(id);
+    return super.getConversationState(id, withRecords: withRecords);
   }
 
   @override
-  Future<void> updateConversationState(String id, ConversationState state) async {
+  Future<void> updateConversationState(
+    String id,
+    ConversationState state, {
+    ({ConversationSubmissionClaim claim, String metadata})? original,
+  }) async {
     writes += 1;
     if (pauseState != null && state.findRecord('shutdown-approval')?.state == pauseState && !writeStarted.isCompleted) {
       writeStarted.complete();
       await releaseWrite.future;
     }
-    await super.updateConversationState(id, state);
+    await super.updateConversationState(id, state, original: original);
   }
 }

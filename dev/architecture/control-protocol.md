@@ -2,7 +2,7 @@
 
 How DartClaw drives provider binaries and runs a turn: the `AgentHarness` abstraction, the three subprocess protocols behind it (Claude Code JSONL, Codex app-server JSON-RPC, ACP stdio JSON-RPC), the execution coordinator and turn runner that wrap a harness, MCP tool exposure, and harness crash recovery. Package topology and service wiring live in [System Architecture](system-architecture.md). Guard semantics, credential mediation and container isolation live in [Security Architecture](security-architecture.md). Sessions, locks and the event bus live in [Session & State Architecture](session-state-architecture.md). Task and workflow orchestration on top of turns live in [Task Execution](task-execution-architecture.md) and [Workflow Architecture](workflow-architecture.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -35,7 +35,7 @@ Stdio was chosen over HTTP/WebSocket (needs a listening port, which fights `--ne
 | `ExecutionCoordinator` | Sole post-governance allocator: lane choice, capacity permits, worker reuse, replacement, quarantine | `dartclaw_runtime/lib/src/execution_coordinator*.dart` |
 | `TurnManager` | Facade over the coordinator: reserve, execute, cancel, outcome lookup across runners | `dartclaw_runtime/lib/src/turn_manager.dart` (interface in `dartclaw_core/lib/src/turn/turn_manager.dart`) |
 | `TurnRunner` | One harness's turn engine: guards, prompt, event stream, usage, persistence, limits, cancel | `dartclaw_runtime/lib/src/turn_runner*.dart` (interface in `dartclaw_core/lib/src/turn/turn_runner.dart`) |
-| `TurnStateStore` | File-backed record of in-flight turns for crash detection | `dartclaw_core/lib/src/storage/turn_state_store.dart` |
+| `TurnStateStore` | Active turn reservations in installed PostgreSQL or standalone JSON | `dartclaw_core/lib/src/storage/turn_state_store.dart` |
 | `McpProtocolHandler` | `/mcp` JSON-RPC server exposing DartClaw tools to harnesses | `dartclaw_runtime/lib/src/mcp/` |
 
 [![Harness architecture: host, harness contract, provider processes](diagrams/protocol-harness-architecture.svg)](diagrams/protocol-harness-architecture.svg)
@@ -60,6 +60,7 @@ Capabilities are getters that default to the safe answer. Callers read them; the
 | `supportsStructuredOutput` | yes | no | no | Typed readback of an enforced schema |
 | `supportsOutputSchemaConstraint` | no | yes | no | Reply text constrained to the schema, no typed readback |
 | `supportsNoWorkTools` | yes | no | no | Can enforce an explicitly empty work-tool policy |
+| `supportsMaxTurns` | yes | no | no | Enforces the `agent.max_turns` ceiling inside one exchange; startup warns for a configured provider that does not |
 | `supportsPreCompactHook` | yes | no | no | The native hook supplies the observation trigger |
 | `supportsCachedTokens` | yes | yes | yes | Reports cache token counts |
 | `supportsCostReporting` | yes | no | no | Reports cost |
@@ -129,7 +130,7 @@ Workflow `format: json` steps run on this: the provider enforces where it can, a
 
 ### 2.4 Construction: factory, registrars, launch options
 
-`HarnessFactory` registers `claude` and `codex` itself and accepts further providers via `register`/`registerFirstClaim`. `AcpHarnessRegistrar` (`dartclaw_acp`) contributes ACP entries through `DartclawRuntime.build(harnessRegistrars:)`, so the server has no ACP branch. The first registrar to claim a provider id owns its factory, executable, container profile and credential overlay. `HarnessFactoryConfig` is the immutable construction bundle (cwd, executable, environment, guard chain, container manager, provider options, declared tools and writable roots).
+`HarnessFactory` registers `claude` and `codex` itself and accepts further providers via `register`/`registerFirstClaim`. `AcpHarnessRegistrar` (`dartclaw_acp`) contributes ACP entries through `DartclawRuntime.build(harnessRegistrars:)`, so the server has no ACP branch. The first registrar to claim a provider id owns its factory, executable and credential overlay. `HarnessFactoryConfig` is the immutable construction bundle (cwd, executable, environment, guard chain, container manager, provider options, declared tools and writable roots).
 
 `HarnessLaunchOptions` are spawn-time and fixed for a harness's life: `disallowedTools`, `maxTurns`, `model`, `effort`, `appendSystemPrompt`, `mcpServerUrl`, `mcpGatewayToken`. Per-turn `model`/`effort`/`maxTurns`/`directory`/persona/schema/provider-session inputs override them (2.5).
 
@@ -153,7 +154,7 @@ claude --print --input-format stream-json --output-format stream-json --verbose 
        [--permission-mode <mode>] [--permission-prompts none]
        [--dangerously-skip-permissions | --permission-prompt-tool stdio]
        [--setting-sources project] [--add-dir <agent-workspace>]
-       --model <model, default opus[1m]> [--effort <level>]
+       [--model <model>] [--effort <level>]
        [--append-system-prompt <prompt>] [--mcp-config <path>] [--settings <json>]
        [--json-schema <json>] [--max-turns <n>] [--disallowedTools <name>...]   # variadic, always last
 ```
@@ -164,7 +165,7 @@ claude --print --input-format stream-json --output-format stream-json --verbose 
 | `--setting-sources project` | Emitted only for direct (non-container) spawns when `providers.claude.inherit_user_settings: false`. Default is to inherit user, project and local settings ([ADR-027](../adrs/027-claude-harness-setting-sources-default.md)) |
 | `--add-dir` | The configured agent's pinned workspace, so Claude finds its `.claude/skills` independent of the turn's cwd. Omitted for restricted and unconfigured agents |
 | `--settings` | Inline JSON from the provider's `sandbox`/`permissions`/`settings` options plus allow rules derived from a workflow step's declared tools (`ClaudeSettingsBuilder`). POSIX permission-pattern syntax; Windows drive roots become `//c/path/**`; UNC roots are omitted because Claude does not support most UNC working directories (operators map a drive letter); POSIX roots keep their bytes, a filename's backslash included |
-| `--disallowedTools` | `agent.disallowed_tools` plus the native web tools: on host spawns `WebFetch` whenever the MCP server is mounted and `WebSearch` when a search provider is configured (the guarded MCP versions replace them); in containers both always, since they execute at the provider outside `network:none` ([ADR-052](../adrs/052-native-provider-web-tools-denied-all-container-profiles.md)). Names go through `ToolPolicyCascade.normalizeEntry` and `ClaudeProtocolAdapter.nativeToolNames` (`shell` → `Bash`, `file_edit` → `Edit` + `NotebookEdit`) |
+| `--disallowedTools` | `agent.disallowed_tools` plus the native web tools: on host spawns `WebFetch` whenever the MCP server is mounted and `WebSearch` when a search provider is configured (the guarded MCP versions replace them); in containers both always, since they execute at the provider outside `network:none` ([ADR-052](../adrs/052-native-provider-web-tools-denied-all-container-profiles.md)). Names go through `ToolPolicyCascade.normalizeEntry` and `ClaudeProtocolAdapter.nativeToolNames` (`shell` → `Bash` + `Monitor` + `PowerShell`, `file_edit` → `Edit` + `NotebookEdit`) |
 | `--json-schema` | Only when the turn carries an output schema (2.3) |
 | `--max-turns` | `agent.max_turns` or a per-turn override. Exceeding it ends the turn with `subtype: error_max_turns`, mapped to an error result |
 | `--mcp-config` | Path to an ephemeral config pointing at the internal MCP server (section 8) |
@@ -311,7 +312,7 @@ Each turn is a `turn/start` on the thread with:
 | Config (`providers.codex.options`) | Sent as |
 |---|---|
 | `approval: on-request` | `approvalPolicy: "on-request"`. The broadest interception for the guard chain |
-| `approval: unless-allow-listed` | `"granular"`. Safe-listed commands emit no approval request |
+| `approval: unless-allow-listed` | `{"granular": {…}}` with every category `true`, so Codex refuses none of them on its own. Safe-listed commands emit no approval request. Only with this value does `initialize` carry `capabilities.experimentalApi`, which Codex requires for an object policy (verified codex-cli 0.180.0) |
 | `approval: never` | `"never"`. No approval requests |
 | `sandbox: read-only` / `workspace-write` / `danger-full-access` | `readOnly` / `workspaceWrite` / `dangerFullAccess` |
 
@@ -358,11 +359,11 @@ The legacy `control/approval` and `approval/request` shapes are still accepted. 
 
 ## 5. ACP
 
-`AcpHarness`, `AcpClient` (JSON-RPC peer on `json_rpc_2`), config parsing, validation and the registrar live in `dartclaw_acp`. The harness does not extend `BaseHarness`; `ndjsonChannel` (`dartclaw_acp/lib/src/ndjson_channel.dart`) is its line transport and routes undecodable stdout to `onStreamError` so a provider fault ends the turn.
+`AcpHarness`, `AcpClient` (JSON-RPC peer on `json_rpc_2`), config parsing and the registrar live in `dartclaw_acp`. The harness does not extend `BaseHarness`; `ndjsonChannel` (`dartclaw_acp/lib/src/ndjson_channel.dart`) is its line transport and routes undecodable stdout to `onStreamError` so a provider fault ends the turn.
 
 - Every turn creates an ACP session (`session/new`), injects bounded history ahead of the current message, prompts, and closes the session. Cancel sends `session/cancel`, completes the turn as `cancelled`, then stops the process. A process exit fails the active turn and leaves the worker `crashed`; there is no in-place backoff restart, so the coordinator's reuse check (state must be `idle`) discards it.
 - No continuity, resume, structured output, cost, tool-approval events, or model/effort overrides (`EffectiveContextCapabilities.unavailable`).
-- Reverse-calls are registered only for host execution and bound to the active host session and effective workspace directory; calls outside an active turn are rejected.
+- Reverse-calls are bound to the active host session and effective workspace directory; calls outside an active turn are rejected.
 
 | ACP method | Canonical tool | Handling |
 |---|---|---|
@@ -371,7 +372,7 @@ The legacy `control/approval` and `approval/request` shapes are still accepted. 
 | `session/request_permission` | the request's `operation` (or `tool`) | Same call with `rawProviderToolName: session/request_permission`; answers `granted`, and an evaluation error denies |
 | `terminal/*` | none | Refused: DartClaw cannot yet prove containment of the whole spawned process tree |
 
-**Guard mediation and containers.** Only `topology: direct` agents that advertise and honor host `fs` capabilities can be guard-mediated. A guarded Goose registration is refused at startup (its profile needs the `terminal` reverse-call, which DartClaw does not advertise); Vibe, which needs only `fs`, is the guard-mediatable verified target. Known relay selectors such as `claude-acp`, `codex-acp` are rejected; `requires_guard_mediation: true` requires `topology: direct`, `verification` and `model_provider`. Relay and unverified agents (the default when `topology` is omitted) claim no mediation, so a container would be their only boundary, and DartClaw mediates no provider credential or host capability for an ACP client inside a container. They are therefore unavailable: config validation requires them to declare `container_isolation_required: true`, and `acpContainerRequirementError` then fails startup for any registration that requires a container boundary. In effect only a `direct` registration with `container_isolation_required: false` starts, and only on host execution. Compatibility comes from `ProviderExecutionSupport.acp` intersected with the resolved execution policy; no launch path substitutes host execution for a rejected container policy.
+**No confinement.** The agent decides which operations to send as reverse-calls, so the guards above check requests and do not confine the process. A container would, but DartClaw mediates no provider credential or host capability for an ACP client inside one, so `ProviderExecutionSupport.acp` refuses every container policy and no launch path substitutes host execution for it. Every ACP agent therefore runs unguarded on the host, and `AcpHarnessRegistrar` refuses startup unless its registration sets `runs_unguarded_on_host: true`. `activate` then registers each supported id (`goose`, `vibe`) whose binary answers `--version` and logs a warning for the rest.
 
 ---
 
@@ -469,11 +470,11 @@ How the text reaches the provider depends on `promptStrategy`. For `append` harn
 | Process exit | `BaseHarness` exit watcher (guarded by `_spawnGeneration`, so a stale handler cannot affect a newer process) enters `crashed`, increments `crashCount` and fails the in-flight attempt. The next `turn()` calls `recoverFromCrash`, waits `baseBackoff × 2^(crashCount-1)` (5, 10, 20, 40, 80 s with the defaults) and restarts. It throws `StateError('Harness unavailable: max retries exceeded')` once `crashCount > maxRetries` (5). A completed turn resets the counter. The restart admits only a new request using § 2.2. ACP has no in-place restart |
 | Unconfirmed exit | Neither an in-place restart nor a coordinator replacement may start while the managed root's exit is unconfirmed; the coordinator quarantines the permit (6.2) |
 | Output floods | `BaseHarness` bounds each of stdout and stderr at 16 MiB held in an unterminated line; completed lines are consumed as they end, so a turn's total output is not capped. A breach, or undecodable bytes, is a stream fault: the process is torn down and the turn fails with a `ProcessOutputLimitException`/`ProcessStreamException` message |
-| Turn in flight at host crash | `TurnStateStore` (`turn_state.json` in the data dir, or the standalone dir) records `turnId` and `startedAt` per session at reservation, synchronously through `secureWriteFileSync`, and deletes it on settlement or cancel. On serving startup, storage wiring scans before the active-store gate and warns once per orphan without deleting; after `wire()`, `detectAndCleanOrphanedTurns()` removes the records, remembers the session ids and `consumeRecoveryNotice(sessionId)` returns `true` once per session so the web UI shows a recovery banner. Opening the store clears temp siblings and quarantines malformed content; failing to open it exits the process. Headless workflows do not scan or acknowledge serving orphans |
-| Messages | Sessions store messages as NDJSON with line-number cursors, so a client resumes from "after cursor X" ([Session & State Architecture](session-state-architecture.md)) |
+| Turn in flight at host crash | `TurnStateStore` commits `turn_markers` before dispatch and conditionally deletes only the exact session, turn and start time at settlement. `detectAndCleanOrphanedTurns()` remembers one notice per affected session before acknowledgement. Failed acknowledgements preserve evidence. The notice carries no replay authority. `PostgresConversations` reconciles provider claims and committed originals independently. Standalone workers use their own `turn_state.json` and skip the serving recovery scan. |
+| Messages | The server commits original message IDs and cursors together. Clients resume from the last observed cursor ([Session & State Architecture](session-state-architecture.md)). |
 | Failed task | The worktree is preserved for inspection; cleanup happens on accept, reject or cancel ([Task Execution](task-execution-architecture.md)) |
 
-[![Host crash: the turn_state.json record from reserve to recovery notice](diagrams/protocol-orphaned-turns.svg)](diagrams/protocol-orphaned-turns.svg)
+[![Host crash: the reservation from admission to recovery notice](diagrams/protocol-orphaned-turns.svg)](diagrams/protocol-orphaned-turns.svg)
 
 Protocol and turn errors:
 
@@ -530,10 +531,10 @@ Each transport resolves one `McpCaller` (identity, active turn, policy) and serv
 | Web | `web_fetch` (SSRF-hardened, content-scanned) | Always |
 | Search | `brave_search`, `tavily_search` | When the provider is enabled with an API key |
 | Sessions | `sessions_spawn`, `sessions_send` | Always |
-| Tasks | `task_create`, `task_review`, `task_list`, `review_list`, `task_bind`, `task_unbind`, `feedback_list` | Always; the binding tools and `feedback_list` report an absent store at call time |
+| Tasks | `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list` | Always; `feedback_list` reports an absent store at call time |
 | Workflows and schedules | `workflow_run`, `workflow_list`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes`, `workflow_status`, `schedule_upsert`, `schedule_list`, `attach_media` | Always |
-| Improvement | `improvement_signals` (read; the calling workflow run's project, `admin` feedback and host-recorded failures only, under a filter the host fixes; no arguments) | Always; answers `improvement_not_enabled` without the PostgreSQL proposal store |
-| Onboarding | `onboarding_complete` | Only while `ONBOARDING.md` exists at startup |
+| Improvement | `improvement_signals` (read; the calling workflow run's project, `admin` feedback and host-recorded failures only, under a filter the host fixes; no arguments) | Always; answers `improvement_not_enabled` without the PostgreSQL feedback store |
+| Onboarding | `onboarding_complete` | Always; reports that onboarding is already complete when `ONBOARDING.md` is absent |
 | Outbound MCP | One adapter per surfaced tool of each enabled `mcp_servers` entry | Startup; name collisions are fatal |
 
 `sessions_spawn`, `sessions_send` and `schedule_upsert` refuse a turn whose admitting row has `domains` or is no longer loaded. On an allowed session call, the tools run the child on a provider worker lease with fail-fast admission and `outputSchemaWhenSupported`. Cancelling the caller's turn does not cancel the child because the dispatch awaits its outcome without a link to the parent turn. Outbound MCP and its egress guard are in [Security Architecture](security-architecture.md) and [ADR-039](../adrs/039-outbound-mcp-trust-boundary-and-transport.md).

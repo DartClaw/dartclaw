@@ -1,19 +1,36 @@
 part of 'conversation_service.dart';
 
 extension _ConversationServicePersistence on ConversationService {
-  Future<ConversationState> _snapshot(String sessionId) async {
+  Future<ConversationState> _snapshot(String sessionId, {bool currentOnly = false}) async {
     await _ensureRecovered(sessionId);
     return mutations.run(sessionId, () async {
-      final state = await sessions.getConversationState(sessionId);
+      final state = currentOnly
+          ? await sessions.getDispatchState(sessionId, pendingApprovals: true)
+          : await sessions.getConversationState(sessionId);
       final snapshot = await _ensureContext(sessionId, state);
       return presentContextTelemetry(snapshot, sessionId, turns);
+    });
+  }
+
+  /// Applies one provider callback to a bounded read of [recordId] and the attempt owning [turnId], live or settled.
+  Future<void> _runCallback(
+    String sessionId,
+    String turnId,
+    String recordId,
+    Future<void> Function(ConversationState snapshot, String? attemptId) apply,
+  ) async {
+    await _ensureRecovered(sessionId);
+    await mutations.run(sessionId, () async {
+      final state = await sessions.getDispatchState(sessionId, turnId: turnId, recordIds: [recordId]);
+      final snapshot = await _ensureContext(sessionId, state);
+      await apply(snapshot, _submissionForTurn(snapshot, turnId)?.attemptId);
     });
   }
 
   Future<ConversationState> _recordTelemetry(String sessionId, SessionContextTelemetry telemetry) => mutations.run(
     sessionId,
     () async {
-      var state = await sessions.getConversationState(sessionId);
+      var state = await sessions.getDispatchState(sessionId);
       if (telemetry.sessionId != sessionId) {
         throw ConversationMutationException(400, 'TELEMETRY_SESSION_MISMATCH', 'Telemetry belongs to another session');
       }
@@ -28,7 +45,8 @@ extension _ConversationServicePersistence on ConversationService {
   );
 
   Future<List<Message>> _visibleMessages(String sessionId) async {
-    final state = await snapshot(sessionId);
+    await _ensureRecovered(sessionId);
+    final state = await sessions.getConversationState(sessionId, withRecords: false);
     return (await messages.getMessages(sessionId))
         .where((message) => state.includesMessage(message.id))
         .toList(growable: false);
@@ -36,7 +54,12 @@ extension _ConversationServicePersistence on ConversationService {
 
   Future<void> _trackWork(Future<void> work) {
     late final Future<void> pending;
-    pending = work.whenComplete(() => _pendingWork.remove(pending));
+    pending = work
+        .onError<StorageConnectionException>((error, stack) {
+          // Retired callbacks must leave the durable dispatch for the validated successor.
+          ConversationService._log.warning('Conversation work interrupted by storage loss', error, stack);
+        })
+        .whenComplete(() => _pendingWork.remove(pending));
     _pendingWork.add(pending);
     return pending;
   }
@@ -47,15 +70,19 @@ extension _ConversationServicePersistence on ConversationService {
     }
   }
 
+  Future<bool> _usesPostgres(String sessionId) async =>
+      messages.conversations != null && requireSession(await sessions.getSession(sessionId)).retention.isDurable;
+
   Future<bool> _usesDurableFiles(String sessionId) async =>
-      requireSession(await sessions.getSession(sessionId)).retention.isDurable;
+      messages.conversations == null && requireSession(await sessions.getSession(sessionId)).retention.isDurable;
 
   Future<void> _observeOutcome(String sessionId, String turnId) async {
     final outcome = await turns.waitForOutcome(sessionId, turnId);
     await mutations.run(sessionId, () async {
-      var state = await sessions.getConversationState(sessionId);
+      final calls = _toolOutcomes(outcome);
+      var state = await sessions.getDispatchState(sessionId, recordIds: calls.keys);
       final current = _submissionForTurn(state, turnId);
-      if (current == null || _isTerminal(current.workState)) return;
+      if (current == null || current.workState.isTerminal) return;
       final terminal = current.copyWith(
         workState: switch (outcome.status) {
           TurnStatus.completed => ConversationWorkState.completed,
@@ -64,7 +91,7 @@ extension _ConversationServicePersistence on ConversationService {
         },
         updatedAt: clock().toUtc(),
       );
-      state = _retainToolOutcome(state, current, outcome);
+      state = _retainToolOutcomes(state, current, outcome, calls);
       state = state.put(terminal);
       final temporaryEnding = switch (sessions.temporaryEndState(sessionId)) {
         'ending' || 'end_failed' => true,
@@ -125,9 +152,14 @@ extension _ConversationServicePersistence on ConversationService {
     await _persist(sessionId, state, accepted, 'queue_release');
     try {
       await _dispatch(sessionId, state, accepted, replayed: false);
-    } on ConversationMutationException catch (error) {
+    } on StorageException catch (error, stackTrace) {
+      ConversationService._log.warning('Queue reservation failed in session $sessionId', error, stackTrace);
+    } on ConversationMutationException catch (error, stackTrace) {
+      if (error.code == 'SUBMISSION_INTEGRITY_FAILED') {
+        ConversationService._log.warning('Redispatch of deferred work failed in session $sessionId', error, stackTrace);
+      }
       // No request is waiting on a queue release, and tracked work that rejects would fail the shutdown drain.
-      if (error.code != 'SERVER_STOPPING') rethrow;
+      if (error.code != 'SERVER_STOPPING' && error.code != 'SUBMISSION_INTEGRITY_FAILED') rethrow;
     }
   }
 
@@ -151,7 +183,7 @@ extension _ConversationServicePersistence on ConversationService {
     await _trackWork(
       mutations
           .run(sessionId, () async {
-            final state = await sessions.getConversationState(sessionId);
+            final state = await sessions.getDispatchState(sessionId);
             // A running turn releases the queue itself when it settles.
             if (_stopping || _hasBlockingDispatch(state) || turns.isActive(sessionId)) return;
             await _dispatchFirstQueued(sessionId, state);
@@ -183,13 +215,15 @@ extension _ConversationServicePersistence on ConversationService {
     });
   }
 
-  Future<Message> _verifyCommittedSubmission(String sessionId, ConversationSubmissionClaim submission) async {
+  Future<(Message, Map<String, dynamic>)> _verifyCommittedSubmission(
+    String sessionId,
+    ConversationSubmissionClaim submission,
+  ) async {
     if (submission.commitState != SubmissionCommitState.committed) {
       throw StateError('Submission ${submission.submissionId} is not committed');
     }
-    final transcript = (await messages.getMessages(sessionId)).where((message) => message.id == submission.messageId);
-    if (transcript.length != 1) throw StateError('Transcript message does not match ${submission.submissionId}');
-    final message = transcript.single;
+    final message = await messages.getMessage(sessionId, submission.messageId);
+    if (message == null) throw StateError('Transcript message does not match ${submission.submissionId}');
     if (message.role != 'user' || message.content != submission.message) {
       throw StateError('Transcript message does not match ${submission.submissionId}');
     }
@@ -223,7 +257,7 @@ extension _ConversationServicePersistence on ConversationService {
       }
     }
 
-    if (submission.attachments.isEmpty) return message;
+    if (submission.attachments.isEmpty) return (message, await _turnEntry(message, const []));
     if (durable) {
       final expectedManifest = <String, Object?>{
         'submissionId': submission.submissionId,
@@ -237,6 +271,7 @@ extension _ConversationServicePersistence on ConversationService {
         throw StateError('Accepted attachment manifest does not match ${submission.submissionId}');
       }
     }
+    final staged = <Map<String, dynamic>>[];
     for (final attachment in submission.attachments) {
       final resolved = await resolveAttachment(sessionId, attachment.id);
       if (resolved['filename'] != attachment.filename ||
@@ -245,6 +280,7 @@ extension _ConversationServicePersistence on ConversationService {
           resolved['digest'] != attachment.digest) {
         throw StateError('Attachment does not match ${attachment.id}');
       }
+      staged.add(resolved);
       if (durable) {
         final metadataFile = File(p.join(messages.baseDir, sessionId, 'attachments', '${attachment.id}.json'));
         final attachmentMetadata = jsonDecode(await metadataFile.readAsString());
@@ -253,7 +289,7 @@ extension _ConversationServicePersistence on ConversationService {
         }
       }
     }
-    return message;
+    return (message, await _turnEntry(message, staged));
   }
 
   Future<void> _ensureRecovered(String sessionId) {
@@ -286,6 +322,9 @@ extension _ConversationServicePersistence on ConversationService {
         'Submission recovery failed integrity checks',
         current: next,
       );
+    }
+    if (current.turnId != null && turns.isActiveTurn(sessionId, current.turnId!) && await _usesPostgres(sessionId)) {
+      return ConversationAdmission(submission: current, snapshot: next, replayed: true);
     }
     if (current.workState == ConversationWorkState.dispatching ||
         current.workState == ConversationWorkState.running ||
@@ -347,8 +386,20 @@ extension _ConversationServicePersistence on ConversationService {
       }
     }
     final metadata = await _metadataFor(sessionId, submission);
+    if (await _usesPostgres(sessionId)) {
+      final committed = submission.copyWith(commitState: SubmissionCommitState.committed, updatedAt: clock().toUtc());
+      final next = state.put(committed);
+      await sessions.updateConversationState(
+        sessionId,
+        next,
+        original: (claim: committed, metadata: jsonEncode(metadata)),
+      );
+      _broadcast(sessionId, next.revision);
+      return ConversationAdmission(submission: committed, snapshot: next, replayed: false);
+    }
     if (submission.replacesRevisionId == null) {
       await messages.insertMessageWithIdentity(
+        expectedLifetime: state.lifetime,
         sessionId: sessionId,
         messageId: submission.messageId,
         role: 'user',
@@ -359,6 +410,7 @@ extension _ConversationServicePersistence on ConversationService {
       );
     } else {
       await messages.replaceMessageWithIdentity(
+        expectedLifetime: state.lifetime,
         sessionId: sessionId,
         messageId: submission.messageId,
         content: submission.message,
@@ -559,7 +611,7 @@ extension _ConversationServicePersistence on ConversationService {
             'Only durable owner web chats can move between General chat and projects',
           );
         }
-        if (turns.isActive(sessionId) || state.submissions.any((item) => !_isTerminal(item.workState))) {
+        if (turns.isActive(sessionId) || state.submissions.any((item) => !item.workState.isTerminal)) {
           throw const ConversationMutationException(
             409,
             'CONTEXT_MOVE_BUSY',
@@ -589,29 +641,19 @@ extension _ConversationServicePersistence on ConversationService {
         final source = previousProjectId == null ? 'General chat' : (previousProject?.name ?? previousProjectId);
         final project = projectId == null ? null : await projects?.get(projectId);
         final destination = projectId == null ? 'General chat' : (project?.name ?? projectId);
-        next = ConversationState(
-          revision: next.revision,
-          lifetime: next.lifetime,
-          clearedAt: next.clearedAt,
-          submissions: next.submissions,
-          records: [
-            ...next.records,
-            ConversationDisplayRecord(
-              id: ConversationService._uuid.v4(),
-              attemptId: '',
-              turnId: '',
-              kind: ConversationRecordKind.contextChange,
-              state: ConversationRecordState.succeeded,
-              label:
-                  'Moved from $source to $destination. Future messages run in $destination. Earlier history stays here.',
-              createdAt: now,
-              updatedAt: now,
-            ),
-          ],
-          branches: next.branches,
-          currentContext: next.currentContext,
-          nextContext: next.nextContext,
-          telemetry: next.telemetry,
+        next = state.moveContext(
+          context,
+          ConversationDisplayRecord(
+            id: ConversationService._uuid.v4(),
+            attemptId: '',
+            turnId: '',
+            kind: ConversationRecordKind.contextChange,
+            state: ConversationRecordState.succeeded,
+            label:
+                'Moved from $source to $destination. Future messages run in $destination. Earlier history stays here.',
+            createdAt: now,
+            updatedAt: now,
+          ),
         );
       }
       await sessions.updateConversationState(sessionId, next);
@@ -638,17 +680,7 @@ extension _ConversationServicePersistence on ConversationService {
       provider: provider,
       allowImplicitLocal: !ownerWorkspace,
     );
-    final initialized = ConversationState(
-      revision: persist ? state.revision + 1 : state.revision,
-      lifetime: state.lifetime,
-      clearedAt: state.clearedAt,
-      submissions: state.submissions,
-      records: state.records,
-      branches: state.branches,
-      currentContext: state.currentContext,
-      nextContext: context,
-      telemetry: state.telemetry,
-    );
+    final initialized = state.stageContext(context, persist: persist);
     if (persist) {
       await sessions.updateConversationState(sessionId, initialized);
       _broadcast(sessionId, initialized.revision);
@@ -846,15 +878,23 @@ extension _ConversationServicePersistence on ConversationService {
     return next;
   }
 
-  ConversationState _retainToolOutcome(
+  /// The turn's tool calls by display record ID. The first call keeps an ID the provider repeats.
+  Map<String, ToolCallRecord> _toolOutcomes(TurnOutcome outcome) {
+    final calls = <String, ToolCallRecord>{};
+    for (final (index, call) in outcome.toolCalls.indexed) {
+      calls.putIfAbsent(call.id ?? '${outcome.turnId}:tool:$index', () => call);
+    }
+    return calls;
+  }
+
+  ConversationState _retainToolOutcomes(
     ConversationState state,
     ConversationSubmissionClaim submission,
     TurnOutcome outcome,
+    Map<String, ToolCallRecord> calls,
   ) {
     var next = state;
-    for (var index = 0; index < outcome.toolCalls.length; index++) {
-      final call = outcome.toolCalls[index];
-      final id = call.id ?? '${outcome.turnId}:tool:$index';
+    for (final MapEntry(key: id, value: call) in calls.entries) {
       final existing = next.findRecord(id);
       if (existing != null && _isTerminalRecordState(existing.state)) continue;
       final now = outcome.completedAt.toUtc();
@@ -864,9 +904,9 @@ extension _ConversationServicePersistence on ConversationService {
         turnId: outcome.turnId,
         kind: ConversationRecordKind.tool,
         state: call.success ? ConversationRecordState.succeeded : ConversationRecordState.failed,
-        label: _redactor.redact(call.name),
-        arguments: call.arguments,
-        result: call.result,
+        label: _displayText(call.name),
+        arguments: call.arguments == null ? null : _displayText(call.arguments!),
+        result: call.result == null ? null : _displayText(call.result!),
         isTruncated: call.isTruncated,
         elapsedMs: call.durationMs,
         createdAt: existing?.createdAt ?? now.subtract(Duration(milliseconds: call.durationMs)),
@@ -877,15 +917,24 @@ extension _ConversationServicePersistence on ConversationService {
     return next;
   }
 
+  String _displayText(String value) => _storableText(_redactor.redact(value));
+
+  /// PostgreSQL cannot cast JSON holding a NUL or half a surrogate pair to jsonb, so a query that reads
+  /// a stored record as JSON would fail on either one.
+  static String _storableText(String value) => utf8.decode(utf8.encode(value)).replaceAll('\u0000', '\uFFFD');
+
   ({String text, bool truncated}) _displayPayload(Object value) {
     if (value is Map<String, dynamic>) {
       final serialized = DailyLogToolSerializer(_redactor).serializeInput(value);
-      return (text: serialized.summary, truncated: serialized.truncated);
+      return (text: _displayText(serialized.summary), truncated: serialized.truncated);
     }
-    final redacted = _redactor.redact(value is String ? value : jsonEncode(value));
+    final redacted = _displayText(value is String ? value : jsonEncode(value));
     if (redacted.length <= ConversationService._maxDisplayPayloadChars) return (text: redacted, truncated: false);
     return (
-      text: '${redacted.substring(0, ConversationService._maxDisplayPayloadChars)}\n[Display payload truncated]',
+      // The cut can split a surrogate pair.
+      text:
+          '${_storableText(redacted.substring(0, ConversationService._maxDisplayPayloadChars))}\n'
+          '[Display payload truncated]',
       truncated: true,
     );
   }

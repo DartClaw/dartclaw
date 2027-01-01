@@ -43,7 +43,8 @@ final class UncleanIndex extends PreMergeInvariantReason {
   const new({required this.modified});
 }
 
-/// Indicates untracked paths overlap with files the merge would touch.
+/// Indicates untracked files, ignored ones included, sit where the merge or the
+/// checkout of its target would write.
 final class UntrackedOverlap extends PreMergeInvariantReason {
   final List<String> paths;
 
@@ -58,7 +59,13 @@ final class TargetShaMismatch extends PreMergeInvariantReason {
   const new({required this.expected, required this.actual});
 }
 
-/// Thrown when a pre-merge repository invariant is already broken.
+/// Indicates Git refused the checkout, the merge or its commit without a content conflict.
+final class RefusedByGit extends PreMergeInvariantReason {
+  const new();
+}
+
+/// Thrown when the merge cannot run in the repository's current state. Nothing
+/// has landed on the target branch.
 class PreMergeInvariantException extends WorktreeException implements Exception {
   final PreMergeInvariantReason reason;
   final String detail;
@@ -69,7 +76,8 @@ class PreMergeInvariantException extends WorktreeException implements Exception 
 /// Handles merging a worktree branch onto the base branch.
 ///
 /// Supports squash-merge (default) and merge-commit strategies.
-/// Stashes uncommitted changes before merge and restores them after.
+/// Refuses to run while a tracked file has uncommitted changes or an untracked
+/// file is in the way, so it never moves, overwrites or removes a user's file.
 ///
 /// It merges in [worktreePath] when given, a checkout of [projectDir]'s
 /// repository, else in [projectDir] itself. A null [projectDir] is a runtime
@@ -103,7 +111,8 @@ class MergeExecutor {
   /// Merges [branch] onto [baseRef] using the configured strategy.
   ///
   /// On conflict, aborts the merge and returns [MergeConflict].
-  /// Always restores the original branch and stashed changes.
+  /// Always restores the original branch.
+  /// Throws [PreMergeInvariantException] when the merge cannot run.
   /// Throws [NoLocalRepositoryException] when this executor has no repository.
   Future<MergeResult> merge({
     required String branch,
@@ -126,98 +135,46 @@ class MergeExecutor {
     );
     final isDetached = originalBranch == 'HEAD';
 
-    // 2. Stash uncommitted changes
-    final didStash = await _wrapGit(
-      'Failed to stash local changes',
-      () => _gitPort.stashPush(_worktreePath, projectDir: _projectDir),
-    );
+    await _assertNoUntrackedOverlap(branch: branch, baseRef: baseRef);
+
+    // 2. Checkout base ref
+    try {
+      await _gitPort.checkout(_worktreePath, baseRef, projectDir: _projectDir);
+    } on WorkflowGitException catch (e) {
+      throw _refusedByGit('Git refused to check out $baseRef', e);
+    }
 
     try {
-      // 3. Checkout base ref
-      await _wrapGit(
-        'Failed to checkout $baseRef',
-        () => _gitPort.checkout(_worktreePath, baseRef, projectDir: _projectDir),
-      );
-
-      try {
-        // 4. Merge
-        await _assertExpectedBase(ref: 'HEAD', expectedBaseSha: expectedBaseSha);
-        MergeResult result;
-        if (effectiveStrategy == MergeStrategy.squash) {
-          result = await _squashMerge(branch, commitMessage);
-        } else {
-          result = await _mergeMerge(branch, commitMessage);
-        }
-
-        if (result is MergeSuccess) {
-          _log.info(
-            'Merged branch $branch onto $baseRef '
-            '(strategy: ${effectiveStrategy.name}, sha: ${result.commitSha})',
-          );
-        } else if (result is MergeConflict) {
-          _log.warning(
-            'Merge conflict on branch $branch: '
-            '${result.conflictingFiles.length} conflicting file(s)',
-          );
-        }
-
-        return result;
-      } finally {
-        // 5. Restore original branch/HEAD
-        if (isDetached) {
-          await _gitPort.checkout(_worktreePath, originalHead, projectDir: _projectDir);
-        } else {
-          await _gitPort.checkout(_worktreePath, originalBranch, projectDir: _projectDir);
-        }
+      // 3. Merge
+      await _assertExpectedBase(ref: 'HEAD', expectedBaseSha: expectedBaseSha);
+      MergeResult result;
+      if (effectiveStrategy == MergeStrategy.squash) {
+        result = await _squashMerge(branch, commitMessage);
+      } else {
+        result = await _mergeMerge(branch, commitMessage);
       }
+
+      if (result is MergeSuccess) {
+        _log.info(
+          'Merged branch $branch onto $baseRef '
+          '(strategy: ${effectiveStrategy.name}, sha: ${result.commitSha})',
+        );
+      } else if (result is MergeConflict) {
+        _log.warning(
+          'Merge conflict on branch $branch: '
+          '${result.conflictingFiles.length} conflicting file(s)',
+        );
+      }
+
+      return result;
     } finally {
-      // 6. Restore stash
-      if (didStash) {
-        try {
-          await _gitPort.stashPop(_worktreePath, projectDir: _projectDir);
-        } on WorkflowGitException catch (e) {
-          final popStderr = e.stderr;
-          if (_isUntrackedOverlap(popStderr)) {
-            // The stash contained untracked files that the completed merge
-            // already materialised in the working tree (common in map/fan-in
-            // flows where each item adds the same generated file). `git stash
-            // pop` leaves the stash entry in place on failure, so drop it
-            // explicitly to avoid stash-list pollution across sequential merges.
-            _log.info(
-              'Stashed untracked files overlap with merge result for branch $branch; '
-              'dropping stash entry. Overlap: ${popStderr.trim()}',
-            );
-            // The partial stash pop on the overlap path can leave the index
-            // with unmerged entries (`git stash pop` aborts mid-apply when
-            // the untracked file collision fires). A subsequent `git checkout`
-            // then fails with "you need to resolve your current index first",
-            // which cascades into a workflow failure even though the merge
-            // itself succeeded. Reset to HEAD to scrub any partial apply
-            // before dropping the stash — safe because the stash contents
-            // are intentionally being discarded.
-            try {
-              await _gitPort.resetHard(_worktreePath, 'HEAD', projectDir: _projectDir);
-            } on WorkflowGitException catch (resetError) {
-              _log.warning('Failed to reset working tree after stash-pop overlap: ${resetError.stderr}');
-            }
-            try {
-              await _gitPort.stashDrop(_worktreePath, projectDir: _projectDir);
-            } on WorkflowGitException catch (dropError) {
-              _log.warning('Failed to drop stash after overlap: ${dropError.stderr}');
-            }
-          } else {
-            _log.warning('Failed to restore stash: $popStderr');
-          }
-        }
+      // 4. Restore original branch/HEAD
+      if (isDetached) {
+        await _gitPort.checkout(_worktreePath, originalHead, projectDir: _projectDir);
+      } else {
+        await _gitPort.checkout(_worktreePath, originalBranch, projectDir: _projectDir);
       }
     }
-  }
-
-  /// Detects git's "already exists, no checkout" stash-pop failure mode, which
-  /// means the stashed untracked files collided with files now present in the
-  /// working tree (typically because the just-completed merge introduced them).
-  static bool _isUntrackedOverlap(String stderr) {
-    return stderr.contains('already exists, no checkout');
   }
 
   Future<MergeResult> _squashMerge(String branch, String commitMessage) async {
@@ -241,7 +198,8 @@ class MergeExecutor {
         final sha = await _revParse('HEAD', failureMessage: 'Failed to record empty merge HEAD');
         return MergeSuccess(commitSha: sha, commitMessage: commitMessage);
       }
-      throw _toWorktreeException('Failed to commit squash merge', e);
+      await _restoreAfterConflict(MergeStrategy.squash);
+      throw _refusedByGit('Git refused to commit the merge', e);
     }
   }
 
@@ -266,6 +224,12 @@ class MergeExecutor {
     // Get conflicting files
     final conflictingFiles = await _gitPort.diffNameOnly(_worktreePath, projectDir: _projectDir, diffFilter: 'U');
 
+    if (conflictingFiles.isEmpty) {
+      // A refused squash has touched nothing, and a hard reset would discard edits saved since the status check.
+      if (strategy == MergeStrategy.merge) await _restoreAfterConflict(strategy);
+      throw _refusedByGit('Git refused the merge', mergeError);
+    }
+
     final details = mergeError.stderr.isNotEmpty ? mergeError.stderr : mergeError.stdout;
 
     await _restoreAfterConflict(strategy);
@@ -277,7 +241,7 @@ class MergeExecutor {
   ///
   /// Squash merges reset to `HEAD`; merge-commit flows abort the in-progress
   /// merge. Both branches log and continue on cleanup failure so the original
-  /// conflict result can still propagate to the caller.
+  /// conflict or refusal can still propagate to the caller.
   Future<void> _restoreAfterConflict(MergeStrategy strategy) async {
     if (strategy == MergeStrategy.squash) {
       try {
@@ -308,22 +272,49 @@ class MergeExecutor {
       );
     }
 
-    if (status.untracked.isNotEmpty) {
-      final stashPaths = await _wrapGit(
-        'Failed to inspect stash paths',
-        () => _gitPort.stashedPaths(_worktreePath, projectDir: _projectDir),
-      );
-      final overlap = status.untracked.toSet().intersection(stashPaths.toSet()).toList()..sort();
-      if (overlap.isNotEmpty) {
-        throw PreMergeInvariantException(
-          reason: UntrackedOverlap(paths: overlap),
-          detail: 'Merge would overwrite untracked files that are also present in the current stash.',
-          gitStderr: overlap.join('\n'),
-        );
-      }
-    }
-
     await _assertExpectedBase(ref: baseRef, expectedBaseSha: expectedBaseSha);
+  }
+
+  /// Git replaces an ignored file without asking, so its own refusal covers
+  /// only part of what a user can lose.
+  Future<void> _assertNoUntrackedOverlap({required String branch, required String baseRef}) async {
+    final overlap = await _wrapGit('Failed to check for untracked files in the way of the merge', () async {
+      final incoming = {
+        for (final range in ['HEAD..$baseRef', '$baseRef...$branch'])
+          ...await _gitPort.diffNameOnly(_worktreePath, projectDir: _projectDir, against: range, diffFilter: 'd'),
+      };
+      if (incoming.isEmpty) return const <String>[];
+      final untracked = await _gitPort.untrackedFiles(_worktreePath, projectDir: _projectDir, includeIgnored: true);
+      return _overlappingPaths(incoming: incoming, untracked: untracked);
+    });
+    if (overlap.isEmpty) return;
+    const shown = 10;
+    final more = overlap.length > shown ? ' and ${overlap.length - shown} more' : '';
+    throw PreMergeInvariantException(
+      reason: UntrackedOverlap(paths: overlap),
+      detail:
+          'The merge would overwrite untracked files: ${overlap.take(shown).join(', ')}$more. '
+          'Move or remove them, then try again.',
+    );
+  }
+
+  /// The [untracked] paths that equal an [incoming] path, contain one, or lie
+  /// beneath one.
+  static List<String> _overlappingPaths({required Set<String> incoming, required List<String> untracked}) {
+    final incomingParents = {for (final path in incoming) ..._parents(path)};
+    return [
+      for (final entry in untracked)
+        // Git lists a nested repository as its directory with a trailing slash.
+        if (entry.endsWith('/') ? entry.substring(0, entry.length - 1) : entry case final path
+            when incoming.contains(path) || incomingParents.contains(path) || _parents(path).any(incoming.contains))
+          path,
+    ]..sort();
+  }
+
+  static Iterable<String> _parents(String path) sync* {
+    for (var end = path.lastIndexOf('/'); end > 0; end = path.lastIndexOf('/', end - 1)) {
+      yield path.substring(0, end);
+    }
   }
 
   Future<void> _assertExpectedBase({required String ref, required String? expectedBaseSha}) async {
@@ -350,6 +341,15 @@ class MergeExecutor {
     } on WorkflowGitException catch (e) {
       throw _toWorktreeException(failureMessage, e);
     }
+  }
+
+  static PreMergeInvariantException _refusedByGit(String message, WorkflowGitException e) {
+    final detail = (e.stderr.isNotEmpty ? e.stderr : e.stdout).trim();
+    return PreMergeInvariantException(
+      reason: const RefusedByGit(),
+      detail: detail.isEmpty ? message : '$message: $detail',
+      exitCode: e.exitCode,
+    );
   }
 
   static WorktreeException _toWorktreeException(String message, WorkflowGitException e) {

@@ -364,19 +364,6 @@ void main() {
       expect(warns, anyElement(contains('invalid-strategy')));
       expect(config.definitions['my-app']!.cloneStrategy, CloneStrategy.shallow);
     });
-
-    test('sparse clone strategy is parsed', () {
-      final warns = <String>[];
-      final config = parseProjectConfig({
-        'my-app': {
-          'remote': 'git@github.com:u/r.git',
-          'clone': {'strategy': 'sparse'},
-        },
-      }, warns);
-
-      expect(warns, isEmpty);
-      expect(config.definitions['my-app']!.cloneStrategy, CloneStrategy.sparse);
-    });
   });
 
   group('project scalar settings', () {

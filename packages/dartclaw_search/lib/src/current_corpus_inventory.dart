@@ -56,27 +56,18 @@ final class _CurrentCorpusInventory {
     );
   }
 
-  Future<List<VectorRecord>> records({required String userId}) => _vectorIndex.list(userId: userId);
-
   Future<int> missingCount({
     required String userId,
     required String modelFingerprint,
     FullTextSearchScope? scope,
   }) async {
-    final snapshot = await complete(userId: userId, scope: scope);
-    if (!snapshot.isComplete) return snapshot.expectedCount;
-    List<VectorRecord> records;
     try {
-      records = await _vectorIndex.list(userId: userId);
+      return await _vectorIndex.missingCount(userId: userId, modelFingerprint: modelFingerprint, scope: scope);
     } on Object {
-      return snapshot.chunks.length;
+      // Without a readable vector projection every current chunk is unembedded.
+      if (scope == null) return _lexicalIndex.count(userId: userId);
+      return (await complete(userId: userId, scope: scope)).expectedCount;
     }
-    final eligible = {
-      for (final record in records)
-        if (record.modelFingerprint == modelFingerprint)
-          VectorIdentity(documentId: record.documentId, chunkIndex: record.chunkIndex): record,
-    };
-    return snapshot.chunks.where((chunk) => !chunk.matches(eligible[chunk.identity], modelFingerprint)).length;
   }
 
   Future<int?> diagnosticMissingCount({
@@ -87,12 +78,7 @@ final class _CurrentCorpusInventory {
     try {
       return await missingCount(userId: userId, modelFingerprint: modelFingerprint, scope: scope);
     } on Object {
-      if (scope != null) return null;
-      try {
-        return await _lexicalIndex.count(userId: userId);
-      } on Object {
-        return null;
-      }
+      return null;
     }
   }
 

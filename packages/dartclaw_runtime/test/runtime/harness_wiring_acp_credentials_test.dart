@@ -92,10 +92,7 @@ void main(List<String> args) async {
               'goose': {
                 'binary': Platform.resolvedExecutable,
                 'args': [shimDill, envFile.path],
-                'topology': 'direct',
-                'model_provider': 'anthropic',
-                'verification': 'a0_1_goose_direct',
-                'required_builtins': const ['developer'],
+                'runs_unguarded_on_host': true,
               },
             },
           },
@@ -121,14 +118,14 @@ void main(List<String> args) async {
   });
 
   /// Reconfigures the registered ACP agent, preserving the shim invocation.
-  void reconfigureAgent({String? credential, String? modelProvider}) {
+  void reconfigureAgent({required String credential}) {
     final agent = Map<String, dynamic>.from((config.harness.sections['acp']!['agents'] as Map)['goose'] as Map);
     config = config.copyWith(
       harness: HarnessConfig(
         sections: {
           'acp': {
             'agents': {
-              'goose': {...agent, 'model_provider': ?modelProvider, 'credential': ?credential},
+              'goose': {...agent, 'credential': credential},
             },
           },
         },
@@ -167,7 +164,7 @@ void main(List<String> args) async {
     'claude': CredentialEntry.subscription(token: _storedSetupToken),
   };
 
-  test('model_provider: anthropic selects no first-party credential for the agent', () async {
+  test('an agent with no credential reference receives no first-party credential', () async {
     final environment = await acpSpawnEnvironment(subscriptions: storedClaudeToken);
 
     expect(
@@ -179,8 +176,7 @@ void main(List<String> args) async {
       environment['ANTHROPIC_API_KEY'],
       isNull,
       reason:
-          'credentials.anthropic belongs to DartClaw\'s own Claude provider, not to whatever ACP agent '
-          'declares the same model_provider',
+          'credentials.anthropic belongs to DartClaw\'s own Claude provider, not to an ACP agent that never named it',
     );
     expect(
       environment.containsKey('PATH'),

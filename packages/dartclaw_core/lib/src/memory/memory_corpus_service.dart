@@ -170,21 +170,6 @@ final class const MemoryCorpusChangeResult<T>({
   final T? value,
 });
 
-final class MemoryCorpusFileMutation<T> {
-  new({required this.value, required Map<String, List<int>?> writes})
-    : writes = Map.unmodifiable({
-        for (final entry in writes.entries) entry.key: entry.value == null ? null : Uint8List.fromList(entry.value!),
-      });
-  final T value;
-  final Map<String, Uint8List?> writes;
-}
-
-final class MemoryCorpusMutation<T> {
-  const new({required this.value, required this.corpus});
-  final T value;
-  final CanonicalMemoryCorpus corpus;
-}
-
 enum MemoryCorpusTransition {
   stageWritten,
   backupWritten,
@@ -227,10 +212,8 @@ final class MemoryCorpusService {
     required this.workspaceDir,
     MemoryCorpusTransitionHook? transitionHook,
     void Function(String path)? readObserver,
-    void Function(File target, List<int> bytes)? legacyWriteForTesting,
   }) : _transitionHook = transitionHook,
-       _readObserver = readObserver,
-       _legacyWriteForTesting = legacyWriteForTesting;
+       _readObserver = readObserver;
   static const maxCorpusFiles = MemoryResourceLimits.recursiveFiles;
   static const maxCorpusBytes = MemoryResourceLimits.recursiveBodyBytes;
   static const _stateName = '.dartclaw-memory-corpus.json';
@@ -243,12 +226,24 @@ final class MemoryCorpusService {
   final String workspaceDir;
   final MemoryCorpusTransitionHook? _transitionHook;
   final void Function(String path)? _readObserver;
-  final void Function(File target, List<int> bytes)? _legacyWriteForTesting;
   MemoryCorpusPostCommitProjection? _postCommitProjection;
   final _queue = BoundedWriteQueue();
   String? _root;
   bool _manifestAuthenticated = false;
   _CorpusState? _authenticatedState;
+
+  Future<void> Function(String?)? _reviewGuard;
+
+  /// Enforce an outstanding cross-store decision under the same corpus lock as staging.
+  void registerReviewGuard(Future<void> Function(String? witness) guard) {
+    _reviewGuard = guard;
+  }
+
+  /// Refuse a missing or foreign review destination without adopting a new corpus.
+  bool matchesReviewCollection(String collectionId) {
+    final state = _readState(File(p.join(workspaceDir, _stateName)));
+    return state != null && state.collectionId == collectionId && File(p.join(workspaceDir, 'MEMORY.md')).existsSync();
+  }
 
   void registerPostCommitProjection(MemoryCorpusPostCommitProjection projection) {
     if (_postCommitProjection != null) throw StateError('A memory corpus post-commit projection is already registered');
@@ -309,21 +304,41 @@ final class MemoryCorpusService {
   Future<void> authenticate(MemoryCorpusManifest expected) => _lock.acquire(_lockKey, () async {
     final root = _resolveRoot(create: true);
     await _recoverLocked(root);
+    final state = await _verifyManifest(root);
+    if (state.revision != expected.collectionRevision || state.fingerprint != expected.fingerprint) {
+      throw const MemoryCorpusRecoveryRequired('canonical corpus changed during reconciliation');
+    }
+    _authenticatedState = state;
+    _manifestAuthenticated = true;
+  });
+
+  /// Verify restored bytes without adopting changed files or completing a pending journal.
+  Future<MemoryCorpusStatusSnapshot> inspectRestore() {
+    final root = _resolveRoot(create: false);
+    return _lock.acquire(_lockKey, () async {
+      if (File(p.join(root, _journalName)).existsSync()) {
+        throw const MemoryCorpusRecoveryRequired(
+          'recover the outstanding journal before verifying the restored corpus',
+        );
+      }
+      return (await _verifyManifest(root)).status!;
+    });
+  }
+
+  Future<_CorpusState> _verifyManifest(String root) async {
     final state = _readState(File(p.join(root, _stateName)));
     final scanned = await _scanCorpusState(root);
     if (state == null ||
         !state.hasCompleteManifest ||
-        state.revision != expected.collectionRevision ||
-        state.fingerprint != expected.fingerprint ||
-        scanned.revision != expected.collectionRevision ||
-        scanned.fingerprint != expected.fingerprint ||
+        scanned.collectionId != state.collectionId ||
+        scanned.revision != state.revision ||
+        scanned.fingerprint != state.fingerprint ||
         _readIndexRevisionPrefix(File(p.join(root, 'MEMORY.md'))) != state.revision) {
       throw const MemoryCorpusRecoveryRequired('canonical corpus changed during reconciliation');
     }
     _requireManifestMetadataMatch(state, scanned);
-    _authenticatedState = state;
-    _manifestAuthenticated = true;
-  });
+    return state;
+  }
 
   Future<MemoryCorpusStatusSnapshot> statusSnapshot() async => (await manifest()).status;
 
@@ -332,6 +347,21 @@ final class MemoryCorpusService {
     final state = (await _prepareManifestLocked()).state;
     return state.collectionId == collectionId && state.commitWitnesses.contains(witness);
   });
+
+  /// A delayed write still holds the workspace even after PostgreSQL changes owners.
+  bool get reviewInFlight => _lock.isBusy(_lockKey);
+
+  /// Only completed journal recovery can prove a rollback. A missing witness
+  /// (even at the expected revision) is inconclusive while a write may arrive.
+  Future<bool?> reviewOutcome(String collectionId, String witness, int expectedRevision) =>
+      _lock.acquire(_lockKey, () async {
+        if (!matchesReviewCollection(collectionId)) return null;
+        final state = (await _prepareManifestLocked()).state;
+        if (state.collectionId != collectionId) return null;
+        if (state.revision > expectedRevision && state.commitWitnesses.contains(witness)) return true;
+        if (state.revision >= expectedRevision && state.commitWitnesses.contains('rolled_back:$witness')) return false;
+        return null;
+      });
 
   /// Whether [workspaceDir] already carries canonical corpus state.
   ///
@@ -628,108 +658,6 @@ final class MemoryCorpusService {
           ),
         );
         completer.complete(result);
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    });
-    _forwardQueueFailure(op, completer);
-    return completer.future;
-  }
-
-  Future<T> updateFiles<T>({
-    required Iterable<String> paths,
-    Iterable<String> Function()? discoverPaths,
-    required FutureOr<MemoryCorpusFileMutation<T>> Function(Map<String, Uint8List?> files) prepare,
-    FutureOr<MemoryCorpusMutation<T>> Function(CanonicalMemoryCorpus corpus)? prepareCanonical,
-    bool bootstrapCanonical = false,
-    FutureOr<void> Function(T value)? afterCommit,
-    bool rollbackOnAfterCommitFailure = false,
-  }) {
-    final completer = Completer<T>();
-    final op = WriteOp(() async {
-      try {
-        final value = await _lock.acquire(_lockKey, () async {
-          final root = _resolveRoot(create: true);
-          await _recoverLocked(root);
-          final canonicalManifest = await _canonicalManifestIfPresentLocked(
-            root,
-            bootstrap: bootstrapCanonical && prepareCanonical != null,
-          );
-          if (canonicalManifest != null) {
-            if (prepareCanonical == null) {
-              throw StateError('Canonical corpus mutation requires a canonical prepare callback');
-            }
-            final result = await _changeSelectedLocked<T>(
-              prepared: canonicalManifest,
-              expectedRevision: canonicalManifest.state.revision,
-              include: (_, _) => true,
-              prepare: (current) async {
-                final mutation = await prepareCanonical(current);
-                final unchanged =
-                    _fingerprint(mutation.corpus.byteInventory(_codec)) == canonicalManifest.state.fingerprint;
-                return MemoryCorpusChange(value: mutation.value, replacement: unchanged ? null : mutation.corpus);
-              },
-              validateSelection: true,
-              afterCommit: afterCommit == null ? null : (value, _) => afterCommit(value),
-            );
-            return result.value as T;
-          }
-          final current = <String, Uint8List?>{};
-          final files = <String, File>{};
-          var sourceBytes = 0;
-          final requestedPaths = <String>[...paths, ...?discoverPaths?.call()];
-          for (final suppliedPath in requestedPaths) {
-            final relativePath = _normalizeMemberPath(suppliedPath);
-            if (files.containsKey(relativePath) || current.containsKey(relativePath)) continue;
-            final file = File(p.join(root, relativePath));
-            final type = FileSystemEntity.typeSync(file.path, followLinks: false);
-            if (type == FileSystemEntityType.notFound) {
-              current[relativePath] = null;
-            } else if (type == FileSystemEntityType.file) {
-              final length = file.lengthSync();
-              if (length > maxCorpusBytes) {
-                throw FileSystemException('File exceeds the corpus byte limit', file.path);
-              }
-              sourceBytes += length;
-              if (sourceBytes > maxCorpusBytes) {
-                throw const MemoryCorpusRecoveryRequired('legacy sources exceed the aggregate-byte limit');
-              }
-              files[relativePath] = file;
-            } else {
-              throw FileSystemException('Unexpected corpus entity', file.path);
-            }
-          }
-          if (files.length > maxCorpusFiles) {
-            throw const MemoryCorpusRecoveryRequired('legacy sources exceed the file-count limit');
-          }
-          for (final entry in files.entries) {
-            current[entry.key] = Uint8List.fromList(entry.value.readAsBytesSync());
-          }
-          final mutation = await prepare(Map.unmodifiable(current));
-          final writes = <String, Uint8List?>{};
-          var writeBytes = 0;
-          for (final entry in mutation.writes.entries) {
-            final relativePath = _normalizeMemberPath(entry.key);
-            writeBytes += entry.value?.length ?? 0;
-            writes[relativePath] = entry.value;
-          }
-          if (writes.length > maxCorpusFiles || writeBytes > maxCorpusBytes) {
-            throw MemoryCorpusValidationException(['legacy mutation exceeds corpus bounds']);
-          }
-          _replaceLegacyFiles(root, writes);
-          if (afterCommit != null) {
-            try {
-              await afterCommit(mutation.value);
-            } on Object {
-              if (rollbackOnAfterCommitFailure) {
-                _replaceLegacyFiles(root, {for (final path in writes.keys) path: current[path]});
-              }
-              rethrow;
-            }
-          }
-          return mutation.value;
-        });
-        completer.complete(value);
       } catch (error, stackTrace) {
         completer.completeError(error, stackTrace);
       }

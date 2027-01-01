@@ -4,9 +4,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinitio
 import 'package:shelf/shelf.dart';
 
 import '../project/project_mutation_service.dart';
-import '../task/runner_observer.dart';
-import '../task/goal_service.dart';
-import '../task/task_progress_tracker.dart';
 import '../task/task_action_service.dart';
 import '../task/task_creation_service.dart';
 import '../task/task_service.dart';
@@ -42,9 +39,9 @@ abstract class DashboardPage {
 
   /// Logical navigation group for this page.
   ///
-  /// `system` pages render in the sidebar's System menu, `work` pages in its
+  /// `system` pages render in the sidebar's System menu and `work` pages in its
   /// Work group (in registration order, with the derived Waiting on you entry
-  /// after Runs and Workflows), and any other group under Extensions.
+  /// after Runs and Workflows). No other group is rendered.
   String get navGroup;
 
   /// Handles an incoming request for this page.
@@ -74,17 +71,13 @@ class PageContext {
     this.taskService,
     this.taskCreationService,
     this.taskActionService,
-    this.goalService,
     this.projectService,
     this.projectMutations,
     this.eventBus,
     this.messages,
     this.turns,
-    this.runnerObserver,
     this.traceService,
     this.taskEventService,
-    this.progressTracker,
-    this.threadBindingStore,
     this.workflowService,
     this.definitionSource,
     SidebarDataBuilder? sidebar,
@@ -112,7 +105,6 @@ class PageContext {
   final TaskService? taskService;
   final TaskCreationService? taskCreationService;
   final TaskActionService? taskActionService;
-  final GoalService? goalService;
   final ProjectService? projectService;
 
   /// The one authority every project mutation goes through, shared with
@@ -121,11 +113,8 @@ class PageContext {
   final EventBus? eventBus;
   final MessageService? messages;
   final TurnManager? turns;
-  final RunnerObserver? runnerObserver;
   final TurnTraceService? traceService;
   final TaskEventService? taskEventService;
-  final TaskProgressTracker? progressTracker;
-  final ThreadBindingStore? threadBindingStore;
   final WorkflowService? workflowService;
   final WorkflowDefinitionSource? definitionSource;
   final SidebarDataBuilder sidebar;

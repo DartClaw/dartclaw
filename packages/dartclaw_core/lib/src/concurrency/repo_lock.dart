@@ -11,6 +11,10 @@ final _repoLockZoneKey = Object();
 final class RepoLock {
   static final _tails = <String, Future<void>>{};
 
+  /// Recovery must leave an in-flight side effect pending instead of waiting
+  /// behind a holder which can itself be waiting for writer admission.
+  bool isBusy(String key) => _tails.containsKey(_normalizeKey(key));
+
   /// Runs [action] after all prior holders for [key] have released.
   ///
   /// Reentrant within the same [Zone]: if the current zone already holds the

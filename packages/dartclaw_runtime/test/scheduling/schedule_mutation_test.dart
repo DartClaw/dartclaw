@@ -75,8 +75,8 @@ scheduling:
         timers.add(timer);
         return timer;
       },
-      onOneTimeComplete: (id) {
-        final removal = jobsStore.removeJobs([id]);
+      onOneTimeComplete: (id, definition) {
+        final removal = jobsStore.removeSpent(id, definition);
         oneTimePersistence?.complete(removal);
         return removal;
       },
@@ -117,6 +117,76 @@ scheduling:
     expect(result, isA<ScheduleMutationRefused>());
     return (result as ScheduleMutationRefused).refusal;
   }
+
+  test('an update replaces the loaded job in place and keeps its pause state', () async {
+    applied(
+      await mutations.createJob({'name': 'standup', 'schedule': '0 9 * * *', 'prompt': 'Run', 'delivery': 'none'}),
+    );
+    service.pauseJob('standup');
+
+    final job = applied(await mutations.updateJob('standup', {'schedule': '0 18 * * *'}));
+
+    expect(job, allOf(containsPair('name', 'standup'), containsPair('schedule', '0 18 * * *')));
+    final entries = service.entries.where((entry) => entry.id == 'standup');
+    expect(entries, hasLength(1), reason: 'a replacement must not leave a second entry under the id');
+    expect(entries.single.cronExpression, '0 18 * * *');
+    expect(entries.single.paused, isTrue);
+  });
+
+  test('an update finds a task job by its id field', () async {
+    writeConfig(
+      '\n    - {id: job-with-id, type: task, schedule: "0 9 * * *", task: {title: Original, description: D}}',
+    );
+
+    expect(applied(await mutations.updateJob('job-with-id', {'enabled': false}))['enabled'], isFalse);
+  });
+
+  test('scheduled tasks are created, updated and deleted as scheduling.jobs entries', () async {
+    const id = "R&D 'review'";
+    final body = {'id': id, 'schedule': '0 9 * * 1-5', 'title': 'Review', 'description': 'Review open items'};
+
+    expect(applied(await mutations.createTask(body)), allOf(containsPair('id', id), containsPair('type', 'task')));
+    expect(refused(await mutations.createTask(body)).status, 409);
+
+    final updated = applied(await mutations.updateTask(id, {'enabled': false, 'title': 'New title'}));
+    expect(updated['enabled'], isFalse);
+    expect((updated['task'] as Map)['title'], 'New title');
+
+    expect(await mutations.deleteTask(id), isA<ScheduleMutationApplied>());
+    expect(configText(), isNot(contains('New title')));
+    expect(restartMarkerWritten(), isFalse);
+  });
+
+  test('updating or deleting a missing job or task is refused with 404', () async {
+    for (final result in [
+      await mutations.updateJob('missing', {'schedule': '0 8 * * *'}),
+      await mutations.updateTask('missing', {'enabled': false}),
+      await mutations.deleteTask('missing'),
+    ]) {
+      expect(refused(result).status, 404);
+    }
+  });
+
+  // The next start would refuse the whole file, so the key must not reach it.
+  test('a job write carrying a key the job entry does not declare is refused and not written', () async {
+    writeConfig('\n    - {id: standup, schedule: "0 9 * * 1", prompt: Run standup}');
+    final before = configText();
+
+    final topLevel = refused(await mutations.updateJob('standup', {'efort': 'low'}));
+    expect((topLevel.status, topLevel.field), (400, 'efort'));
+    expect(topLevel.message, unknownConfigFieldMessage('scheduling.jobs.standup.efort'));
+
+    final nested = refused(
+      await mutations.createJob({
+        'name': 'triage',
+        'type': 'task',
+        'schedule': '0 9 * * 1',
+        'task': {'title': 't', 'description': 'd', 'autoStart': true},
+      }),
+    );
+    expect(nested.message, unknownConfigFieldMessage('scheduling.jobs.triage.task.autoStart'));
+    expect(configText(), before);
+  });
 
   group('S01 a write is loaded before the seam answers', () {
     test('a created job is in the running scheduler by the time createJob returns', () async {
@@ -352,7 +422,8 @@ scheduling:
         'delivery': 'none',
       });
 
-      await mutations.removeJobs(const ['standup']);
+      final raw = (await mutations.readJobs()).singleWhere((job) => job['name'] == 'standup');
+      await mutations.removeSpent('standup', ScheduledJob.digest(raw));
 
       expect((await mutations.readJobs()).map((job) => job['name']), ['digest']);
     });
@@ -360,7 +431,7 @@ scheduling:
     test('an id that names nothing writes nothing', () async {
       final before = configText();
 
-      await mutations.removeJobs(const ['absent']);
+      await mutations.removeSpent('absent', 'different');
 
       expect(configText(), before);
     });
@@ -405,7 +476,7 @@ scheduling:
       armed.fire();
       await oneTimePersistence!.future;
 
-      expect(turns.startTurnCallCount, 1, reason: 'the one-time job must actually have fired');
+      expect(turns.executeTurnCallCount, 1, reason: 'the one-time job must actually have fired');
       expect(service.hasJob('remind-dentist'), isFalse);
       expect(service.entries.map((entry) => entry.id), ['heartbeat']);
       expect(await mutations.readJobs(), isEmpty);
@@ -558,7 +629,8 @@ scheduling:
         }),
       );
 
-      await mutations.removeJobs(['once-off']);
+      final raw = (await mutations.readJobs()).singleWhere((job) => job['name'] == 'once-off');
+      await mutations.removeSpent('once-off', ScheduledJob.digest(raw));
 
       expect(configText(), isNot(contains('once-off')));
       expect(configText(), contains('mail-feed'));

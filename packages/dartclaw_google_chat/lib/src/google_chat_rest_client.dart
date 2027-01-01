@@ -15,7 +15,7 @@ final _spaceNamePattern = RegExp(r'^spaces/[^/]+$');
 final userNamePattern = RegExp(r'^users/[^/\s?#]+$');
 
 /// Matches a valid Google Chat message resource name (`spaces/*/messages/*`).
-final messageNamePattern = RegExp(r'^spaces/[^/]+/messages/[^/]+$');
+final _messageNamePattern = RegExp(r'^spaces/[^/]+/messages/[^/]+$');
 final _resourceNamePattern = RegExp(r'^spaces/[^/]+/messages/[^/]+/attachments/[^/]+$');
 final _reactionNamePattern = RegExp(r'^spaces/[^/]+/messages/[^/]+/reactions/[^/]+$');
 
@@ -30,11 +30,7 @@ bool isThreadInSpace(String threadName, String spaceName) {
 /// Eyes emoji used as a typing indicator reaction in Google Chat.
 const typingIndicatorEmoji = '\u{1F440}';
 
-const ({String? messageName, String? threadName, bool usedQuotedMessageMetadata}) _emptySendResult = (
-  messageName: null,
-  threadName: null,
-  usedQuotedMessageMetadata: false,
-);
+const ({String? messageName, String? threadName}) _emptySendResult = (messageName: null, threadName: null);
 
 /// Exception thrown when the Google Chat API returns an unusable response.
 class GoogleChatApiException implements Exception {
@@ -101,32 +97,17 @@ class GoogleChatRestClient {
   /// The payload is [text] or [card]. [threadKey] targets a keyed thread,
   /// creating it on the first send and replying to it afterwards; [threadName]
   /// targets an existing server-assigned thread within the space and fails if it is unavailable.
-  /// [quotedMessageName] makes the
-  /// message quote the referenced message (Google Chat "reply" UI) and must be a
-  /// valid message resource name (`spaces/*/messages/*`).
-  ///
-  /// A quoted send rejected with 400 or 403 is retried once without the quote,
-  /// substituting [textWithoutQuote] for [text] when provided. Passing
-  /// [fallbackOnQuoteFailure] as `false` suppresses that retry so the caller can
-  /// handle the failure itself (e.g. editing an existing placeholder message
-  /// instead of sending a new one); it has no effect on a [card] send, which
-  /// always retries.
   ///
   /// Returns null names when the space name is not `spaces/{id}`, when the API
   /// rejects the send, or when the response is unusable.
-  /// `usedQuotedMessageMetadata` reports whether the delivered message carried
-  /// the quote. [canDeliver] is checked before each request when supplied.
+  /// [canDeliver] is checked before the request when supplied.
   /// [privateViewer] limits visibility to that Chat user and this app.
-  Future<({String? messageName, String? threadName, bool usedQuotedMessageMetadata})> send({
+  Future<({String? messageName, String? threadName})> send({
     required String spaceName,
     String? text,
     Map<String, dynamic>? card,
     String? threadKey,
     String? threadName,
-    String? quotedMessageName,
-    String? quotedMessageLastUpdateTime,
-    String? textWithoutQuote,
-    bool fallbackOnQuoteFailure = true,
     bool Function()? canDeliver,
     String? privateViewer,
   }) async {
@@ -154,45 +135,10 @@ class GoogleChatRestClient {
           (_, String()) => url.replace(queryParameters: {'messageReplyOption': 'REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD'}),
           _ => url,
         };
-        final quotedMessageMetadata = quotedMessageName == null
-            ? null
-            : _quotedMessageMetadata(quotedMessageName, lastUpdateTime: quotedMessageLastUpdateTime);
-        if (quotedMessageMetadata != null) {
-          _log.fine('Google Chat quotedMessageMetadata payload: $quotedMessageMetadata');
-        }
-        final body = _messageBody(
-          text: text,
-          card: card,
-          threadKey: threadKey,
-          threadName: threadName,
-          quotedMessageMetadata: quotedMessageMetadata,
-        );
+        final body = _messageBody(text: text, card: card, threadKey: threadKey, threadName: threadName);
         if (privateViewer != null) body['privateMessageViewer'] = {'name': privateViewer};
         final response = await _postMessage(destination, body);
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          // Retry without quote if the quoted message was rejected (400) or
-          // the bot lacks permission to quote it (403).
-          if ((response.statusCode == 400 || response.statusCode == 403) && quotedMessageMetadata != null) {
-            final quoteLabel = 'quoted ${card != null ? 'card ' : ''}send';
-            // Only text sends offer the caller the no-retry branch.
-            if (card == null && !fallbackOnQuoteFailure) {
-              _log.warning('Google Chat $quoteLabel failed (${response.statusCode}) — no fallback requested');
-              return _emptySendResult;
-            }
-            if (canDeliver?.call() == false) return _emptySendResult;
-            _log.warning('Google Chat $quoteLabel failed (${response.statusCode}) — retrying without quote');
-            body.remove('quotedMessageMetadata');
-            if (textWithoutQuote != null) body['text'] = textWithoutQuote;
-            final retry = await _postMessage(destination, body);
-            if (retry.statusCode >= 200 && retry.statusCode < 300) {
-              final retried = _decodeMessage(retry.body);
-              return (
-                messageName: retried?.messageName,
-                threadName: retried?.threadName,
-                usedQuotedMessageMetadata: false,
-              );
-            }
-          }
           _log.warning('Google Chat $label failed for $spaceName with HTTP ${response.statusCode}');
           return _emptySendResult;
         }
@@ -204,11 +150,7 @@ class GoogleChatRestClient {
           }
           return _emptySendResult;
         }
-        return (
-          messageName: decoded.messageName,
-          threadName: decoded.threadName,
-          usedQuotedMessageMetadata: quotedMessageMetadata != null,
-        );
+        return decoded;
       } on Exception catch (error) {
         _log.warning('Google Chat $label failed for $spaceName (${error.runtimeType})');
         return _emptySendResult;
@@ -356,7 +298,7 @@ class GoogleChatRestClient {
 
   /// Edits an existing Google Chat message in place after checking [canDeliver], if supplied.
   Future<bool> editMessage(String messageName, String newText, {bool Function()? canDeliver}) async {
-    if (!messageNamePattern.hasMatch(messageName)) {
+    if (!_messageNamePattern.hasMatch(messageName)) {
       _log.warning('Rejected Google Chat edit for invalid message name "$messageName"');
       return false;
     }
@@ -394,7 +336,7 @@ class GoogleChatRestClient {
     String text, {
     bool Function()? canDeliver,
   }) async {
-    if (!messageNamePattern.hasMatch(messageName)) {
+    if (!_messageNamePattern.hasMatch(messageName)) {
       _log.warning('Rejected Google Chat card edit for invalid message name "$messageName"');
       return false;
     }
@@ -422,40 +364,12 @@ class GoogleChatRestClient {
     });
   }
 
-  /// Deletes a Google Chat message. Returns true on success or 404.
-  Future<bool> deleteMessage(String messageName) async {
-    if (!messageNamePattern.hasMatch(messageName)) {
-      _log.warning('Rejected Google Chat delete for invalid message name "$messageName"');
-      return false;
-    }
-
-    final messageIndex = messageName.indexOf('/messages/');
-    final spaceName = messageName.substring(0, messageIndex);
-
-    return _queueFor(spaceName).enqueue<bool>(() async {
-      try {
-        final response = await _client.delete(Uri.parse('$_apiBase/$messageName'));
-        if (response.statusCode == 404) {
-          return true;
-        }
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          _log.warning('Google Chat delete failed for $messageName with HTTP ${response.statusCode}');
-          return false;
-        }
-        return true;
-      } on Exception catch (error, stackTrace) {
-        _log.warning('Google Chat delete failed for $messageName', error, stackTrace);
-        return false;
-      }
-    });
-  }
-
   /// Adds an emoji reaction to a message. Returns the reaction resource name.
   ///
   Future<String?> addReaction(String messageName, String emoji) async {
     if (_reactionScopeWarned) return null;
 
-    if (!messageNamePattern.hasMatch(messageName)) {
+    if (!_messageNamePattern.hasMatch(messageName)) {
       _log.warning('Rejected Google Chat addReaction for invalid message name "$messageName"');
       return null;
     }
@@ -584,10 +498,9 @@ class GoogleChatRestClient {
     Map<String, dynamic>? card,
     String? threadKey,
     String? threadName,
-    Map<String, String>? quotedMessageMetadata,
   }) {
-    // Composed from a copy so the caller's card map gains no thread or quote key.
-    final body = <String, dynamic>{...?card, 'text': ?text, 'quotedMessageMetadata': ?quotedMessageMetadata};
+    // Composed from a copy so the caller's card map gains no thread key.
+    final body = <String, dynamic>{...?card, 'text': ?text};
     if (threadKey != null) {
       body['thread'] = {'threadKey': threadKey};
     } else if (threadName != null) {
@@ -603,14 +516,6 @@ class GoogleChatRestClient {
     }
     final thread = decoded['thread'];
     return (messageName: decoded['name'] as String?, threadName: (thread is Map) ? thread['name'] as String? : null);
-  }
-
-  Map<String, String> _quotedMessageMetadata(String name, {String? lastUpdateTime}) {
-    final metadata = <String, String>{'name': name};
-    if (lastUpdateTime != null) {
-      metadata['lastUpdateTime'] = lastUpdateTime;
-    }
-    return metadata;
   }
 }
 

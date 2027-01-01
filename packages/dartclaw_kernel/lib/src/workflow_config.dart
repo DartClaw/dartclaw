@@ -136,7 +136,7 @@ class WorkflowRoleModelConfig {
 /// Configurable workflow role defaults.
 ///
 /// `workflow` is the general fallback. The other roles inherit missing values
-/// from it at runtime.
+/// from it at runtime, and a value no role sets comes from the primary agent.
 class WorkflowRoleDefaultsConfig {
   /// General fallback role defaults.
   final WorkflowRoleModelConfig workflow;

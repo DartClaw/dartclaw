@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted 2026-12-15 for 0.31 and 0.32. Amends [ADR-012](012-per-type-container-isolation.md) and
+Accepted 2026-12-15 for 0.31 and 0.34. Amends [ADR-012](012-per-type-container-isolation.md) and
 [ADR-069](069-standing-workflow-container-with-bash-and-git-inside.md) on channel admission.
 
 ## Context
@@ -13,7 +13,7 @@ may run code alongside the operator.
 
 In 0.30 an unbound channel can reach the primary agent. Tasks and workflow steps can acquire an owner
 workspace before the executor restores the channel requester. Filtering MCP reads cannot limit a direct
-file read. In 0.32 the standing container also shares processes across runs.
+file read. In 0.34 the standing container also shares processes across runs.
 
 ## Decision
 
@@ -36,7 +36,7 @@ those participants with the files and processes the configured environment can r
   wiki pages and named agents' files. A separate working directory gives no read isolation.
 - **Container.** Check actual mounts. The owner workspace includes memory and wiki. Keep named-agent
   workspaces separate and check for other paths to them. In 0.31 keep the existing execution owners.
-  In 0.32 trusted workflows and primary development share ADR-069's standing container, including processes,
+  In 0.34 trusted workflows and primary development share ADR-069's standing container, including processes,
   temporary files and provider pipes. Tasks outside workflows keep their own containers. A per-run lifetime
   alone does not remove owner mounts.
 - **MCP and delivery.** Keep the originating reader, each step's tool grants, sender and target checks,
@@ -72,7 +72,7 @@ mutually untrusted developers would require separating their mounts, processes a
 In 0.31 extend `GroupEntry` and `GroupConfigResolver`. Use the host's turn and stored `RunOrigin`, including
 the parent run for workflow tasks. Check before creating execution resources, preparing a checkout or
 running a Bash step. Keep placement in `ExecutionPolicyResolver`. Test revocation across restart and a
-delegated launch that would otherwise become a cron or MCP origin. In 0.32 repeat the admission checks
+delegated launch that would otherwise become a cron or MCP origin. In 0.34 repeat the admission checks
 alongside a named channel turn and verify mounts, process sharing and step grants independently.
 
 ## Project Compliance

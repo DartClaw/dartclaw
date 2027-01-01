@@ -216,14 +216,9 @@ Future<Uri> _proveSourceLinks({
 Future<void> _proveSourceLinkReaderRemoval(
   Future<DartclawRuntime> Function(DartclawConfig, DatabaseBackend) build,
   DartclawConfig config,
-  String namespace,
+  PostgresBackend reopened,
   Uri source,
 ) async {
-  final reopened = await PostgresBackend.open(
-    dsn: Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!,
-    namespace: namespace,
-    poolSize: 3,
-  );
   final restarted = await build(config.copyWith(gateway: const GatewayConfig(token: _gatewayToken)), reopened);
   try {
     final link = await restarted.server!.handler(Request('GET', source, headers: {'host': 'localhost'}));

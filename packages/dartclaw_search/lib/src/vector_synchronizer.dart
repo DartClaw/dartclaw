@@ -54,144 +54,118 @@ final class VectorSynchronizer {
   final String _sourceLayer;
   final _CurrentCorpusInventory _inventory;
 
-  /// Reconciles the current source state for the supplied document identities.
+  static const _batchSize = 16;
+
+  /// Reconciles only the supplied document identities, including retirements.
   Future<VectorSynchronizationResult> synchronize(Iterable<String> documentIds, {required String userId}) async {
     _validateUserId(userId);
     final ids = documentIds.toSet();
     if (ids.any((id) => id.isEmpty)) {
       throw ArgumentError.value(documentIds, 'documentIds', 'must not contain empty IDs');
     }
-    final before = await _inventory.selected(ids, userId: userId);
-    final existing = await _inventory.records(userId: userId);
-    final currentByIdentity = {for (final chunk in before.chunks) chunk.identity: chunk};
-    final reusable = <VectorIdentity>{};
-    final retire = <VectorIdentity>{};
-    for (final record in existing.where((record) => ids.contains(record.documentId))) {
-      final identity = VectorIdentity(documentId: record.documentId, chunkIndex: record.chunkIndex);
-      final current = currentByIdentity[identity];
-      if (current != null && current.matches(record, _embeddingProvider.modelFingerprint)) {
-        reusable.add(identity);
-      } else {
-        retire.add(identity);
-      }
-    }
-    final missing = before.chunks.where((chunk) => !reusable.contains(chunk.identity)).toList(growable: false);
+    return _reconcile(userId, ids);
+  }
 
-    List<List<double>> vectors;
-    MemorySearchDegradation? embeddingFailure;
-    try {
-      vectors = missing.isEmpty
-          ? const []
-          : await _embeddingProvider.embedDocuments([for (final chunk in missing) chunk.text]);
-      if (!_validVectors(vectors, missing.length)) throw const FormatException('invalid document vectors');
-    } on Object {
-      vectors = const [];
-      embeddingFailure = MemorySearchDegradation(layer: _sourceLayer, reason: 'embeddingFailure');
-    }
+  /// Repairs an owner from committed lexical content, retaining completed batches on interruption.
+  Future<VectorSynchronizationResult> rebuild({required String userId}) async {
+    _validateUserId(userId);
+    return _reconcile(userId, null);
+  }
 
-    final after = await _inventory.selected(ids, userId: userId);
-    if (!before.sameContent(after)) {
-      return _result(
+  Future<VectorSynchronizationResult> _reconcile(String userId, Set<String>? ids) async {
+    Future<_CorpusSnapshot> read() =>
+        ids == null ? _inventory.complete(userId: userId) : _inventory.selected(ids, userId: userId);
+    final before = await read();
+    if (!before.isComplete) {
+      return VectorSynchronizationResult(
         embeddedCount: 0,
         reusedCount: 0,
         retiredCount: 0,
-        userId: userId,
-        degradations: [
-          ?embeddingFailure,
-          MemorySearchDegradation(layer: _sourceLayer, reason: 'sourceChanged'),
-        ],
+        unembeddedCount: before.expectedCount,
+        degradations: [MemorySearchDegradation(layer: _sourceLayer, reason: 'sourceChanged')],
       );
     }
-
-    if (embeddingFailure != null) {
-      await _vectorIndex.upsert(const [], userId: userId, retire: retire);
-      return _result(
-        embeddedCount: 0,
-        reusedCount: reusable.length,
-        retiredCount: retire.length,
-        userId: userId,
-        degradations: [embeddingFailure],
-      );
-    }
-
-    final records = <VectorRecord>[
-      for (var index = 0; index < missing.length; index++)
-        VectorRecord(
-          documentId: missing[index].identity.documentId,
-          chunkIndex: missing[index].identity.chunkIndex,
-          contentHash: missing[index].contentHash,
-          modelFingerprint: _embeddingProvider.modelFingerprint,
-          vector: vectors[index],
-        ),
-    ];
-    if (records.isNotEmpty || retire.isNotEmpty) {
-      await _vectorIndex.upsert(records, userId: userId, retire: retire);
-    }
-    return _result(
-      embeddedCount: records.length,
-      reusedCount: reusable.length,
-      retiredCount: retire.length,
-      userId: userId,
-    );
-  }
-
-  /// Reconciles and atomically replaces the complete owner-scoped vector corpus.
-  Future<VectorSynchronizationResult> rebuild({required String userId}) async {
-    _validateUserId(userId);
-    final before = await _inventory.complete(userId: userId);
-    final existing = await _inventory.records(userId: userId);
-    if (!before.isComplete) return _sourceChanged(userId);
-    final existingByIdentity = {
+    final existing = await _vectorIndex.list(userId: userId, documentIds: ids);
+    final model = _embeddingProvider.modelFingerprint;
+    final retire = {
       for (final record in existing)
         VectorIdentity(documentId: record.documentId, chunkIndex: record.chunkIndex): record,
     };
     final reusable = <VectorIdentity, VectorRecord>{};
     final missing = <_CorpusChunk>[];
     for (final chunk in before.chunks) {
-      final record = existingByIdentity[chunk.identity];
-      if (chunk.matches(record, _embeddingProvider.modelFingerprint)) {
-        reusable[chunk.identity] = record!;
+      final record = retire[chunk.identity];
+      if (chunk.matches(record, model)) {
+        reusable[chunk.identity] = retire.remove(chunk.identity)!;
       } else {
         missing.add(chunk);
       }
     }
 
-    List<List<double>> vectors;
-    try {
-      vectors = missing.isEmpty
-          ? const []
-          : await _embeddingProvider.embedDocuments([for (final chunk in missing) chunk.text]);
-      if (!_validVectors(vectors, missing.length)) throw const FormatException('invalid document vectors');
-    } on Object {
-      return _result(
-        embeddedCount: 0,
-        reusedCount: reusable.length,
-        retiredCount: 0,
-        userId: userId,
-        degradations: [MemorySearchDegradation(layer: _sourceLayer, reason: 'embeddingFailure')],
-      );
+    var embedded = 0;
+    var retired = 0;
+    VectorSynchronizationResult result({String? reason}) => VectorSynchronizationResult(
+      embeddedCount: embedded,
+      reusedCount: reusable.length,
+      retiredCount: retired,
+      unembeddedCount: before.expectedCount - reusable.length - embedded,
+      degradations: [if (reason != null) MemorySearchDegradation(layer: _sourceLayer, reason: reason)],
+    );
+    int? dimension;
+
+    Future<bool> unchanged(List<_CorpusChunk> batch) async {
+      if (missing.length <= _batchSize) return before.sameContent(await read());
+      final current = await _inventory.selected(batch.map((chunk) => chunk.identity.documentId), userId: userId);
+      final hashes = {for (final chunk in current.chunks) chunk.identity: chunk.contentHash};
+      return batch.every((chunk) => hashes[chunk.identity] == chunk.contentHash);
     }
 
-    final after = await _inventory.complete(userId: userId);
-    if (!before.sameContent(after)) return _sourceChanged(userId);
-    final embedded = <VectorIdentity, VectorRecord>{
-      for (var index = 0; index < missing.length; index++)
-        missing[index].identity: VectorRecord(
-          documentId: missing[index].identity.documentId,
-          chunkIndex: missing[index].identity.chunkIndex,
-          contentHash: missing[index].contentHash,
-          modelFingerprint: _embeddingProvider.modelFingerprint,
-          vector: vectors[index],
-        ),
-    };
-    final replacement = [for (final chunk in after.chunks) reusable[chunk.identity] ?? embedded[chunk.identity]!];
-    await _vectorIndex.replaceAll(replacement, userId: userId);
-    return _result(
-      embeddedCount: embedded.length,
-      reusedCount: reusable.length,
-      retiredCount: existing.length - reusable.length,
-      userId: userId,
-    );
+    // Recheck the originals after each asynchronous provider call. The caller
+    // binds this continuation to the same writer across every batch.
+    do {
+      final batch = missing.skip(embedded).take(_batchSize).toList(growable: false);
+      if (embedded > 0 && (_embeddingProvider.modelFingerprint != model || !await unchanged(batch))) {
+        return result(reason: 'sourceChanged');
+      }
+      List<List<double>> vectors;
+      try {
+        vectors = batch.isEmpty
+            ? const []
+            : await _embeddingProvider.embedDocuments([for (final chunk in batch) chunk.text]);
+        if (!_validVectors(vectors, batch.length, dimension)) throw const FormatException('invalid document vectors');
+        if (vectors.isNotEmpty) dimension ??= vectors.first.length;
+      } on Object {
+        if (ids != null && before.sameContent(await read())) {
+          await _vectorIndex.upsert(const [], userId: userId, retire: retire.keys.toSet());
+          retired += retire.length;
+        }
+        return result(reason: 'embeddingFailure');
+      }
+      if (_embeddingProvider.modelFingerprint != model || !await unchanged(batch)) {
+        return result(reason: 'sourceChanged');
+      }
+      final records = <VectorIdentity, VectorRecord>{
+        for (final (index, chunk) in batch.indexed)
+          chunk.identity: VectorRecord(
+            documentId: chunk.identity.documentId,
+            chunkIndex: chunk.identity.chunkIndex,
+            contentHash: chunk.contentHash,
+            modelFingerprint: model,
+            vector: vectors[index],
+          ),
+      };
+      if (ids == null && missing.length <= _batchSize) {
+        await _vectorIndex.replaceAll([
+          for (final chunk in before.chunks) reusable[chunk.identity] ?? records[chunk.identity]!,
+        ], userId: userId);
+      } else if (records.isNotEmpty || retire.isNotEmpty) {
+        await _vectorIndex.upsert(records.values, userId: userId, retire: retire.keys.toSet());
+      }
+      retired += retire.length;
+      retire.clear();
+      embedded += records.length;
+    } while (embedded < missing.length);
+    return result();
   }
 
   /// Counts current chunks without an exact content and model match.
@@ -199,33 +173,10 @@ final class VectorSynchronizer {
     _validateUserId(userId);
     return _inventory.missingCount(userId: userId, modelFingerprint: _embeddingProvider.modelFingerprint);
   }
-
-  Future<VectorSynchronizationResult> _sourceChanged(String userId) => _result(
-    embeddedCount: 0,
-    reusedCount: 0,
-    retiredCount: 0,
-    userId: userId,
-    degradations: [MemorySearchDegradation(layer: _sourceLayer, reason: 'sourceChanged')],
-  );
-
-  Future<VectorSynchronizationResult> _result({
-    required int embeddedCount,
-    required int reusedCount,
-    required int retiredCount,
-    required String userId,
-    Iterable<MemorySearchDegradation> degradations = const [],
-  }) async => VectorSynchronizationResult(
-    embeddedCount: embeddedCount,
-    reusedCount: reusedCount,
-    retiredCount: retiredCount,
-    unembeddedCount: await missingCount(userId: userId),
-    degradations: degradations,
-  );
 }
 
-bool _validVectors(List<List<double>> vectors, int expectedCount) {
+bool _validVectors(List<List<double>> vectors, int expectedCount, int? dimension) {
   if (vectors.length != expectedCount) return false;
-  int? dimension;
   for (final vector in vectors) {
     if (vector.isEmpty || vector.any((value) => !value.isFinite)) return false;
     dimension ??= vector.length;

@@ -265,10 +265,14 @@ export default class DcSessionSummaryController extends Stimulus.Controller {
         break;
       case 'baseChanged':
       case 'sourceChanged':
-        this.blockingNotice(detail, review.status === 'baseChanged'
-          ? 'The selected memory corpus changed. Prepare a fresh review against its current revision.'
-          : 'The reviewed conversation range changed or could not be verified. Prepare a fresh review.');
-        controls.append(button('Prepare fresh review', () => this.prepare(), 'btn btn-primary'));
+        this.blockingNotice(detail, (review.status === 'baseChanged'
+          ? 'The selected memory corpus changed. '
+          : 'The reviewed conversation range changed or could not be verified. ') + (review.archived
+          ? 'Open the archived conversation and resume it, then prepare a fresh review.'
+          : review.status === 'baseChanged'
+            ? 'Prepare a fresh review against its current revision.'
+            : 'Prepare a fresh review.'));
+        if (!review.archived) controls.append(button('Prepare fresh review', () => this.prepare(), 'btn btn-primary'));
         break;
       case 'pending': {
         const approve = button('Approve entire set', () => act('approve'), 'btn btn-primary');

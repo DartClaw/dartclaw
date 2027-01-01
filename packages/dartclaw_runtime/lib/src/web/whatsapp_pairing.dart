@@ -8,7 +8,7 @@ import '../templates/topbar.dart';
 /// States (checked in order via template conditionals):
 /// - [isConnected] — GOWA logged in, WhatsApp active
 /// - [showReconnecting] — sidecar crashed, auto-restart in progress
-/// - [qrImageUrl] set — GOWA reachable, show QR + pairing code option
+/// - [qrImageUrl] set — GOWA reachable, show the QR code
 /// - default — sidecar not reachable, show setup instructions
 ///
 /// When [fragmentOnly] is true (HTMX SPA navigation), returns only the
@@ -20,7 +20,6 @@ String whatsappPairingTemplate({
   bool showReconnecting = false,
   String? error,
   String? connectedPhone,
-  String? pairingCode,
   int restartAttempt = 0,
   int maxRestartAttempts = 5,
   SidebarData sidebarData = const (
@@ -56,7 +55,6 @@ String whatsappPairingTemplate({
       'showReconnecting': showReconnecting,
       'showQr': showQr,
       'qrImageUrl': qrImageUrl ?? '',
-      'pairingCode': pairingCode,
       'qrDuration': showQr ? qrDuration : 0,
       'showSetup': !isConnected && !showReconnecting && qrImageUrl == null,
       'restartAttempt': showReconnecting ? '$restartAttempt of $maxRestartAttempts' : null,

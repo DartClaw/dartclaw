@@ -29,7 +29,6 @@ final class _StubRegistrar implements HarnessRegistrar {
     this.declareThrows = false,
     this.activateThrows = false,
     this.declaresOverlay = true,
-    this.profile = 'restricted',
     this.overlaySecret = 'acme-secret',
   });
 
@@ -37,7 +36,6 @@ final class _StubRegistrar implements HarnessRegistrar {
   final bool declareThrows;
   final bool activateThrows;
   final bool declaresOverlay;
-  final String? profile;
   final String overlaySecret;
 
   final createdConfigs = <HarnessFactoryConfig>[];
@@ -54,7 +52,6 @@ final class _StubRegistrar implements HarnessRegistrar {
 
   HarnessRegistration get _registration => HarnessRegistration(
     providerEntries: {providerId: providerEntry},
-    containerProfileFor: (id) => id == providerId ? profile : null,
     credentialOverlayFor: declaresOverlay
         ? (id, environment) => id == providerId ? {...environment, overlayVar: overlaySecret} : environment
         : null,
@@ -234,16 +231,7 @@ void main() {
       expect(registrar.createdConfigs.single.environment.containsKey(_StubRegistrar.overlayVar), isFalse);
     });
 
-    test('two claims resolve entry profile overlay and factory through the first registrar', () async {
-      final warnings = <String>[];
-      final subscription = Logger.root.onRecord.listen((record) => warnings.add(record.message));
-      addTearDown(subscription.cancel);
-      config = config.copyWith(
-        agent: const AgentConfig(
-          provider: 'claude',
-          definitions: [AgentDefinition(id: 'acme-user', description: 'uses acme', prompt: 'work', provider: 'acme')],
-        ),
-      );
+    test('two claims resolve entry overlay and factory through the first registrar', () async {
       final first = _StubRegistrar(
         providerEntry: ProviderEntry(
           executable: Platform.resolvedExecutable,
@@ -258,7 +246,6 @@ void main() {
           poolSize: 2,
           options: {'credentials_required': false},
         ),
-        profile: 'workspace',
         overlaySecret: 'second-secret',
       );
 
@@ -277,8 +264,6 @@ void main() {
       expect(wiring.providerStatusEntries[_StubRegistrar.providerId]!.executable, Platform.resolvedExecutable);
       expect(first.createdConfigs.single.environment[_StubRegistrar.overlayVar], 'first-secret');
       expect(second.createdConfigs, isEmpty);
-      expect(warnings, contains(contains('acme-user')));
-      expect(warnings, contains(contains('restricted')));
     });
 
     test('a declare throw aborts assembly with the registrar own message', () async {

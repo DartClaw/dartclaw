@@ -1,11 +1,7 @@
-import 'package:dartclaw_core/dartclaw_core.dart' show KvService;
-import 'package:dartclaw_core/dartclaw_core.dart' show MemoryPruner;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
-import '../memory/memory_prune_service.dart';
 import '../memory/memory_admin_service.dart';
-import '../memory/memory_status_service.dart';
 import '../memory/workspace_file_reader.dart';
 import '../auth/request_auth_context.dart';
 import 'api_helpers.dart';
@@ -17,27 +13,10 @@ const _fileMap = {
   'archive': 'MEMORY.archive.md',
 };
 
-/// API routes for memory system status and file content.
-Router memoryRoutes({
-  required MemoryStatusService statusService,
-  required String workspaceDir,
-  MemoryPruner? pruner,
-  KvService? kvService,
-  MemoryPruneService? pruneService,
-  MemoryAdminService? adminService,
-}) {
+/// API routes for memory file content and corpus administration.
+Router memoryRoutes({required String workspaceDir, MemoryAdminService? adminService}) {
   final router = Router();
   final workspaceFiles = WorkspaceFileReader(workspaceDir);
-  final pruning = pruneService ?? MemoryPruneService(pruner: pruner, kvService: kvService);
-  router.get('/api/memory/status', (Request request) async {
-    if (request.url.hasQuery) return errorResponse(400, 'INVALID_INPUT', 'Memory status does not accept a selector');
-    try {
-      final status = await statusService.getStatus();
-      return jsonResponse(200, status);
-    } catch (e) {
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to get memory status: $e');
-    }
-  });
   router.get('/api/memory/files/<name>', (Request request, String name) async {
     if (request.url.hasQuery) return errorResponse(400, 'INVALID_INPUT', 'Memory files do not accept a selector');
     final relativePath = _fileMap[name];
@@ -50,18 +29,6 @@ Router memoryRoutes({
       return Response.ok(content, headers: {'content-type': 'text/plain; charset=utf-8'});
     } catch (e) {
       return errorResponse(500, 'INTERNAL_ERROR', 'Failed to read file: $e');
-    }
-  });
-  router.post('/api/memory/prune', (Request request) async {
-    if (request.url.hasQuery) return errorResponse(400, 'INVALID_INPUT', 'Memory prune does not accept a selector');
-    try {
-      final result = await pruning.prune();
-      if (result == null) {
-        return errorResponse(503, 'UNAVAILABLE', 'Memory pruner not configured');
-      }
-      return jsonResponse(200, memoryPruneJson(result));
-    } catch (e) {
-      return errorResponse(500, 'PRUNE_FAILED', 'Memory prune failed: $e');
     }
   });
   Response denied() => errorResponse(403, 'FORBIDDEN', 'Memory administration requires owner access');

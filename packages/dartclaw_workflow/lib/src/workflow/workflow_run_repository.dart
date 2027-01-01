@@ -1,5 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 
+import 'workflow_gate_feedback.dart' show workflowRunProjectId;
 import 'workflow_run.dart' show WorkflowRun, WorkflowWorktreeBinding;
 
 /// Storage-agnostic contract for workflow-run persistence.
@@ -40,6 +42,45 @@ abstract interface class WorkflowRunRepository {
 
   /// Returns all workflow worktree bindings for [runId].
   Future<List<WorkflowWorktreeBinding>> getWorktreeBindings(String runId);
+}
+
+/// The run list has no writable checkpoint or definition.
+typedef WorkflowRunSummary = ({
+  String id,
+  String definitionName,
+  WorkflowRunStatus status,
+  DateTime startedAt,
+  DateTime updatedAt,
+  DateTime? completedAt,
+  int totalTokens,
+  bool tokenUsageComplete,
+  int currentStepIndex,
+  RunOrigin origin,
+  String? projectId,
+  String? approvalStepId,
+  int? stepCount,
+});
+
+/// Projects the same list fields for installation writes and standalone readers.
+extension WorkflowSummaryFields on WorkflowRun {
+  WorkflowRunSummary get summary => (
+    id: id,
+    definitionName: definitionName,
+    status: status,
+    startedAt: startedAt,
+    updatedAt: updatedAt,
+    completedAt: completedAt,
+    totalTokens: totalTokens,
+    tokenUsageComplete: tokenUsageComplete,
+    currentStepIndex: currentStepIndex,
+    origin: origin,
+    projectId: workflowRunProjectId(this),
+    approvalStepId: contextJson['_approval.pending.stepId'] as String?,
+    stepCount: switch (definitionJson['steps']) {
+      List<dynamic> steps => steps.length,
+      _ => null,
+    },
+  );
 }
 
 /// Status observations for runs controlled by another process.

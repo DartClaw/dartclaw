@@ -175,23 +175,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
     return bytes;
   }
 
-  Future<_PreparedManifest?> _canonicalManifestIfPresentLocked(String root, {required bool bootstrap}) async {
-    final index = File(p.join(root, 'MEMORY.md'));
-    if (!index.existsSync()) return bootstrap ? _prepareManifestLocked() : null;
-    final hasState = File(p.join(root, MemoryCorpusService._stateName)).existsSync();
-    final handle = index.openSync();
-    late final String prefix;
-    try {
-      prefix = utf8.decode(handle.readSync(64), allowMalformed: true);
-    } finally {
-      handle.closeSync();
-    }
-    final hasCanonicalMarker = RegExp(r'^# DartClaw Canonical Memory(?:\r\n|\n|\r|$)').hasMatch(prefix);
-    return hasState || hasCanonicalMarker ? _prepareManifestLocked() : null;
-  }
-
   Future<MemoryCorpusChangeResult<T>> _changeSelectedLocked<T>({
-    _PreparedManifest? prepared,
     required int expectedRevision,
     required bool Function(MemoryRole? role, String path) include,
     Iterable<String> recordIds = const [],
@@ -200,7 +184,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
     bool validateSelection = false,
     FutureOr<void> Function(T value, CanonicalMemoryCorpus committed)? afterCommit,
   }) async {
-    final manifest = prepared ?? await _prepareManifestLocked();
+    final manifest = await _prepareManifestLocked();
     final revision = manifest.state.revision;
     if (revision != expectedRevision) {
       return MemoryCorpusChangeResult<T>(
@@ -380,6 +364,7 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
       ...targetSelection.keys,
     }.where((path) => !_bytesEqual(baseSelection[path], targetSelection[path])).toList()..sort();
     if (changedPaths.isEmpty) return;
+    await _reviewGuard?.call(commitWitness);
     if (changedPaths.remove('MEMORY.md')) changedPaths.add('MEMORY.md');
     final root = manifest.root;
     final transactionDir = Directory(p.join(root, MemoryCorpusService._transactionDirName));
@@ -537,7 +522,10 @@ extension _MemoryCorpusAuthority on MemoryCorpusService {
       revision,
       fingerprint,
       members,
-      commitWitnesses: {...?priorState?.commitWitnesses, if (committed) ?journal.commitWitness},
+      commitWitnesses: {
+        ...?priorState?.commitWitnesses,
+        if (journal.commitWitness case final witness?) committed ? witness : 'rolled_back:$witness',
+      },
     );
     _cleanupTransaction(root);
   }
@@ -1295,65 +1283,6 @@ Future<bool> _hasNestedCorpusMembers(String root) async {
     if (path.startsWith('memory/')) return true;
   }
   return false;
-}
-
-extension _MemoryCorpusLegacy on MemoryCorpusService {
-  void _replaceLegacyFiles(String root, Map<String, Uint8List?> writes) {
-    final paths = writes.keys.toList()
-      ..sort((left, right) {
-        if (left == 'MEMORY.md') return 1;
-        if (right == 'MEMORY.md') return -1;
-        return left.compareTo(right);
-      });
-    final before = <String, Uint8List?>{};
-    final replaced = <String>[];
-    try {
-      for (final path in paths) {
-        _ensureContainedParent(root, path);
-        final target = File(p.join(root, path));
-        before[path] = target.existsSync() ? Uint8List.fromList(target.readAsBytesSync()) : null;
-        final bytes = writes[path];
-        if (bytes == null) {
-          if (target.existsSync()) target.deleteSync();
-        } else {
-          final writer = _legacyWriteForTesting;
-          if (writer == null) {
-            _writeBytes(target, bytes);
-          } else {
-            writer(target, bytes);
-          }
-        }
-        replaced.add(path);
-      }
-    } catch (error, stackTrace) {
-      Object? rollbackError;
-      for (final path in replaced.reversed) {
-        try {
-          final target = File(p.join(root, path));
-          final bytes = before[path];
-          if (bytes == null) {
-            if (target.existsSync()) target.deleteSync();
-          } else {
-            final writer = _legacyWriteForTesting;
-            if (writer == null) {
-              _writeBytes(target, bytes);
-            } else {
-              writer(target, bytes);
-            }
-          }
-        } on Object catch (candidate) {
-          rollbackError ??= candidate;
-        }
-      }
-      if (rollbackError != null) {
-        Error.throwWithStackTrace(
-          StateError('Corpus file mutation failed: $error; rollback failed: $rollbackError'),
-          stackTrace,
-        );
-      }
-      Error.throwWithStackTrace(error, stackTrace);
-    }
-  }
 }
 
 void _ensureContainedParent(String root, String relativePath) {

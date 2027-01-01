@@ -133,6 +133,24 @@ workflow:
       expect(config.warnings, isEmpty);
     });
 
+    test('a role workflow.defaults leaves out names no provider or model', () {
+      const unset = WorkflowRoleModelConfig();
+      expect(const WorkflowConfig.defaults().defaults, const WorkflowRoleDefaultsConfig());
+      expect(const WorkflowRoleDefaultsConfig().workflow, unset);
+      expect(const WorkflowRoleDefaultsConfig().reviewer, unset);
+
+      final config = _load('''
+workflow:
+  defaults:
+    executor:
+      provider: codex
+''');
+
+      expect(config.workflow.defaults.workflow, unset);
+      expect(config.workflow.defaults.planner, unset);
+      expect(config.workflow.defaults.reviewer, unset);
+    });
+
     test('workflow.defaults rejects a blank role provider', () {
       expect(
         () => _load('''

@@ -2,7 +2,7 @@
 
 How a running DartClaw reports on itself: alerts, health, audit log, usage accounting, structured logs, SSE streams, context and compaction tracking, scheduled operations, and the observable side of governance. Enforcement of rate limits, budgets, loop detection and emergency controls is owned by [Security Architecture](security-architecture.md); this document covers only what those controls emit. Event-bus mechanics are in [Session & State Architecture](session-state-architecture.md), task events and turn traces in [Task & Execution Architecture](task-execution-architecture.md), and stores in [Data Model & Persistence](data-model.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -90,10 +90,11 @@ Sources: `packages/dartclaw_runtime/lib/src/alerts/` (`alert_classifier.dart`, `
 
 | Field | Source |
 |-------|--------|
+| `storage` | `ready` follows `PostgresInterlock.isReady`. A closed gate adds only `reason: ownership_unverified`. Public health skips the usage query on this path and returns HTTP 200 throughout recovery. |
 | `status` | `healthStatusForWorkerState(worker.state)`: `idle`/`busy` → `healthy`, `crashed` or no worker → `degraded`, `stopped` → `unhealthy` |
 | `uptime_s`, `version` | process start, `dartclawVersion` |
 | `worker_state` | primary `AgentHarness.state` |
-| `session_count` | session directories under the sessions dir |
+| `session_count` | durable sessions in PostgreSQL |
 | `artifact_disk_bytes` | recursive size of `tasks/*/artifacts` |
 | `daily_usage` | `UsageTracker.dailySummary()`, when present |
 | `pubsub`, `slack` | `PubSubHealthReporter` (`dartclaw_google_chat`), `SlackHealthReporter` (`dartclaw_slack`), when the channel is configured |
@@ -102,6 +103,11 @@ Sources: `packages/dartclaw_runtime/lib/src/alerts/` (`alert_classifier.dart`, `
 `/health` is unauthenticated. Reporter fields are operational status, counters, timestamps and reason codes, plus the content guard's configured provider ID. Reporters exclude secrets, session and message IDs, and message content. `PubSubHealthReporter` always returns a map (`status: disabled` when unconfigured) so the dashboard can render "Not configured".
 
 `healthStatusForWorkerState` is the only worker-state to health-string mapping in the workspace. Every `WorkerState` is named so a new state fails to compile instead of reading as healthy.
+
+The serving CLI reads storage readiness first. Authenticated administrators can post an operation ID in the body
+of `POST /api/operator/status` to obtain its owner, revision, target fingerprint and evidence requirements.
+The summary adds budget, index, retrieval and import evidence. Public health excludes this inventory.
+[Offline disposition](../../docs/guide/cli-operations.md#operator-recovery) requires the installation writer.
 
 **Host health is not provider availability.** `status` projects one worker's lifecycle. Provider availability (`ProviderStatus.health` on `GET /api/providers` and the settings provider cards) is computed from different inputs and never reads a worker: `unavailable` when the binary is missing, `degraded` when the credential is absent or degraded or capacity is reduced (quarantined slots, `effective < configured`), else `healthy`, even with no worker running. The vocabularies stay separate. `ProviderStatusService` also carries per-provider capacity counts and the credential-health block.
 
@@ -119,13 +125,13 @@ The single writer of the content guard's health row and the only producer of `Co
 
 ### Container health
 
-`ContainerHealthMonitor` polls each watched container (default every 10 s, 5 s per check) and fires `ContainerCrashedEvent` on a running-to-not-running transition and `ContainerStartedEvent` on recovery. An `unknown` result (daemon blip) holds the last state. An authority is unwatched before its teardown, so a normal release is never reported as a crash. See [Security Architecture](security-architecture.md#health-and-reclamation).
+`ContainerHealthMonitor` polls each watched container (default every 10 s, 5 s per check) and fires `ContainerCrashedEvent` on a running-to-not-running transition; a recovery is logged. An `unknown` result (daemon blip) holds the last state. An authority is unwatched before its teardown, so a normal release is never reported as a crash. See [Security Architecture](security-architecture.md#health-and-reclamation).
 
 ---
 
 ## 4. Audit Logging
 
-Guard verdicts and Claude permission denials reach the logger through `GuardAuditSubscriber`, which bridges `GuardBlockEvent` and `ToolPermissionDeniedEvent` from the EventBus (it lives in `dartclaw_runtime` so the kernel logger stays free of the bus). Producers that must fail closed call the logger directly. Both paths append to `{dataDir}/audit-YYYY-MM-DD.ndjson`, which `AuditLogReader` serves to the audit table.
+Guard verdicts, Claude permission denials and failed authentications reach the logger through `GuardAuditSubscriber`, which bridges `GuardBlockEvent`, `ToolPermissionDeniedEvent` and `FailedAuthEvent` from the EventBus (it lives in `dartclaw_runtime` so the kernel logger stays free of the bus). Producers that must fail closed call the logger directly. Both paths append to `{dataDir}/audit-YYYY-MM-DD.ndjson`, which `AuditLogReader` serves to the audit table.
 
 ### GuardAuditLogger
 
@@ -133,8 +139,8 @@ Guard verdicts and Claude permission denials reach the logger through `GuardAudi
 
 | Method | Write | Used by |
 |--------|-------|---------|
-| `logVerdict`, `logPermissionDenied` | unawaited, failures logged | `GuardAuditSubscriber` (guard verdicts; `guard: 'PermissionDenied'`, `verdict: 'denied'` for Claude's own permission layer) |
-| `writeEntry` | awaited, failure propagates | producers that must fail closed: outbound MCP and egress, knowledge writes, review and run-approval gates, refusal audits, Slack webhook, database egress |
+| `logVerdict`, `logPermissionDenied` | unawaited, failures logged | `GuardAuditSubscriber` (guard verdicts; `guard: 'PermissionDenied'`, `verdict: 'denied'` for Claude's own permission layer; `guard: 'FailedAuth'` for failed logins, tokens and webhook signatures) |
+| `writeEntry` | awaited, failure propagates | producers that must fail closed: outbound MCP and egress, knowledge writes, review and run-approval gates, refusal audits, database egress |
 | `flush()` | awaits appends queued at call time | shutdown; never throws |
 
 `AuditEntry` carries `timestamp`, `guard`, `hook`, `verdict`, optional `reason`, `rawProviderToolName`, `agentId`, `sessionId`, `channel`, `peerId`, `server`, `tool`, `decision`, `principal`, `credentialRef` (a reference name, never a value), `runId`, `stepId`, `reader` (the knowledge reader on a read refusal), and `command` (a `shell` call's command, redacted by the deployment `MessageRedactor`, then cut to 2048 characters). Null fields are omitted from the JSON, so older lines parse unchanged. Guard verdicts keep the logical agent, canonical tool and provider-native tool name end to end.
@@ -157,24 +163,26 @@ Sources: `packages/dartclaw_kernel/lib/src/guard_audit.dart`, `packages/dartclaw
 
 ### UsageTracker
 
-After each completed turn `TurnRunner` calls `UsageTracker.record(UsageEvent)` unawaited. A `RepoLock` on the usage log serializes append, aggregate, rotation and budget logging with each daily budget evaluation and its warning write. Each step logs its own failures. Shutdown drains pending records before closing KV.
-Each call represents a completed turn. Repeated session IDs and identical token counts can represent separate turns. There is no replay identifier or in-flight reservation.
+Before provider dispatch the server admits a turn ID into `usage_events`. Evidence calls each get
+a fresh ID. The row captures the budget day and agent, with a session reference only for durable work.
+Settlement on the installation writer stores the first normalized reading, updates the daily and session
+aggregates and records the threshold-crossing attempt atomically. The next daily check claims the warning
+before publishing. A duplicate completion cannot change its totals. Missing, partial and estimated readings
+keep the completeness flag false. A standalone run has no admission: it adds each turn to the daily totals under
+`RepoLock`.
 
-- **`usage.jsonl`** in the data dir: one line per turn (`timestamp`, `session_id`, `agent_name`, token counts, `token_usage_complete`, `duration_ms`). Past `usage.max_file_size_bytes` (10 MB) it is renamed to `usage.jsonl.1`, replacing any earlier backup.
 - **Daily KV aggregate** `usage_daily:YYYY-MM-DD`: `total_input_tokens`, `total_output_tokens`, `token_usage_complete` (true only while every turn was fully measured), `by_agent` (`input`, `output`, `turns`), and `budget_warning_posted_at` once `BudgetEnforcer` has posted its warning. The date is the event's date in `governance.budget.timezone` (default UTC): `UsageTracker.dailyKeyFor` is the one day boundary, used by the writer and by `BudgetEnforcer`.
 - **`agent_name`** is the turn's agent: `main`, a logical or channel agent ID, `task`, or `cron:<jobId>` (the heartbeat is the job `heartbeat`, so `cron:heartbeat`).
-- **`usage.budget_warning_tokens`** (default unset) only logs a warning on every record once the daily total crosses it. It is unrelated to the governance budget, which is `governance.budget.daily_tokens` (§11).
 
 ### Session and task cost accounting
 
-Cumulative per-session usage lives in KV `session_cost:<sessionId>`, written by `TurnRunner` for durable sessions: `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_tokens`, `effective_tokens`, `estimated_cost_usd`, `cost_reported_turn_count`, `turn_count`, `provider`, `token_usage_complete`. Task budgets, workflow budgets and the web usage views read it. Rules that keep it comparable across harnesses:
+Cumulative per-session usage lives in KV `session_cost:<sessionId>`, written by `UsageTracker` for durable sessions: `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_tokens`, `effective_tokens`, `estimated_cost_usd`, `cost_reported_turn_count`, `turn_count`, `provider`, `token_usage_complete`. Task budgets, workflow budgets and the web usage views read it. Rules that keep it comparable across harnesses:
 
 - **Fresh input.** Counts mean fresh input only (excluding cache reads). Claude reports it directly; Codex input is normalized at the protocol boundary (`input_tokens - cache_read_tokens`). `effective_tokens` (`computeEffectiveTokens`, `dartclaw_core`) weights cache writes 1.25x and cache reads 0.1x.
 - **Claude** usage covers the main conversation only. `TurnRunner._normalizeTurnUsage` diffs the CLI's cumulative per-model `modelUsage` snapshot (stored as `claude_native_snapshot`) against the previous one to credit subagent and delegated-model tokens once per turn. When the snapshot is missing or not comparable (new native session, shrinking counter, accounting that was interrupted), it falls back to the main-session tokens and marks usage incomplete. Cost comes from the provider's cumulative `total_cost_usd` when comparable.
 - **Codex** reports on `thread/tokenUsage/updated`, not `turn/completed`. `total` is cumulative per thread and `last` is only the latest model request, so `CodexProtocolAdapter` keeps the latest `total` per `threadId` and credits a settled turn with every thread's growth since the previous settled turn. A subagent runs on its own thread whose counter starts at zero; `CodexHarness` lets usage notifications from any thread through its turn-correlation filter while still dropping a child's `turn/*` frames (they would settle the parent). Codex has no price table, so `estimated_cost_usd` stays null (`supportsCostReporting` is false).
-- **Cost visibility.** Readers (`readSessionUsage`) expose `estimated_cost_usd` only when `cost_reported_turn_count == turn_count`; the run metrics read the turn counts and the reported sum to mark a partial estimate. Older entries that stored `cached_input_tokens` still read as cache-read tokens.
+- **Cost visibility.** Readers (`readSessionUsage`) expose `estimated_cost_usd` only when `cost_reported_turn_count == turn_count`; the run metrics read the turn counts and the reported sum to mark a partial estimate.
 - **Interrupted accounting.** `pending_accounting_turn_id` is written before the provider call; a turn that finds a leftover marker marks usage incomplete rather than guessing.
-- **Boot cleanup.** Legacy `session_cost:*` entries with the old workflow-only schema are dropped once at startup (`service_wiring_workflow.dart`).
 
 **Workflow step progress.** The workflow one-shot runner fires `WorkflowCliTurnProgressEvent` after each completed turn of a step's prompt chain, carrying the step's accumulated tokens and `turnIndex`, so a long `implement` step is observable before it exits. It is forwarded on the per-run workflow SSE stream as `workflow_cli_turn_progress`.
 
@@ -192,8 +200,8 @@ module writes nothing; each report reads each source once:
 | Interventions | `ReviewFeedbackRepository.list` from the range's start, paged by 500: resolver `admin`, `channel` or `unknown` with a corrective resolution; a run counts its gate rows and its child tasks' rows, each row once |
 | Task time | `TaskEventService.firstRunningTimes` (the one task-start read, also the runs list's Duration) to `completedAt`, accepted tasks only; never `tasks.started_at`, which a push-back overwrites |
 | Run time | `workflow_runs.started_at` to `completed_at`, completed runs only |
-| Tokens | `TurnTraceService.taskSessionTokens`: one grouped read of `turns` per task, session and provider over the rows' tasks and the runs' child tasks; a fire's `prompt_job_runs` totals. Never `workflow_runs.total_tokens`, the step token breakdown or `usage.jsonl` |
-| USD | the `session_cost:<sessionId>` KV entry of each distinct `turns.session_id` (a fire: its record's session), joined in Dart because KV is a file: a session reports when every turn reported cost, is partial when some did |
+| Tokens | `TurnTraceService.taskSessionTokens`: one grouped read of `turns` per task, session and provider over the rows' tasks and the runs' child tasks; a fire's `prompt_job_runs` totals. Never `workflow_runs.total_tokens` or the step token breakdown |
+| USD | the `session_cost:<sessionId>` KV entry of each distinct `turns.session_id` (a fire: its record's session), read from `server_kv`: a session reports when every turn reported cost, is partial when some did |
 
 Tasks and runs are listed whole and filtered in Dart, because `tasks.created_at` and `workflow_runs.started_at` are
 local text without an offset; every stored time is parsed to an instant, so a range means the same whatever the
@@ -209,7 +217,7 @@ Each turn also produces a `TurnTrace` persisted by `TurnTraceService` (PostgreSQ
 
 `POST /api/search/inspect` (`dartclaw search inspect`) returns result identity plus ranking evidence for the `memory` or `conversation` corpus: per candidate the one-based keyword and vector ranks, the weighted-RRF contributions (keyword 0.25, vector 0.75) and their fused sum, plus the corpus's unembedded count and any fallback or stale-vector degradations. Snippets are capped at 240 Unicode scalars. If diagnostics are unavailable (no evidence, unknown unembedded count, memory index not current) it answers `503 SEARCH_INSPECTION_UNAVAILABLE` with no hits. Responses carry no raw query, document body, vector, credential or provider error text. Code: `api/search_inspection_routes.dart`, `packages/dartclaw_search/lib/src/hybrid_search.dart`.
 
-Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `observability/run_metrics.dart`, `observability/run_metrics_query.dart`, `turn_runner_execution.dart`, `packages/dartclaw_kernel/lib/src/usage_config.dart`.
+Sources: `packages/dartclaw_runtime/lib/src/observability/usage_tracker.dart`, `observability/run_metrics.dart`, `observability/run_metrics_query.dart`, `turn_runner_execution.dart`.
 
 ---
 
@@ -241,7 +249,7 @@ Sources: `packages/dartclaw_runtime/lib/src/logging/`, `packages/dartclaw_kernel
 
 All live UI updates use Server-Sent Events, not WebSocket: it works through reverse proxies and reconnects natively. Helpers in `api/sse_broadcast.dart` (`sseResponse`, `sseDataFrame`, `sseEventFrame`, `eventStreamHeadersNoBuffer`, which sets `X-Accel-Buffering: no`). Each stream cancels its EventBus subscriptions in `controller.onCancel`.
 
-[![SSE topology: five streams and what feeds them](diagrams/observability-sse-topology.svg)](diagrams/observability-sse-topology.svg)
+[![SSE topology: four streams and what feeds them](diagrams/observability-sse-topology.svg)](diagrams/observability-sse-topology.svg)
 
 | Endpoint | Scope |
 |----------|-------|
@@ -249,8 +257,6 @@ All live UI updates use Server-Sent Events, not WebSocket: it works through reve
 | `GET /api/events` | Global `SseBroadcast` (system signals) |
 | `GET /api/sessions/<id>/stream?turn=<turnId>` | One turn's chat stream |
 | `GET /api/workflows/runs/<id>/events` | One workflow run (wire format in [Workflow Architecture](workflow-architecture.md)) |
-| `GET /api/agent-executions/events` | `agent_execution_status_changed` |
-| `GET /api/tasks/sidebar-state` | JSON snapshot of the waiting count (`{"waitingCount": n}`) |
 
 ### Task stream (`GET /api/tasks/events`)
 
@@ -262,7 +268,7 @@ The first frame is `connected` with `waitingCount`, runners plus capacity, and p
 | `runner_state` | `RunnerStateChangedEvent` (`runnerId`, `state`, `currentTaskId`) |
 | `project_status` | `ProjectStatusChangedEvent` |
 | `task_progress` | `TaskProgressTracker` |
-| `task_event` | `TaskEventCreatedEvent`, with compact icon/text fields |
+| `task_event` | `TaskEventCreatedEvent`, with the compact preview fields `iconClass` and `text` |
 | `turn_wait_state` | `TurnWaitStateChangedEvent` (waiting or stuck, reason, can-cancel) |
 | `workflow_sidebar_update` | `WorkflowRunStatusChangedEvent` (`runId`, `newStatus`, `waitingCount`); the name predates the Work group, and the runs list refreshes on it |
 
@@ -270,7 +276,7 @@ The first frame is `connected` with `waitingCount`, runners plus capacity, and p
 
 ### Global broadcast (`GET /api/events`)
 
-`SseBroadcast` fans named events (`event: <name>`) out to every client and drops closed ones. Producers: `TurnGovernanceEnforcer` (`budget_warning`, `loop_detected`, `rate_limit_warning`), `EmergencyStopHandler` (`emergency_stop`), `TurnRunner` (`context_warning`, `turn_progress_stall`), `DeliveryService` (`announce`, scheduled-job results), `ConversationService` and `InboxService` (`conversation_changed`), and `EventBusSseBridge` (`loop_detected`, `task_review_ready`, `compaction_starting`, `conversation_changed` with `work_state` for wait-state changes). The bridge deliberately excludes `EmergencyStopEvent`: its SSE frame stays with `EmergencyStopHandler` to avoid duplicate critical-stop frames. `SseBroadcast` exists only when the primary lane is enabled; `/api/events` answers 503 otherwise.
+`SseBroadcast` fans named events (`event: <name>`) out to every client and drops closed ones. Producers: `TurnGovernanceEnforcer` (`budget_warning`, `loop_detected`, `rate_limit_warning`), `EmergencyStopHandler` (`emergency_stop`), `TurnRunner` (`context_warning`, `turn_progress_stall`), `DeliveryService` (`announce`, scheduled-job results, shown as a toast by `dc_shell_controller.js`), `ConversationService` and `InboxService` (`conversation_changed`), and `EventBusSseBridge` (`loop_detected`, `task_review_ready`, `compaction_starting`, `conversation_changed` with `work_state` for wait-state changes). The bridge deliberately excludes `EmergencyStopEvent`: its SSE frame stays with `EmergencyStopHandler` to avoid duplicate critical-stop frames. `SseBroadcast` exists only when the primary lane is enabled; `/api/events` answers 503 otherwise.
 
 ### Chat stream
 
@@ -356,12 +362,20 @@ Writes use the workspace corpus authority's atomic transaction protocol (`change
 
 ## 10. Scheduling and Heartbeat
 
+The scheduler commits a fire before claiming execution and commits the result before claiming delivery.
+A prompt job reserves its worker first, then claims, then dispatches. A fire waiting for a worker is therefore
+still `queued` and reruns after a restart. A refused or failed claim releases the reservation.
+On startup `ScheduleFires` marks interrupted claims uncertain before repairing prompt history. An uncertain
+claim protects the route and blocks the next matching job. A queued delivery can use the stored result
+under a fresh admission. Offline receipt resolution verifies the operation, definition, destination, phase
+and revision. A proof excluding both execution and late completion allows explicit resumption.
+
 `ScheduleService` (`scheduling/schedule_service.dart`) runs cron, interval and one-time jobs with a single-shot `Timer` that reschedules after each fire. Task-definition jobs and the task-creation dedup are in [Task & Execution Architecture](task-execution-architecture.md) § 11.
 
 - **Execution.** A prompt job runs as a turn (`source: cron`, `agentName: cron:<jobId>`) in a `SessionKey.cronSession` session on a provider worker lease. Cron, system and on-demand turns never use the primary-interactive lane. Callback jobs (`onExecute`) run directly. Shell jobs are a third kind.
 - **Failure.** `retryAttempts` + 1 attempts with `retryDelaySeconds` between; after the last, `ScheduledJobFailedEvent` fires (alert `job_failure`). A fire that overlaps a still-running previous fire is skipped.
-- **Run record.** Under PostgreSQL storage every prompt-job fire that has a prompt to run (static, resolved or composed), scheduled or on demand, leaves one `prompt_job_runs` row through `PromptJobRunRepository`, its only writer. `ScheduleService` inserts it `running` when the first attempt has its prompt and finishes it once when the attempts end: `completed` or `failed`, end time, the last attempt's cron session and error, and token totals summed over every attempt's turn outcome (a turn that throws before an outcome adds none). A cancelled turn ends its fire as success, so it reads `completed`. A heartbeat fire with no checklist, a paused or overlapping skip, and callback, shell and task jobs write none. A write that throws is logged as a warning naming the job and the fire runs, delivers and alerts as without it. At serve start, before the scheduler is built, `SchedulingWiring.wire` marks every record still `running` as `failed` with no end time and the error "The server stopped before the fire finished."; this is safe because the serving interlock gives one server the database. Standalone runs compose no scheduler and keep no record. The record sits beside the per-turn `usage.jsonl` `cron:<jobId>` lines (§5), which are unchanged. Schema: [Data Model & Persistence](data-model.md) § 3.4.
-- **Delivery** (`DeliveryService`): `announce` (SSE `announce` event plus a message to active DM channel sessions), `webhook`, or `none`.
+- **Run record.** Under PostgreSQL storage every prompt-job fire that has a prompt to run (static, resolved or composed), scheduled or on demand, leaves one `prompt_job_runs` row through `PromptJobRunRepository`, its only writer. `ScheduleService` stores it `running` once the fire is claimed, or when its last attempt is refused before that (a fire that runs again under the same id starts its record over unless it is `completed`), and finishes it once when the attempts end: `completed` or `failed`, end time, the last attempt's cron session and error, and token totals summed over every attempt's turn outcome (a turn that throws before an outcome adds none). A cancelled turn, including one stopped by a turn or stall limit, reads `failed`. A heartbeat fire with no checklist, a paused or overlapping skip, and callback, shell and task jobs write none. Neither does a fire that hits an unclassified error before it has a worker: it alerts and stays `queued`. A write that throws is logged as a warning naming the job and the fire runs, delivers and alerts as without it. At serve start, before the scheduler is built, `SchedulingWiring.wire` marks every record still `running` as `failed` with no end time and the error "The server stopped before the fire finished."; this is safe because the serving interlock gives one server the database. Standalone runs compose no scheduler and keep no record. Each measured attempt is attributed to the same cron agent (§5). Schema: [Data Model & Persistence](data-model.md) § 3.4.
+- **Delivery** (`DeliveryService`): `announce` (SSE `announce` event plus a message to active DM channel sessions; with no client and no DM the fire settles with the receipt `undelivered`), `webhook`, or `none`.
 - **Live change.** `replaceConfigJobs` applies the complete set of config-declared jobs to the running scheduler (new armed, changed re-armed keeping pause state, removed unloaded); built-in jobs are never replaced, and a config entry reusing a built-in ID is refused. Pause, resume and run-now do not change timers.
 - **Composed prompts.** A job may supply `composePrompt` and get back a release that runs once the turn has an outcome. `memory-curation` uses it to register the snapshot's entry IDs as the run's apply scope, so `MemoryApplyService.apply` refuses a change set naming entries the run was not shown.
 
@@ -383,12 +397,14 @@ Built-in jobs, registered in `runtime/scheduling_wiring.dart`:
 [![One Dreaming fire and its two durable records](diagrams/observability-dreaming.svg)](diagrams/observability-dreaming.svg)
 
 The manual and timer routes claim the same loaded job. A timer skips a paused job. Run now can claim it while paused.
-`PromptJobRunRepository` opens an audited fire before extraction and stores only typed outcome and metrics. The
-private review and successful completion position settle together in the source conversation's artifact. After a
-restart, the scheduler can mark an interrupted fire failed independently of that committed position. No cron session,
+`PromptJobRunRepository` opens an audited fire before extraction and stores only typed outcome and metrics. Each
+installation stores the private result and its source position together. PostgreSQL commits the summary, optional
+preview and `conversation_findings` cursor in one transaction. A restart can leave the fire interrupted after this
+commit. The scheduler's separate scan key only chooses the starting conversation. No cron session,
 delivery, canonical memory write or retry follows a Dreaming result.
 
-The scan uses terminal completion order and resolves each bounded answer range to its original requests. Earlier
+The PostgreSQL scan seeks `conversation_attempts` by source, lifetime, authorized scope and completion position,
+then reads both original IDs. It uses terminal completion order and resolves each bounded answer range to its original requests. Earlier
 context uses up to four same-scope exchanges and does not advance progress. Each source and its lifetime are checked
 again at dispatch and settlement. A new exchange can make a preview stale while leaving the committed cursor valid.
 Wall-clock time and provider usage are neither source identity nor proof of a processed position. See [Scheduling](../../docs/guide/scheduling.md#dreaming) for limits and outcomes.
@@ -457,7 +473,7 @@ Sources: `packages/dartclaw_runtime/lib/src/turn_governance_enforcer.dart`, `gov
 
 | Package | Observability components |
 |---------|--------------------------|
-| `dartclaw_kernel` | `GuardAuditLogger`, `AuditEntry`, `MessageRedactor`, `LoopDetector`, `AlertsConfig`, `LoggingConfig`, `UsageConfig`, `ContextConfig`, `SchedulingConfig` |
+| `dartclaw_kernel` | `GuardAuditLogger`, `AuditEntry`, `MessageRedactor`, `LoopDetector`, `AlertsConfig`, `LoggingConfig`, `ContextConfig`, `SchedulingConfig` |
 | `dartclaw_core` | `DartclawEvent` hierarchy, `EventBus`, compaction events, `TurnTrace`, `TurnTraceService`, `computeEffectiveTokens` |
 | `dartclaw_google_chat`, `dartclaw_slack` | `PubSubHealthReporter`, `SlackHealthReporter` |
 | `dartclaw_runtime` | Everything else: alerts, credential and container health, audit bridging and reading, usage, logging, SSE routes, runner observer, context, scheduling, governance |

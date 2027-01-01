@@ -90,6 +90,11 @@ class WorkflowRuntimeArtifactsPruner {
       final dir = Directory(dirPath);
       if (!dir.existsSync()) continue;
 
+      final canonical = Directory(dataDir).resolveSymbolicLinksSync();
+      if (dir.resolveSymbolicLinksSync() != workflowRuntimeArtifactsDir(dataDir: canonical, runId: run.id)) {
+        warnings.add('Runtime artifacts held outside the managed root.');
+        continue;
+      }
       final size = _dirSize(dir);
       var applied = false;
       if (isEnforce) {
@@ -99,7 +104,7 @@ class WorkflowRuntimeArtifactsPruner {
           reclaimedBytes += size;
           applied = true;
         } catch (e) {
-          warnings.add('Failed to prune runtime-artifacts for run ${run.id}: $e');
+          warnings.add('Runtime artifact removal incomplete for run ${run.id}');
         }
       } else {
         reclaimedBytes += size;
@@ -119,7 +124,7 @@ class WorkflowRuntimeArtifactsPruner {
   int _dirSize(Directory dir) {
     var total = 0;
     try {
-      for (final entity in dir.listSync(recursive: true)) {
+      for (final entity in dir.listSync(recursive: true, followLinks: false)) {
         if (entity is File) total += entity.statSync().size;
       }
     } catch (e) {

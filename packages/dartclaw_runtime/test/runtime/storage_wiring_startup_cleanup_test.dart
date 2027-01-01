@@ -1,8 +1,6 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_core/src/storage/postgres_backend.dart' show PostgresInterlockConnection;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:logging/logging.dart';
@@ -24,12 +22,14 @@ void main() {
   });
 
   for (final closeFails in [false, true]) {
-    test('startup closes the pool before releasing ownership when pool close failure=$closeFails', () async {
+    test('startup failure closes the backend when close failure=$closeFails', () async {
       final order = <String>[];
-      final startupError = StorageConnectionException(operation: 'schema preparation', guidance: 'fixture failure');
+      final startupError = StorageConnectionException(
+        operation: 'search language validation',
+        guidance: 'fixture failure',
+      );
       final pool = _Pool(startupError, order, closeFails: closeFails);
       final backend = PostgresBackend.forTesting(pool: pool, connectionPosture: _posture);
-      final owner = _InterlockConnection(order);
       final records = <LogRecord>[];
       final previousLevel = Logger.root.level;
       Logger.root.level = Level.ALL;
@@ -46,14 +46,12 @@ void main() {
         eventBus: eventBus,
         taskBackendFactory: (_) async => backend,
         exitFn: (code) => throw _Exit(code),
-        personalMemoryEnabled: false,
         serving: true,
-        postgresInterlockFactory: () => PostgresInterlock(connectionFactory: (_) async => owner),
       );
 
       await expectLater(wiring.wire(), throwsA(isA<_Exit>().having((error) => error.code, 'code', 1)));
 
-      expect(order, ['pool-close', 'interlock-release']);
+      expect(order, ['pool-close']);
       expect(
         records,
         contains(
@@ -121,36 +119,6 @@ final class _FailingConnection implements pg.Connection {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-final class _InterlockConnection implements PostgresInterlockConnection {
-  new(this.order);
-
-  final List<String> order;
-  final Completer<void> _closed = Completer<void>();
-  var _open = true;
-
-  @override
-  bool get isOpen => _open;
-
-  @override
-  Future<void> get closed => _closed.future;
-
-  @override
-  Future<bool> tryAcquire(int key) async => true;
-
-  @override
-  Future<bool> owns(int key) async => true;
-
-  @override
-  Future<int> serverVersion() async => 140000;
-
-  @override
-  Future<void> close() async {
-    order.add('interlock-release');
-    _open = false;
-    _closed.complete();
-  }
 }
 
 final class _Exit implements Exception {

@@ -81,7 +81,6 @@ Future<DartclawRuntime> _build(
     port: 0,
     harnessFactory: harnesses,
     taskBackendFactory: (_) => openBackend(),
-    taskBackendIsPrepared: true,
     stderrLine: (_) {},
     exitFn: (code) => throw StateError('unexpected exit $code'),
     resolvedConfigPath: configFile.path,

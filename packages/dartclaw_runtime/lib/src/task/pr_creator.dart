@@ -36,25 +36,6 @@ final class PrCreationFailed extends PrCreationResult {
   const new({required this.error, required this.details});
 }
 
-/// GitHub's answer for one pull request, read by URL.
-sealed class PullRequestStateResult {
-  const new();
-}
-
-/// GitHub answered: [remoteStatus] is `open`, `merged`, `closed` (without a merge) or `not_found`.
-final class PullRequestStateRead extends PullRequestStateResult {
-  final String remoteStatus;
-
-  const new(this.remoteStatus);
-}
-
-/// GitHub could not be asked or gave no usable answer, so the last known state stands.
-final class PullRequestStateUnavailable extends PullRequestStateResult {
-  final String reason;
-
-  const new(this.reason);
-}
-
 /// Issues an authenticated GitHub REST API call and returns the raw response.
 typedef GitHubApiRunner = Future<({int statusCode, String body})> Function(
   String method,
@@ -70,7 +51,6 @@ class PrCreator {
   final CredentialsConfig _credentials;
   final HttpClientFactory _httpClientFactory;
   final Uri _apiBaseUri;
-  final Duration _readTimeout;
 
   /// Injectable request runner for testing.
   final GitHubApiRunner? _apiRunner;
@@ -87,15 +67,11 @@ class PrCreator {
 
     /// GitHub REST API origin, defaulting to `https://api.github.com`.
     Uri? apiBaseUri,
-
-    /// The one bound on a [readPullRequestState] call, applied to the connection and to each response step.
-    Duration readTimeout = const Duration(seconds: 5),
   }) : _credentials = credentials,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _apiRunner = apiRunner,
        _gitHubCli = gitHubCli,
-       _apiBaseUri = apiBaseUri ?? Uri.parse('https://api.github.com'),
-       _readTimeout = readTimeout;
+       _apiBaseUri = apiBaseUri ?? Uri.parse('https://api.github.com');
 
   /// Creates a GitHub PR for the given [branch] against [base].
   ///
@@ -115,6 +91,7 @@ class PrCreator {
     required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
+    Future<void> Function(String url)? onCreated,
   }) async {
     final GitHubRepositoryRef repo;
     final Map<String, String> headers;
@@ -160,6 +137,8 @@ class PrCreator {
         );
       }
 
+      // Label and handoff requests can fail or lose the writer after the PR already exists.
+      await onCreated?.call(url);
       if (project.pr.labels.isNotEmpty) {
         final labelResponse = await _request(
           'POST',
@@ -247,56 +226,6 @@ class PrCreator {
     return warnings;
   }
 
-  /// Reads the pull request at [url] from GitHub with [project]'s token.
-  ///
-  /// A URL that is not a `https://github.com/<owner>/<repo>/pull/<n>` URL reads `not_found` and an unusable
-  /// credential reads unavailable, neither sending a request. Every answer but 200 and 404 reads unavailable.
-  Future<PullRequestStateResult> readPullRequestState({required Project project, required String url}) async {
-    final pull = _pullRequestRef(url);
-    if (pull == null) return const PullRequestStateRead('not_found');
-    final Map<String, String> headers;
-    switch (_projectAccess(project)) {
-      case _GitHubAccessRefused(:final failure):
-        return PullRequestStateUnavailable(failure.details);
-      case _GitHubAccessGranted(headers: final tokenHeaders):
-        headers = tokenHeaders;
-    }
-    final ({int statusCode, String body}) response;
-    try {
-      response = await _request(
-        'GET',
-        _apiBaseUri.resolve('/repos/${pull.owner}/${pull.repo}/pulls/${pull.number}'),
-        headers: headers,
-        timeout: _readTimeout,
-      );
-    } on Exception catch (e) {
-      _log.warning('GitHub pull request read failed for $url: $e');
-      return PullRequestStateUnavailable('Failed to call GitHub API: $e');
-    }
-    switch (response.statusCode) {
-      case 404:
-        return const PullRequestStateRead('not_found');
-      case 200:
-        final Object? payload;
-        try {
-          payload = jsonDecode(response.body);
-        } on FormatException {
-          return _malformedPullRequest;
-        }
-        return switch (payload) {
-          {'merged': true} => const PullRequestStateRead('merged'),
-          {'state': 'closed'} => const PullRequestStateRead('closed'),
-          {'state': 'open'} => const PullRequestStateRead('open'),
-          _ => _malformedPullRequest,
-        };
-      case final status:
-        _log.warning('GitHub pull request read for $url answered HTTP $status');
-        return PullRequestStateUnavailable('GitHub returned HTTP $status');
-    }
-  }
-
-  static const _malformedPullRequest = PullRequestStateUnavailable('GitHub returned a malformed pull request body');
-
   /// [project]'s GitHub repository and the request headers carrying its token, or why it has no usable token.
   _GitHubAccess _projectAccess(Project project) {
     final auth = describeProjectAuth(project, _credentials);
@@ -336,17 +265,6 @@ class PrCreator {
     });
   }
 
-  static ({String owner, String repo, int number})? _pullRequestRef(String url) {
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || uri.scheme != 'https' || uri.host.toLowerCase() != 'github.com') return null;
-    final segments = uri.pathSegments.where((segment) => segment.isNotEmpty).toList();
-    if (segments case [final owner, final repo, 'pull', final number]) {
-      final parsed = int.tryParse(number);
-      if (parsed != null && parsed > 0) return (owner: owner, repo: repo, number: parsed);
-    }
-    return null;
-  }
-
   String _buildPrBody(Task task, {String? notes}) {
     final parts = <String>[task.description];
     if (task.acceptanceCriteria != null) {
@@ -378,13 +296,11 @@ class PrCreator {
 
   static String _scrubTitle(String value) => scrubAgentReportedBlock(value).replaceAll(RegExp(r'\s+'), ' ').trim();
 
-  /// [timeout] bounds the connection and each response step; a PR creation keeps its longer 10 s and 15 s bounds.
   Future<({int statusCode, String body})> _request(
     String method,
     Uri uri, {
     required Map<String, String> headers,
     String? body,
-    Duration? timeout,
   }) {
     final runner = _apiRunner;
     if (runner != null) {
@@ -396,8 +312,8 @@ class PrCreator {
       method: method,
       headers: headers,
       body: body,
-      connectionTimeout: timeout ?? const Duration(seconds: 10),
-      timeout: timeout ?? const Duration(seconds: 15),
+      connectionTimeout: const Duration(seconds: 10),
+      timeout: const Duration(seconds: 15),
       factory: _httpClientFactory,
     );
   }

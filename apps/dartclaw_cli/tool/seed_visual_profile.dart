@@ -5,29 +5,31 @@ import 'package:dartclaw_cli/src/commands/config_loader.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
-    show channelReviewResolver, resolveDatabaseDsn, webReviewResolver;
+    show InstallationOpener, channelReviewResolver, webReviewResolver;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart';
 import 'package:path/path.dart' as p;
 
 Future<void> main(List<String> args) async {
   final parser = ArgParser()
     ..addOption('config', mandatory: true)
-    ..addOption('data-dir');
+    ..addOption('data-dir')
+    ..addFlag('install-only', negatable: false, help: 'Initialize the installation without seeding it')
+    ..addOption('kv', help: 'Store one server key as <key>=<value> without seeding the visual fixtures');
   try {
     final options = parser.parse(args);
     final configPath = resolveCliConfigPath(configPath: options.option('config'));
     if (!File(configPath).existsSync()) throw FileSystemException('Visual profile config not found', configPath);
     final dataDir = options.option('data-dir');
     final config = loadCliConfig(configPath: configPath, cliOverrides: {'data_dir': ?dataDir});
-    final factory = postgresBackendFactory(
-      config.database,
-      resolveDsn: (database) =>
-          resolveDatabaseDsn(database, credentials: CredentialRegistry(credentials: config.credentials)),
-    );
-    final backend = await factory(config.dartclawDbPath);
+    final installOnly = options.flag('install-only');
+    final backend = await const InstallationOpener()(config, initialize: installOnly);
     try {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: 'visual profile PostgreSQL');
-      await seedVisualProfile(backend: backend, dataDir: config.server.dataDir);
+      if (options.option('kv') case final entry?) {
+        final split = entry.indexOf('=');
+        await KvService.postgres(backend).set(entry.substring(0, split), entry.substring(split + 1));
+      } else if (!installOnly) {
+        await seedVisualProfile(backend: backend, dataDir: config.server.dataDir);
+      }
     } finally {
       await backend.close();
     }
@@ -52,7 +54,6 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
   final events = TaskEventService(backend);
   final feedback = ReviewFeedbackRepository(backend);
   final promptJobRuns = PromptJobRunRepository(backend);
-  final proposals = ImprovementProposalRepository(backend);
   final turns = TurnTraceService(backend);
   final transactor = DatabaseExecutionRepositoryTransactor(backend);
 
@@ -203,7 +204,7 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     for (final fixture in _promptJobRuns) {
       if (await promptJobRuns.getById(fixture.id) != null) continue;
       final startedAt = timestamp.subtract(fixture.ago);
-      await promptJobRuns.insert(
+      await promptJobRuns.store(
         PromptJobRun(
           id: fixture.id,
           jobId: fixture.jobId,
@@ -311,102 +312,6 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
     }
   }
 
-  // Each proposal under its own fixed id and existence check. Inside the seed's transaction, so only
-  // `insertProposal`: the repository's resolving methods open a transaction of their own.
-  Future<void> insertImprovementProposals() async {
-    for (final fixture in _improvementProposals) {
-      if (await proposals.getProposal(fixture.id) != null) continue;
-      final createdAt = timestamp.subtract(fixture.ago);
-      DateTime? after(Duration? delay) => delay == null ? null : createdAt.add(delay);
-      await proposals.insertProposal(
-        ImprovementProposal(
-          id: fixture.id,
-          projectId: _visualProject,
-          runId: visualImprovementProposerRunId,
-          pattern: fixture.pattern,
-          problem: fixture.problem,
-          fix: fixture.fix,
-          target: fixture.target,
-          citedRuns: [
-            for (final (i, (id, kind)) in fixture.cited.indexed)
-              CitedRun(
-                id: id,
-                kind: kind,
-                signalAt: createdAt.subtract(Duration(hours: 3 - i)),
-              ),
-          ],
-          evidenceCount: fixture.cited.length,
-          kind: fixture.kind,
-          url: fixture.url,
-          draftBody: fixture.draftBody,
-          state: fixture.state,
-          remoteStatus: fixture.remoteStatus,
-          stateRefreshedAt: after(fixture.refreshedAfter),
-          createdAt: createdAt,
-          resolvedAt: after(fixture.resolvedAfter),
-        ),
-      );
-    }
-  }
-
-  // The completed improvement run the seeded proposals name as their proposer, under its own fixed id and existence
-  // check. Its report, in the shape `ImprovementRunCompletion` stores, raises the open proposals and holds one
-  // pattern back.
-  Future<void> insertImprovementProposerRun() async {
-    if (await runs.getById(visualImprovementProposerRunId) != null) return;
-    final definition = shippedDefinition('propose-improvements');
-    const variables = {'PROJECT': _visualProject};
-    final report = <String, Object?>{
-      'repeated': false,
-      'raised': [
-        for (final fixture in _improvementProposals)
-          if (fixture.state == ImprovementProposalState.open)
-            {
-              'proposal_id': fixture.id,
-              'pattern': fixture.pattern,
-              'target': fixture.target.toJson(),
-              'cited_runs': [
-                for (final (id, kind) in fixture.cited) {'id': id, 'kind': kind.name},
-              ],
-              'published': fixture.kind.wireName,
-              'url': ?fixture.url,
-            },
-      ],
-      'held_back': [
-        {
-          'pattern': _heldBackPattern.pattern,
-          'target': _heldBackPattern.target.toJson(),
-          'count': _heldBackPattern.count,
-          'since_rejection': null,
-        },
-      ],
-      'duplicates': const <Object?>[],
-      'refused': const <Object?>[],
-    };
-    final (started, completed) = (
-      timestamp.subtract(const Duration(minutes: 70)),
-      timestamp.subtract(const Duration(minutes: 64)),
-    );
-    await runs.insert(
-      WorkflowRun(
-        id: visualImprovementProposerRunId,
-        definitionName: definition.name,
-        status: WorkflowRunStatus.completed,
-        definitionJson: definition.toJson(),
-        variablesJson: variables,
-        contextJson: {
-          ...WorkflowContext(variables: variables).toJson(),
-          workflowImprovementContextKey: report,
-        },
-        startedAt: started,
-        updatedAt: completed,
-        completedAt: completed,
-        currentStepIndex: definition.steps.length,
-        origin: const RunOrigin(surface: 'web', starter: 'operator'),
-      ),
-    );
-  }
-
   // Rows on tasks that may predate them, so each has its own id and existence check rather than its task fixture's.
   Future<void> insertTurnsAndStatusEvents() async {
     final seeded = [
@@ -476,8 +381,6 @@ Future<void> seedVisualProfile({required DatabaseBackend backend, required Strin
         );
       }
     }
-    await insertImprovementProposals();
-    await insertImprovementProposerRun();
     await insertTurnsAndStatusEvents();
   });
   await _seedReleaseKnowledge(backend);
@@ -886,122 +789,5 @@ const List<_WorkflowFixture> _workflows = [
   ),
 ];
 
-/// The completed `propose-improvements` run every seeded proposal names as its proposer.
-const visualImprovementProposerRunId = '77777777-7777-4777-8777-777777777777';
-
 /// The profile's one configured project.
 const _visualProject = 'visual-demo';
-
-/// The pattern the proposer run's report holds back, cited by fewer runs than a proposal needs.
-const _heldBackPattern = (
-  pattern: 'task summary omits the changed files',
-  target: ProposalTarget(kind: ProposalTargetKind.andthenSkill, value: 'andthen:review'),
-  count: 2,
-);
-
-typedef _ProposalFixture = ({
-  String id,
-  Duration ago,
-  String pattern,
-  String problem,
-  String fix,
-  ProposalTarget target,
-  List<(String, CitedRunKind)> cited,
-  ImprovementProposalKind kind,
-  String? url,
-  String? draftBody,
-  ImprovementProposalState state,
-  String? remoteStatus,
-  Duration? refreshedAfter,
-  Duration? resolvedAfter,
-});
-
-/// One open issue draft, one open pull request last refreshed before the proposer run ended, one approved merged pull
-/// request and one rejected patch draft for `visual-demo`, each citing three of the seeded runs. The profile's project
-/// has no GitHub credential, so the open pull request renders with its last known state.
-const List<_ProposalFixture> _improvementProposals = [
-  (
-    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a01',
-    ago: Duration(hours: 1),
-    pattern: 'plan approved without a migration story',
-    problem: 'Plans that change the schema reach approval with the migration folded into a feature story.',
-    fix: 'Ask the planner to split every schema change into its own migration story before the plan gate.',
-    target: ProposalTarget(kind: ProposalTargetKind.andthenSkill, value: 'andthen:plan'),
-    cited: [
-      ('66666666-6666-4666-8666-666666666666', CitedRunKind.workflow),
-      ('11111111-1111-4111-8111-111111111111', CitedRunKind.workflow),
-      ('87b864c0-8b04-4003-b189-03d0ea1781ad', CitedRunKind.task),
-    ],
-    kind: ImprovementProposalKind.issueDraft,
-    url: null,
-    draftBody:
-        '## Split schema changes into a migration story\n\nThree runs had their plan sent back for a migration '
-        'folded into a feature story. Ask `andthen:plan` to give each schema change its own story.',
-    state: ImprovementProposalState.open,
-    remoteStatus: null,
-    refreshedAfter: null,
-    resolvedAfter: null,
-  ),
-  (
-    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a04',
-    ago: Duration(minutes: 65),
-    pattern: 'story retried without reading the failure',
-    problem: 'A failed story is retried with the same prompt, so the retry repeats the mistake that failed it.',
-    fix: "Give the implement step the failed attempt's error before it retries the story.",
-    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/implement-plan.yaml'),
-    cited: [
-      ('22222222-2222-4222-8222-222222222222', CitedRunKind.workflow),
-      ('35deacb6-7c33-47db-8dc6-4bf1a2a68dc8', CitedRunKind.task),
-      ('8e7eeab8-8e32-4f14-8687-0378f4591b2e', CitedRunKind.task),
-    ],
-    kind: ImprovementProposalKind.pullRequest,
-    url: 'https://github.com/visual-demo/app/pull/43',
-    draftBody: null,
-    state: ImprovementProposalState.open,
-    remoteStatus: 'open',
-    refreshedAfter: Duration.zero,
-    resolvedAfter: null,
-  ),
-  (
-    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a02',
-    ago: Duration(days: 2),
-    pattern: 'skills not read first',
-    problem: "The implementer starts editing before it reads the project's skills.",
-    fix: 'Open the implement skill with a step that reads `.agents/skills` before the first edit.',
-    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: '.agents/skills/implement/SKILL.md'),
-    cited: [
-      ('87b864c0-8b04-4003-b189-03d0ea1781ad', CitedRunKind.task),
-      ('22222222-2222-4222-8222-222222222222', CitedRunKind.workflow),
-      ('157dc0bb-7c00-4a3a-8d26-8a99d4b7aad6', CitedRunKind.task),
-    ],
-    kind: ImprovementProposalKind.pullRequest,
-    url: 'https://github.com/visual-demo/app/pull/42',
-    draftBody: null,
-    state: ImprovementProposalState.approved,
-    remoteStatus: 'merged',
-    refreshedAfter: Duration(hours: 20),
-    resolvedAfter: Duration(hours: 20),
-  ),
-  (
-    id: '7a1c0f3e-5b2d-4e8a-9c61-0d4f2b7e1a03',
-    ago: Duration(days: 4),
-    pattern: 'review remediation on a dirty tree',
-    problem: 'Remediation steps fail when the working tree already holds conflicting changes.',
-    fix: 'Have the code-review workflow check the tree is clean before its remediate step.',
-    target: ProposalTarget(kind: ProposalTargetKind.projectFile, value: 'workflows/code-review.yaml'),
-    cited: [
-      ('33333333-3333-4333-8333-333333333333', CitedRunKind.workflow),
-      ('35deacb6-7c33-47db-8dc6-4bf1a2a68dc8', CitedRunKind.task),
-      ('8e7eeab8-8e32-4f14-8687-0378f4591b2e', CitedRunKind.task),
-    ],
-    kind: ImprovementProposalKind.patchDraft,
-    url: null,
-    draftBody:
-        '--- a/workflows/code-review.yaml\n+++ b/workflows/code-review.yaml\n@@\n   - id: remediate\n'
-        '+    entryGate: git.clean == true\n',
-    state: ImprovementProposalState.rejected,
-    remoteStatus: null,
-    refreshedAfter: null,
-    resolvedAfter: Duration(days: 1),
-  ),
-];

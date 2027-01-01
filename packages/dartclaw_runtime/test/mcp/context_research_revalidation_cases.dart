@@ -5,7 +5,6 @@ void _revalidationCases(
   TemporalKnowledgeGraphService Function() graph,
   MemoryCorpusService Function() corpus,
   _RecordingSearchBackend Function() search,
-  List<ContextResearchMetrics> Function() metrics,
 ) {
   group('withholds the packet when any supplied input fails revalidation', () {
     for (final change in [
@@ -78,7 +77,6 @@ void _revalidationCases(
               : const ContextResearchScope.sharedOnly(),
           synthesisToolless: true,
           sourceLinker: (_, _, _) => fail('a refused call must mint no links'),
-          metricsSink: (event) async => metrics().add(event),
           synthesizer: ContextResearchSynthesizer.fromText((request) async {
             entered.complete(request);
             await completed.future;
@@ -133,8 +131,6 @@ void _revalidationCases(
         }
         final result = await pending as ToolResultError;
         expect(result.message, 'Error: context_research inputs could not be verified');
-        expect(metrics().single.sourcesCount, input.candidates.length);
-        expect(metrics().single.outputTokens, change == 'failed synthesis' ? 0 : greaterThan(0));
       });
     }
   });

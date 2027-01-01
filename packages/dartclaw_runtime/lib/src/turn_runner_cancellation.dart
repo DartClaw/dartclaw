@@ -174,10 +174,10 @@ extension TurnRunnerCancellation on TurnRunner {
         final sessionId = entry.key;
         sessionIds.add(sessionId);
 
-        await turnState.delete(sessionId);
+        _recoveredSessions.add(sessionId);
+        await turnState.delete(sessionId, turnId: entry.value.turnId, startedAt: entry.value.startedAt);
       }
 
-      _recoveredSessions.addAll(sessionIds);
       TurnRunner._log.info('Cleaned up ${sessionIds.length} orphaned turn(s)');
       return sessionIds;
     } catch (e) {
@@ -251,6 +251,21 @@ extension TurnRunnerCancellation on TurnRunner {
   Future<void> _completeAcceptedCancel(String sessionId, String turnId) async {
     final active = _activeTurns[sessionId];
     if (active == null || active.turnId != turnId) return;
+    if (active.admittedRequestId case final request? when _messages.conversations != null) {
+      try {
+        await TurnCompletion.persistFailure(
+          _messages,
+          expectedLifetime: active.admittedLifetime,
+          sessionId: sessionId,
+          requestId: request,
+          turnId: turnId,
+          status: TurnStatus.cancelled,
+          content: '[Turn cancelled]',
+        );
+      } on Object catch (error, stack) {
+        TurnRunner._log.warning('Cancellation settlement unconfirmed', error, stack);
+      }
+    }
     final completedAt = DateTime.now();
     final limit = _limitBreaches.remove(turnId);
     final toolHooks = _turnToolHooks[turnId];
@@ -276,14 +291,7 @@ extension TurnRunnerCancellation on TurnRunner {
     _runtimeWaits.remove(sessionId)?.dispose();
     if (!_externallyAdmittedTurns.contains(turnId)) _lockManager.release(sessionId);
     _clearTurnPolicy(sessionId, turnId);
-    final turnState = _turnState;
-    if (turnState != null) {
-      unawaited(
-        turnState.delete(sessionId).catchError((Object e, StackTrace st) {
-          TurnRunner._log.warning('Failed to clean up turn state after cancel', e, st);
-        }),
-      );
-    }
+    _forgetReservation(active);
   }
 
   void _emitWaitState(String sessionId, TurnWaitState state) {

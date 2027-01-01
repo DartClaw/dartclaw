@@ -112,139 +112,9 @@ void main() {
       expect(restClient.sentMessages, [('spaces/AAA', 'Hello')]);
     });
 
-    test('sendMessage with placeholder + quote: sends quoted then deletes placeholder', () async {
+    test('sendMessage prepends no attribution in a DM', () async {
       channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-      channel.setPlaceholder(
-        spaceName: 'spaces/AAA',
-        turnId: 'spaces/AAA/messages/source',
-        messageName: 'spaces/AAA/messages/placeholder',
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-          },
-        ),
-      );
-
-      // Quoted send attempted first (without fallback), then placeholder deleted.
-      expect(restClient.quoteFallbackCalls, hasLength(1));
-      expect(restClient.deletedMessages, ['spaces/AAA/messages/placeholder']);
-      expect(restClient.editedMessages, isEmpty);
-    });
-
-    test('sendMessage edits placeholder when quoted send fails (no delete artifact)', () async {
-      restClient.failQuotedSend = true;
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-      channel.setPlaceholder(
-        spaceName: 'spaces/AAA',
-        turnId: 'spaces/AAA/messages/source',
-        messageName: 'spaces/AAA/messages/placeholder',
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-          },
-        ),
-      );
-
-      // Quote failed → placeholder edited, no delete, no "deleted" artifact.
-      expect(restClient.quoteFallbackCalls, hasLength(1));
-      expect(restClient.deletedMessages, isEmpty);
-      expect(restClient.editedMessages, [('spaces/AAA/messages/placeholder', 'Hello')]);
-      expect(restClient.sentMessages, isEmpty);
-    });
-
-    test('sendMessage native mode falls back to sender attribution when API quoting fails', () async {
-      restClient.failQuotedSend = true;
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-      channel.setPlaceholder(
-        spaceName: 'spaces/AAA',
-        turnId: 'spaces/AAA/messages/source',
-        messageName: 'spaces/AAA/messages/placeholder',
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Reply',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-            'spaceType': 'SPACE',
-            'senderDisplayName': 'Alice',
-          },
-        ),
-      );
-
-      // Native quote failed → placeholder edited with sender attribution.
-      expect(restClient.deletedMessages, isEmpty);
-      expect(restClient.editedMessages.single.$2, '*@Alice* – Reply');
-    });
-
-    test('sendMessage allows quoted replies for dot-format Space Events ids', () async {
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/abc.def',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-          },
-        ),
-      );
-
-      expect(restClient.sentMessages, [('spaces/AAA', 'Hello')]);
-      expect(restClient.lastQuotedMessageName, 'spaces/AAA/messages/abc.def');
-      expect(restClient.lastQuotedMessageLastUpdateTime, '2024-03-15T10:30:00.260127Z');
-    });
-
-    test('sendMessage prefers replyToMessageId while keeping quoted metadata', () async {
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          replyToMessageId: 'spaces/AAA/messages/source',
-          metadata: {'messageCreateTime': '2024-03-15T10:30:00.260127Z'},
-        ),
-      );
-
-      expect(restClient.sentMessages, [('spaces/AAA', 'Hello')]);
-      expect(restClient.lastQuotedMessageName, 'spaces/AAA/messages/source');
-      expect(restClient.lastQuotedMessageLastUpdateTime, '2024-03-15T10:30:00.260127Z');
-    });
-
-    test('sendMessage does not quote DM replies or prepend attribution', () async {
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
+        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.sender),
         restClient: restClient,
       );
 
@@ -254,14 +124,12 @@ void main() {
           text: 'Hello',
           metadata: {
             sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
             'spaceType': 'DM',
             'senderDisplayName': 'Alice',
           },
         ),
       );
 
-      expect(restClient.lastQuotedMessageName, isNull);
       expect(restClient.sentMessages, [('spaces/AAA', 'Hello')]);
     });
 
@@ -279,29 +147,6 @@ void main() {
       expect(restClient.sentMessages, [('spaces/AAA', '*@Alice Smith* – Hello')]);
     });
 
-    test('sendMessage allows quoted replies in ROOM spaces', () async {
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-            'spaceType': 'ROOM',
-          },
-        ),
-      );
-
-      expect(restClient.sentMessages, [('spaces/AAA', 'Hello')]);
-      expect(restClient.lastQuotedMessageName, 'spaces/AAA/messages/source');
-      expect(restClient.lastQuotedMessageLastUpdateTime, '2024-03-15T10:30:00.260127Z');
-    });
-
     test('sendMessage prepends attribution in ROOM spaces with sender mode', () async {
       channel = GoogleChatChannel(
         config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.sender),
@@ -313,36 +158,7 @@ void main() {
         const ChannelResponse(text: 'Hello', metadata: {'spaceType': 'ROOM', 'senderDisplayName': 'Alice Smith'}),
       );
 
-      expect(restClient.lastQuotedMessageName, isNull);
       expect(restClient.sentMessages, [('spaces/AAA', '*@Alice Smith* – Hello')]);
-    });
-
-    test('sendMessage carries sender attribution into quote fallback for threaded group spaces', () async {
-      restClient.quoteFallbackUsesQuotedMessageMetadata = false;
-      channel = GoogleChatChannel(
-        config: const GoogleChatConfig(enabled: true, quoteReplyMode: QuoteReplyMode.native),
-        restClient: restClient,
-      );
-
-      await channel.sendMessage(
-        'spaces/AAA',
-        const ChannelResponse(
-          text: 'Hello',
-          metadata: {
-            sourceMessageIdMetadataKey: 'spaces/AAA/messages/source',
-            'messageCreateTime': '2024-03-15T10:30:00.260127Z',
-            'spaceType': 'SPACE',
-            'senderDisplayName': 'Alice Smith',
-          },
-        ),
-      );
-
-      expect(restClient.quoteFallbackCalls, hasLength(1));
-      expect(restClient.quoteFallbackCalls.single.quotedMessageName, 'spaces/AAA/messages/source');
-      expect(restClient.quoteFallbackCalls.single.text, 'Hello');
-      expect(restClient.quoteFallbackCalls.single.textWithoutQuote, '*@Alice Smith* – Hello');
-      expect(restClient.sentMessages, [('spaces/AAA', '*@Alice Smith* – Hello')]);
-      expect(restClient.lastQuotedMessageName, isNull);
     });
 
     test('sendMessage applies sender attribution only to the first formatted chunk', () async {

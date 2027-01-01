@@ -9,7 +9,6 @@ import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WorkspaceService;
 import 'package:dartclaw_runtime/src/api/memory_routes.dart';
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
 import 'package:dartclaw_runtime/src/memory/memory_admin_service.dart';
-import 'package:dartclaw_runtime/src/memory/memory_status_service.dart';
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
     show CallbackEmbeddingProvider, InMemoryFullTextIndex, openPreparedTaskBackend, seedCanonicalMemory;
@@ -337,7 +336,6 @@ void main() {
     clients(StorageWiring wiring) async {
       final kv = KvService(filePath: p.join(root.path, 'admin-kv.json'));
       final routes = memoryRoutes(
-        statusService: MemoryStatusService(workspaceDir: config.workspaceDir, config: config, kvService: kv),
         workspaceDir: config.workspaceDir,
         adminService: MemoryAdminService(storage: wiring),
       );
@@ -614,7 +612,6 @@ StorageWiring _wiring(DartclawConfig config, {void Function()? onBackendOpen}) {
       onBackendOpen?.call();
       return openPreparedTaskBackend();
     },
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     embeddingProviderFactory: () => CallbackEmbeddingProvider(

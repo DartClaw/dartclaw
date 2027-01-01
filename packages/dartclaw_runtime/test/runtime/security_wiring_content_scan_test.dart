@@ -127,7 +127,7 @@ void main() {
 
   group('the content_guard health row', () {
     Future<Map<String, dynamic>> healthWith(ContentGuardMonitor? monitor) {
-      final health = HealthService(worker: FakeAgentHarness(), sessionsDir: p.join(tempDir.path, 'sessions'))
+      final health = HealthService(worker: FakeAgentHarness(), tasksDir: p.join(tempDir.path, 'sessions'))
         ..contentGuardMonitor = monitor;
       return health.getStatus();
     }

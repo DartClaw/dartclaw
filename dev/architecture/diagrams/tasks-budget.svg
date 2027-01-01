@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 622" width="1000" height="622" role="img" aria-labelledby="title desc">
   <title id="title">Task budgets</title>
-  <desc id="desc">A per-task limit comes from a five-rung ladder where the first positive value wins. BudgetEngine.evaluate compares a scope's consumption with its limit and returns under, warning or exceeded. The per-task scope (TaskBudgetPolicy) fails open on any error; the daily scope (BudgetEnforcer) has no error handling, so a storage failure surfaces.</desc>
+  <desc id="desc">A per-task limit comes from a four-rung ladder where the first positive value wins. BudgetEngine.evaluate compares a scope's consumption with its limit and returns under, warning or exceeded. The per-task scope (TaskBudgetPolicy) fails open on any error; the daily scope (BudgetEnforcer) has no error handling, so a storage failure surfaces.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -69,7 +69,6 @@
     svg:has(#r2:hover) .edges :is(.f-r2,.t-r2) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#r3:hover) .edges :is(.f-r3,.t-r3) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#r4:hover) .edges :is(.f-r4,.t-r4) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#r5:hover) .edges :is(.f-r5,.t-r5) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#kv:hover) .edges :is(.f-kv,.t-kv) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#engine:hover) .edges :is(.f-engine,.t-engine) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#usage:hover) .edges :is(.f-usage,.t-usage) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -93,7 +92,7 @@
   <text class="title" x="24" y="58">Task budgets</text>
   <text class="lede" x="24" y="80">One engine, two scopes. The engine does no I/O and catches nothing; each scope owns its error posture.</text>
 
-  <g class="k-host"><rect class="band" x="16" y="100" width="300" height="362" rx="14"/><text class="kick" x="32" y="122">LIMIT · FIRST POSITIVE WINS</text></g>
+  <g class="k-host"><rect class="band" x="16" y="100" width="300" height="296" rx="14"/><text class="kick" x="32" y="122">LIMIT · FIRST POSITIVE WINS</text></g>
   <g class="k-host"><rect class="band" x="646" y="100" width="338" height="160" rx="14"/><text class="kick" x="662" y="122">PER-TASK SCOPE · tasks.budget</text></g>
   <g class="k-sec"><rect class="band" x="646" y="282" width="338" height="160" rx="14"/><text class="kick" x="662" y="304">DAILY SCOPE · budget</text></g>
 
@@ -104,11 +103,9 @@
     <g class="e join f-r2 t-engine"><path d="M300,223 H330"/></g>
     <g class="e  f-r3 t-r4"><path d="M166,312 V330"/><text class="el" x="174" y="326" text-anchor="start">not positive</text></g>
     <g class="e join f-r3 t-engine"><path d="M300,289 H330"/></g>
-    <g class="e  f-r4 t-r5"><path d="M166,378 V396"/><text class="el" x="174" y="392" text-anchor="start">not positive</text></g>
     <g class="e join f-r4 t-engine"><path d="M300,355 H330"/></g>
-    <g class="e join f-r5 t-engine"><path d="M300,421 H330"/></g>
-    <g class="e join f-r1 f-r2 f-r3 f-r4 f-r5 t-engine"><path d="M330,157 V421"/></g>
-    <g class="e  f-r1 f-r2 f-r3 f-r4 f-r5 t-engine"><path d="M330,291 H370"/><text class="el" x="350" y="283" text-anchor="middle">limit</text></g>
+    <g class="e join f-r1 f-r2 f-r3 f-r4 t-engine"><path d="M330,157 V355"/></g>
+    <g class="e  f-r1 f-r2 f-r3 f-r4 t-engine"><path d="M330,291 H370"/><text class="el" x="350" y="283" text-anchor="middle">limit</text></g>
     <g class="e  f-kv t-engine"><path d="M487,190 V224"/><text class="el" x="495" y="212" text-anchor="start">tokens used</text></g>
     <g class="e  f-usage t-engine"><path d="M487,410 V378"/><text class="el" x="495" y="398" text-anchor="start">daily tokens</text></g>
     <g class="e  f-engine t-policy"><path d="M602,236 H656"/><text class="el" x="629" y="229" text-anchor="middle">outcome</text></g>
@@ -139,18 +136,10 @@
   <a href="../task-execution-architecture.md#101-per-task-scope"><g class="n tint k-host" id="r4">
     <rect class="box" x="32" y="332" width="268" height="46" rx="9"/>
     <g class="step"><circle cx="52" cy="355.0" r="10"/><text x="52" y="359.0">4</text></g>
-    <text class="name mono-name" x="70" y="351">Goal.maxTokens</text>
-    <text class="sub" x="70" y="367">inherited from the goal</text>
+    <text class="name" x="70" y="351">config default</text>
+    <text class="sub" x="70" y="367">tasks.budget.default_max_tokens</text>
     <g class="chip k-neu"><rect x="195" y="339" width="95" height="16" rx="8"/><text x="202" y="351">not post-turn</text></g>
-    <g class="d"><text class="p1" x="36" y="574"><tspan class="b">Goal.maxTokens</tspan> · read only by the pre-turn check, which receives the task's Goal</text><text class="p2" x="36" y="594">A task budgeted only here is checked before a turn but never after it: the post-turn check stops at rung 3.</text></g>
-  </g></a>
-  <a href="../task-execution-architecture.md#101-per-task-scope"><g class="n tint k-host" id="r5">
-    <rect class="box" x="32" y="398" width="268" height="46" rx="9"/>
-    <g class="step"><circle cx="52" cy="421.0" r="10"/><text x="52" y="425.0">5</text></g>
-    <text class="name" x="70" y="417">config default</text>
-    <text class="sub" x="70" y="433">tasks.budget.default_max_tokens</text>
-    <g class="chip k-neu"><rect x="195" y="405" width="95" height="16" rx="8"/><text x="202" y="417">not post-turn</text></g>
-    <g class="d"><text class="p1" x="36" y="574"><tspan class="b">config default</tspan> · the global default for tasks with no other budget</text><text class="p2" x="36" y="594">Like the goal rung it is seen only by the pre-turn check; null means no limit.</text></g>
+    <g class="d"><text class="p1" x="36" y="574"><tspan class="b">config default</tspan> · the global default for tasks with no other budget</text><text class="p2" x="36" y="594">Only the pre-turn check sees it: the post-turn check stops at rung 3. Null means no limit.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#101-per-task-scope"><g class="n tint k-store" id="kv">
     <rect class="box" x="372" y="126" width="230" height="64" rx="9"/>

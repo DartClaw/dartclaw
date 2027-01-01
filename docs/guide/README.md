@@ -31,11 +31,11 @@ An experimental, security-conscious AI agent runtime built with Dart. This guide
 | [Search & Memory](search.md) | Search agent, principal-scoped memory and conversation search, reader domains for shared records, hybrid search, evidence |
 | [Tasks](tasks.md) | Task lifecycle, worktrees, execution-surface review holds, the review feedback record, and run metrics |
 | [Governance](governance.md) | Admin senders, rate limits, daily token budgets, loop detection, and the `/stop` / `/pause` / `/resume` emergency controls |
-| [Workflows](workflows.md) | Custom workflows, the built-in one and the starting points to copy, progressive refinement, trigger surfaces, promotion and publish approval holds, and the improvement workflow and its proposals |
+| [Workflows](workflows.md) | Custom workflows, the built-in one and the starting points to copy, progressive refinement, trigger surfaces, promotion and publish approval holds, and the improvement workflow |
 | [Workflow Reference](workflows-reference.md) | Workflow YAML fields and definition discovery metadata |
 | [AndThen Skills](andthen-skills.md) | Canonical `andthen:<name>` workflow references, provider aliases, and installing and updating the `dartclaw` plugin |
 | [Projects & Git](projects-and-git.md) | Project directory, git worktrees, branch management, merge strategies |
-| [Web UI & API](web-ui-and-api.md) | Work navigation, the runs list and its Metrics tab, the improvement inbox, conversation inbox, commands, temporary chats, effective context, REST API, SSE streaming |
+| [Web UI & API](web-ui-and-api.md) | Work navigation, the runs list and its Metrics tab, conversation inbox, commands, temporary chats, effective context, REST API, SSE streaming |
 | [Context Engine Mode](context-engine.md) | Read-only `/mcp` access, reader domains and attributed evidence |
 
 ## Channels
@@ -58,7 +58,6 @@ Ready-to-use workflow recipes with copy-pasteable configs:
 | [Daily Memory Journal](recipes/02-daily-memory-journal.md) | End-of-day observation capture |
 | [Scheduled Task Queue](recipes/03-scheduled-task-queue.md) | Multi-job automation pipeline |
 | [Knowledge Inbox](recipes/04-knowledge-inbox.md) | Inbox ingestion, reader domains and attributed evidence drops |
-| [Contact/CRM Tracker](recipes/05-contact-crm-tracker.md) | WhatsApp/Signal contact management |
 | [Research Assistant](recipes/06-research-assistant.md) | Interactive research with persistent memory |
 | [Nightly Reflection](recipes/07-nightly-reflection.md) | Self-improvement via error/learning analysis |
 

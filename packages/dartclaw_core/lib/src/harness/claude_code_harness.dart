@@ -64,8 +64,7 @@ List<String> _buildClaudeArgs({
   ],
   if (settingSourcesProject) ...['--setting-sources', 'project'],
   if (additionalDirectory != null) ...['--add-dir', additionalDirectory],
-  '--model',
-  model ?? 'opus[1m]',
+  if (model != null) ...['--model', model],
   if (effort != null) ...['--effort', effort],
   if (appendSystemPrompt != null) ...['--append-system-prompt', appendSystemPrompt],
   if (mcpConfigPath != null) ...['--mcp-config', mcpConfigPath],
@@ -303,6 +302,9 @@ class ClaudeCodeHarness extends BaseHarness
 
   @override
   bool get supportsNoWorkTools => true;
+
+  @override
+  bool get supportsMaxTurns => true;
 
   @override
   String skillActivationLine(String skill) => '/$skill';
@@ -747,6 +749,7 @@ class ClaudeCodeHarness extends BaseHarness
 
     final generation = attachProcess(process, dropEmptyStdoutLines: true);
     _log.info('Claude process spawned (generation: $generation, pid: ${process.pid})');
+    if (isStopping) throw StateError('ClaudeCodeHarness stopped during startup');
 
     await _sendInitialize();
 

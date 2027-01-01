@@ -51,7 +51,7 @@ void main() {
   });
 
   test('transaction joins owner calls, rolls back, and isolates foreign work', () async {
-    await withPostgresBackend((backend, _) async {
+    await withPostgresBackend(installed: false, (backend, _) async {
       await backend.execute('CREATE TABLE tx_rows (id bigint PRIMARY KEY, label text NOT NULL)');
       final ownerStatement = await backend.prepare('INSERT INTO tx_rows (id, label) VALUES (?, ?)');
       expect(

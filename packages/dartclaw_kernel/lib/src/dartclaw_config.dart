@@ -26,7 +26,6 @@ import 'domain_labels.dart';
 import 'duration_parser.dart' show tryParseDuration;
 import 'env_substitute.dart';
 import 'execution_policy.dart';
-import 'features_config.dart';
 import 'gateway_config.dart';
 import 'guard_config.dart';
 import 'harness_config.dart';
@@ -52,7 +51,6 @@ import 'session_scope_config.dart';
 import 'session_maintenance_config.dart';
 import 'task_config.dart';
 import 'turn_limits_validation.dart';
-import 'usage_config.dart';
 import 'workflow_config.dart';
 import 'workspace_config.dart';
 import 'yaml_type_safe_reader.dart';
@@ -131,9 +129,6 @@ class DartclawConfig {
   /// logging.
   final LoggingConfig logging;
 
-  /// usage.
-  final UsageConfig usage;
-
   /// container.
   final ContainerConfig container;
 
@@ -142,9 +137,6 @@ class DartclawConfig {
 
   /// governance.
   final GovernanceConfig governance;
-
-  /// features.
-  final FeaturesConfig features;
 
   /// projects.
   final ProjectConfig projects;
@@ -239,11 +231,9 @@ class DartclawConfig {
     this.onboarding = const OnboardingConfig.defaults(),
     this.workflow = const WorkflowConfig.defaults(),
     this.logging = const LoggingConfig.defaults(),
-    this.usage = const UsageConfig.defaults(),
     this.container = const ContainerConfig(),
     this.channels = const ChannelConfig.defaults(),
     this.governance = const GovernanceConfig.defaults(),
-    this.features = const FeaturesConfig(),
     this.projects = const ProjectConfig.defaults(),
     this.alerts = const AlertsConfig.defaults(),
     this.extensions = const {},
@@ -281,11 +271,9 @@ class DartclawConfig {
     OnboardingConfig? onboarding,
     WorkflowConfig? workflow,
     LoggingConfig? logging,
-    UsageConfig? usage,
     ContainerConfig? container,
     ChannelConfig? channels,
     GovernanceConfig? governance,
-    FeaturesConfig? features,
     ProjectConfig? projects,
     AlertsConfig? alerts,
     Map<String, Object?>? extensions,
@@ -313,11 +301,9 @@ class DartclawConfig {
       onboarding: onboarding ?? this.onboarding,
       workflow: workflow ?? this.workflow,
       logging: logging ?? this.logging,
-      usage: usage ?? this.usage,
       container: container ?? this.container,
       channels: channels ?? this.channels,
       governance: governance ?? this.governance,
-      features: features ?? this.features,
       projects: projects ?? this.projects,
       alerts: alerts ?? this.alerts,
       extensions: extensions ?? this.extensions,
@@ -474,14 +460,12 @@ class DartclawConfig {
     final mcpServers = _parseMcpServers(yaml, credentials, const McpServersConfig.defaults(), warns);
     final providers = _parseProviders(yaml, environment, const ProvidersConfig.defaults(), warns);
     final security = _parseSecurity(yaml, const SecurityConfig.defaults(), warns);
-    final usage = _parseUsage(yaml, const UsageConfig.defaults(), warns);
     final memory = _parseMemory(yaml, cli, const MemoryConfig.defaults(), warns);
     final knowledge = _parseKnowledge(yaml, const KnowledgeConfig.defaults(), warns);
     final container = _parseContainer(yaml, warns);
     final channels = _parseChannels(yaml, warns);
     final tasks = _parseTasks(yaml, const TaskConfig.defaults(), warns);
     final governance = _parseGovernance(yaml, const GovernanceConfig.defaults(), warns);
-    final features = _parseFeatures(yaml);
     final projects = parseProjectConfig(
       _sectionMap('projects', yaml, warns),
       warns,
@@ -515,11 +499,9 @@ class DartclawConfig {
       onboarding: onboarding,
       workflow: workflow,
       logging: logging,
-      usage: usage,
       container: container,
       channels: channels,
       governance: governance,
-      features: features,
       projects: projects,
       alerts: alerts,
       extensions: extensions,

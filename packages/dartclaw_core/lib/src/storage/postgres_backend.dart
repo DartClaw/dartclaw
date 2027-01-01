@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -13,33 +14,46 @@ import 'sql_placeholder_rewriter.dart';
 
 part 'postgres_interlock.dart';
 
+/// A session read inside publication must share the fact's transaction for the final evidence check.
+Future<T> withStorageTransaction<T>(DatabaseBackend backend, Future<T> Function(DatabaseBackend) body) {
+  if (backend case PostgresBackend(_matchingTransaction: final tx?)) return body(tx);
+  return backend.transaction(body);
+}
+
 /// PostgreSQL implementation of the portable database contract.
 final class PostgresBackend implements DatabaseBackend {
-  new _(this._pool, this.connectionPosture, this._auditLogger)
+  new _(this._pool, this.connectionPosture, this._auditLogger, this.writer, this.installation)
     : databaseIdentity = connectionPosture.databaseIdentity,
-      _credentialRef = connectionPosture.credentialRef,
       _recoverySchemaValidationForTesting = null,
       _policy = PostgresDispatchPolicy(connectionPosture.databaseIdentity);
 
   /// Creates a backend around a recording pool for pre-dispatch tests.
   @visibleForTesting
   new forTesting({
-    required pg.Pool<void> pool,
+    pg.Pool<void>? pool,
+    this.writer,
     required this.connectionPosture,
     Future<void> Function(PostgresBackend backend)? recoverySchemaValidationForTesting,
-  }) : _pool = pool,
+  }) : installation = null,
+       assert(pool != null || writer != null),
+       _pool = pool,
        databaseIdentity = connectionPosture.databaseIdentity,
-       _credentialRef = connectionPosture.credentialRef,
        _auditLogger = null,
        _recoverySchemaValidationForTesting = recoverySchemaValidationForTesting,
        _policy = PostgresDispatchPolicy(connectionPosture.databaseIdentity);
 
   static final _log = Logger('PostgresBackend');
-  final pg.Pool<void> _pool;
+  final pg.Pool<void>? _pool;
+
+  /// The isolated installation's dedicated owner, when opened under the interlock.
+  final PostgresInterlock? writer;
+
+  /// Matching protected root validated on first open and on every replacement session.
+  final PostgresInstallation? installation;
   final Object _transactionZoneKey = Object();
   final PostgresDispatchPolicy _policy;
-  final String _credentialRef;
   final GuardAuditLogger? _auditLogger;
+  GuardAuditLogger? _activeAudit;
   final Future<void> Function(PostgresBackend backend)? _recoverySchemaValidationForTesting;
 
   /// Checked settings retained for the dedicated serving interlock session.
@@ -49,67 +63,54 @@ final class PostgresBackend implements DatabaseBackend {
   final String databaseIdentity;
 
   bool _closed = false;
-  StorageConnectionException? _quarantineError;
 
-  /// Opens one bounded pool and verifies PostgreSQL 14 or newer.
+  /// Acquires [writer] for exclusive owner-session SQL over [installation], or opens a bounded pool.
+  ///
+  /// The pool serves setup and inspection. It neither prepares nor validates a schema.
   static Future<PostgresBackend> open({
     required String dsn,
     required int poolSize,
     String credentialRef = 'database.url',
     String? namespace,
     GuardAuditLogger? auditLogger,
+    PostgresInterlock? writer,
+    PostgresInstallation? installation,
+    bool initialize = false,
+    void Function(StorageException)? onFatalLoss,
   }) async {
     if (poolSize <= 0) {
       throw StorageConnectionException(operation: 'connect', guidance: 'Provide a positive PostgreSQL pool size.');
     }
+    if ((installation == null) != (writer == null)) {
+      throw ArgumentError('An installation and its writer open together');
+    }
     final posture = evaluatePostgresConnectionPosture(dsn, credentialRef: credentialRef, namespace: namespace);
     final policy = PostgresDispatchPolicy(posture.databaseIdentity);
-    final pool = pg.Pool<void>.withEndpoints(
-      [posture.endpoint],
-      settings: pg.PoolSettings(
-        maxConnectionCount: poolSize,
-        connectTimeout: policy.poolWaitCeiling,
-        onOpen: namespace == null
-            ? null
-            : (connection) => connection.execute('SET search_path TO "$namespace"', queryMode: pg.QueryMode.simple),
-        sslMode: posture.sslMode,
-      ),
-    );
+    final pool = writer == null
+        ? pg.Pool<void>.withEndpoints(
+            [posture.endpoint],
+            settings: pg.PoolSettings(
+              maxConnectionCount: poolSize,
+              connectTimeout: policy.poolWaitCeiling,
+              onOpen: namespace == null
+                  ? null
+                  : (connection) =>
+                        connection.execute('SET search_path TO "$namespace"', queryMode: pg.QueryMode.simple),
+              sslMode: posture.sslMode,
+            ),
+          )
+        : null;
+    final backend = PostgresBackend._(pool, posture, auditLogger, writer, installation);
     var opened = false;
     try {
-      final probe = await policy.run<pg.Result>(
-        'server version',
-        (markDispatched) {
-          return _withBoundedLease(pool, policy.poolWaitCeiling, (connection) async {
-            markDispatched();
-            return _driverExecute(
-              connection,
-              'SELECT current_setting(\'server_version_num\')::integer AS version, '
-              'rolsuper FROM pg_roles WHERE rolname = current_user',
-            );
-          });
-        },
-        timeoutMeansPoolExhausted: false,
-        passThrough: (error) => error is pg.ServerException,
-      );
-      final row = probe.single.toColumnMap();
-      final version = row['version'] as int;
-      if (version < 140000) {
-        throw StorageConnectionException(
-          operation: 'server version',
-          databaseIdentity: posture.databaseIdentity,
-          guidance: 'PostgreSQL 14 or newer is required.',
-        );
+      if (writer != null) {
+        if (onFatalLoss == null) throw ArgumentError.notNull('onFatalLoss');
+        await writer.acquire(backend: backend, onFatalLoss: onFatalLoss, initialize: initialize);
+      } else {
+        await backend._initialize(initialize);
       }
-      if (row['rolsuper'] == true) {
-        _log.warning(
-          'The PostgreSQL runtime role is a superuser. Use an administrator role for provisioning and one '
-          'least-privilege runtime role for DartClaw.',
-        );
-      }
-      await _writeAudit(auditLogger, posture, verdict: 'allow', decision: 'open');
       opened = true;
-      return PostgresBackend._(pool, posture, auditLogger);
+      return backend;
     } on pg.ServerException catch (error) {
       if (!_isAuthenticationFailure(error.code)) rethrow;
       await _writeAudit(auditLogger, posture, verdict: 'deny', decision: 'auth_failure');
@@ -127,8 +128,63 @@ final class PostgresBackend implements DatabaseBackend {
         guidance: 'Check the configured PostgreSQL credential reference and role access.',
       );
     } finally {
-      if (!opened) await pool.close(force: true);
+      if (!opened) {
+        if (writer != null && writer._backend == backend) await writer.release();
+        await pool?.close(force: true);
+        await _writeAudit(backend._activeAudit, posture, verdict: 'allow', decision: 'close');
+      }
     }
+  }
+
+  Future<void> _initialize(bool initialize) async {
+    final probe = await _policy.run<pg.Result>(
+      'server version',
+      (markDispatched) {
+        return _lease((connection) async {
+          markDispatched();
+          return _driverExecute(
+            connection,
+            'SELECT current_setting(\'server_version_num\')::integer AS version, '
+            'rolsuper FROM pg_roles WHERE rolname = current_user',
+          );
+        });
+      },
+      timeoutMeansPoolExhausted: false,
+      passThrough: (error) => error is pg.ServerException,
+    );
+    final row = probe.single.toColumnMap();
+    final version = row['version'] as int;
+    if (version < 140000) {
+      throw StorageConnectionException(
+        operation: 'server version',
+        databaseIdentity: databaseIdentity,
+        guidance: 'PostgreSQL 14 or newer is required.',
+      );
+    }
+    if (row['rolsuper'] == true) {
+      _log.warning(
+        'The PostgreSQL runtime role is a superuser. Use an administrator role for provisioning and one '
+        'least-privilege runtime role for DartClaw.',
+      );
+    }
+    if (_auditLogger case final logger?) await _auditOpen(logger);
+    if (installation case final installation?) {
+      await PostgresSchemaGate.prepare(
+        this,
+        databaseIdentity: databaseIdentity,
+        installation: installation,
+        initialize: initialize,
+      );
+      // The installed CLI may write into the instance root only after both stores match.
+      if (_auditLogger == null && !initialize) {
+        await _auditOpen(GuardAuditLogger(dataDir: installation.marker.parent.path));
+      }
+    }
+  }
+
+  Future<void> _auditOpen(GuardAuditLogger logger) async {
+    await _writeAudit(logger, connectionPosture, verdict: 'allow', decision: 'open');
+    _activeAudit = logger;
   }
 
   @override
@@ -148,7 +204,7 @@ final class PostgresBackend implements DatabaseBackend {
     _ensureOpen();
     final transaction = _matchingTransaction;
     if (transaction != null) return transaction._prepare(sql);
-    return _PostgresOwnerStatement(this, sql);
+    return _PostgresOwnerStatement(this, sql, writer?._capture());
   }
 
   @override
@@ -156,17 +212,19 @@ final class PostgresBackend implements DatabaseBackend {
     _ensureOpen();
     if (_matchingTransaction != null) throw const NestedTransactionError();
     try {
-      return await _policy.run<T>('transaction', (markDispatched) {
-        return _withBoundedLease(_pool, _policy.poolWaitCeiling, (connection) async {
+      return await _dispatch<T>('transaction', (markDispatched) {
+        return _lease((connection) async {
           _ensureOpen();
           markDispatched();
           await _driverExecute(connection, 'BEGIN', queryMode: pg.QueryMode.simple);
+          _checkSession(connection);
           final transaction = _PostgresTransaction(this, connection);
           late T value;
           try {
             value = await runZoned(() => body(transaction), zoneValues: {_transactionZoneKey: transaction});
           } catch (error, stackTrace) {
             try {
+              _checkSession(connection);
               await _driverExecute(connection, 'ROLLBACK', queryMode: pg.QueryMode.simple);
             } catch (_) {}
             await transaction._deactivate();
@@ -174,6 +232,7 @@ final class PostgresBackend implements DatabaseBackend {
             throw _PostgresBodyFailure(error, stackTrace);
           }
           try {
+            _checkSession(connection);
             await _driverExecute(connection, 'COMMIT', queryMode: pg.QueryMode.simple);
             return value;
           } finally {
@@ -192,36 +251,39 @@ final class PostgresBackend implements DatabaseBackend {
     if (_matchingTransaction != null) {
       throw StateError('Cannot close a backend from its active transaction');
     }
+    await writer?.release();
     _closed = true;
-    await _pool.close();
-    await _auditLogger?.writeEntry(
-      AuditEntry(
-        timestamp: DateTime.now(),
-        guard: 'DatabaseEgress',
-        hook: 'connection',
-        verdict: 'allow',
-        server: databaseIdentity,
-        decision: 'close',
-        credentialRef: _credentialRef,
-      ),
-    );
+    await _pool?.close();
+    await _writeAudit(_activeAudit, connectionPosture, verdict: 'allow', decision: 'close');
   }
 
-  void _quarantine(StorageConnectionException error) {
-    _quarantineError = error;
+  Future<T> _lease<T>(Future<T> Function(pg.Connection connection) action) {
+    final interlock = writer;
+    if (interlock == null) return _withBoundedLease(_pool!, _policy.poolWaitCeiling, action);
+    final admitted = interlock._capture();
+    return admitted.lane.run(_policy.poolWaitCeiling, () {
+      _ensureOpen();
+      interlock._check(admitted);
+      return action(admitted.lane.driver);
+    });
   }
 
-  void _releaseQuarantine() {
-    _quarantineError = null;
+  Future<T> _dispatch<T>(String operation, PostgresDispatchAttempt<T> attempt, {bool Function(Object)? passThrough}) {
+    Future<T> send() => _policy.run(operation, attempt, passThrough: passThrough);
+    return writer?._bind(send) ?? send();
+  }
+
+  void _checkSession(pg.Connection connection) {
+    final interlock = writer;
+    if (interlock != null && (!identical(interlock._lane?.driver, connection) || !connection.isOpen)) {
+      throw PostgresStorageMessages.recoveryPending(databaseIdentity);
+    }
   }
 
   Future<void> _validateRecoverySchema() {
     final testingValidation = _recoverySchemaValidationForTesting;
     if (testingValidation != null) return testingValidation(this);
-    return runZoned(
-      () => PostgresSchemaGate.validateCurrent(this, databaseIdentity: databaseIdentity),
-      zoneValues: {_interlockRecoveryZoneKey: true},
-    );
+    return PostgresSchemaGate.validateCurrent(this, databaseIdentity: databaseIdentity, installation: installation!);
   }
 
   Future<pg.Result> _run(String operation, String sql, List<Object?> parameters) {
@@ -231,8 +293,8 @@ final class PostgresBackend implements DatabaseBackend {
       return transaction._run(operation, _portableSql(sql), parameters);
     }
     final query = _portableSql(sql);
-    return _policy.run<pg.Result>(operation, (markDispatched) {
-      return _withBoundedLease(_pool, _policy.poolWaitCeiling, (connection) async {
+    return _dispatch<pg.Result>(operation, (markDispatched) {
+      return _lease((connection) async {
         _ensureOpen();
         markDispatched();
         return _driverExecute(connection, query, parameters: parameters);
@@ -242,21 +304,16 @@ final class PostgresBackend implements DatabaseBackend {
 
   _PostgresTransaction? get _matchingTransaction {
     final transaction = Zone.current[_transactionZoneKey];
-    return transaction is _PostgresTransaction && identical(transaction._owner, this) && transaction._active
-        ? transaction
-        : null;
+    if (transaction is! _PostgresTransaction || !identical(transaction._owner, this)) return null;
+    if (writer != null) transaction._ensureActive();
+    return transaction._active ? transaction : null;
   }
 
   void _ensureOpen() {
     if (_closed) throw StateError('Database backend is closed');
-    final quarantineError = _quarantineError;
-    if (quarantineError != null && Zone.current[_interlockRecoveryZoneKey] != true) {
-      throw quarantineError;
-    }
+    if (Zone.current[_transactionZoneKey] == null) writer?._capture();
   }
 }
-
-final Object _interlockRecoveryZoneKey = Object();
 
 bool _isAuthenticationFailure(String? sqlState) => sqlState?.startsWith('28') ?? false;
 
@@ -309,7 +366,6 @@ final class _PostgresTransaction implements DatabaseBackend {
 
   Future<pg.Result> _run(String operation, pg.Sql sql, List<Object?> parameters) async {
     _ensureActive();
-    _owner._ensureOpen();
     try {
       return await _driverExecute(_connection, sql, parameters: parameters);
     } on PostgresServerFailure catch (error) {
@@ -354,6 +410,7 @@ final class _PostgresTransaction implements DatabaseBackend {
   }
 
   void _ensureActive() {
+    _owner._checkSession(_connection);
     if (!_active) throw StateError('Transaction is no longer active');
     _owner._ensureOpen();
   }
@@ -371,7 +428,9 @@ final class _PostgresTransaction implements DatabaseBackend {
 }
 
 final class _PostgresOwnerStatement implements DatabaseStatement {
-  new(this._owner, this._sql);
+  new(this._owner, this._sql, this._admission);
+
+  final _Admission? _admission;
 
   final PostgresBackend _owner;
   final String _sql;
@@ -395,6 +454,7 @@ final class _PostgresOwnerStatement implements DatabaseStatement {
   void _ensureUsable() {
     if (_closed) throw StateError('Database statement is closed');
     _owner._ensureOpen();
+    if (_admission case final captured?) _owner.writer!._check(captured);
   }
 }
 

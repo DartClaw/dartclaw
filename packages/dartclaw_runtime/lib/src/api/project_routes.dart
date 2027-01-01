@@ -163,6 +163,18 @@ Response _refusalResponse(ProjectMutationRefusal refusal) =>
       return (request: null, error: errorResponse(400, 'INVALID_INPUT', '$field must be a string', {'field': field}));
     }
   }
+  final cloneStrategy = switch (body['cloneStrategy']) {
+    null => CloneStrategy.shallow,
+    final String value => CloneStrategy.values.asNameMap()[value],
+    _ => null,
+  };
+  if (cloneStrategy == null) {
+    final allowed = CloneStrategy.values.map((strategy) => strategy.name).join(', ');
+    return (
+      request: null,
+      error: errorResponse(400, 'INVALID_INPUT', 'cloneStrategy must be one of $allowed', {'field': 'cloneStrategy'}),
+    );
+  }
   return (
     request: (
       name: trimmedStringOrNull(body['name']),
@@ -170,7 +182,7 @@ Response _refusalResponse(ProjectMutationRefusal refusal) =>
       localPath: trimmedStringOrNull(body['localPath']),
       defaultBranch: trimmedStringOrNull(body['defaultBranch']),
       credentialsRef: trimmedStringOrNull(body['credentialsRef']),
-      cloneStrategy: _parseCloneStrategy(body['cloneStrategy']),
+      cloneStrategy: cloneStrategy,
       pr: _parsePrConfig(body['pr']),
     ),
     error: null,
@@ -193,14 +205,4 @@ PrConfig _parsePrConfig(Object? value) {
     draft: map['draft'] == true,
     labels: (map['labels'] as List?)?.cast<String>() ?? const [],
   );
-}
-
-CloneStrategy _parseCloneStrategy(Object? value) {
-  if (value is! String) return CloneStrategy.shallow;
-  return switch (value) {
-    'shallow' => CloneStrategy.shallow,
-    'full' => CloneStrategy.full,
-    'sparse' => CloneStrategy.sparse,
-    _ => CloneStrategy.shallow,
-  };
 }

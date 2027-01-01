@@ -36,7 +36,6 @@ void main() {
     writeLine: output.add,
     exitFn: (code) => throw StateError('unexpected rebuild-index exit $code: $output'),
     taskBackendFactory: (_) => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     embeddingProviderFactory: embeddingProviderFactory,
     indexFactory: (_, table) => lexicalIndexes[table]!.index,
     rebuildTargetFactory: (_, table) => lexicalIndexes[table]!,
@@ -325,8 +324,9 @@ final class _TestVectorIndex implements VectorIndex {
   bool failReplace = false;
 
   @override
-  Future<List<VectorRecord>> list({required String userId}) async {
+  Future<List<VectorRecord>> list({required String userId, Set<String>? documentIds}) async {
     final records = (_records[userId]?.values ?? const <VectorRecord>[]).toList();
+    if (documentIds != null) records.removeWhere((record) => !documentIds.contains(record.documentId));
     records.sort((left, right) {
       final byDocument = left.documentId.compareTo(right.documentId);
       return byDocument != 0 ? byDocument : left.chunkIndex.compareTo(right.chunkIndex);
@@ -374,4 +374,11 @@ final class _TestVectorIndex implements VectorIndex {
     DomainLabels? anyLabelOf,
     FullTextSearchScope? scope,
   }) async => throw UnimplementedError('search is outside rebuild command coverage');
+
+  @override
+  Future<int> missingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async => throw UnimplementedError('missingCount is outside rebuild command coverage');
 }

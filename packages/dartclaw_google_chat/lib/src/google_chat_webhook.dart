@@ -70,7 +70,6 @@ class GoogleChatWebhookHandler {
   Future<Response> handle(Request request) async {
     final authHeader = request.headers['authorization'];
     if (!await jwtVerifier.verify(authHeader)) {
-      _log.warning('Google Chat webhook rejected: invalid or missing JWT');
       fireFailedAuthEvent(
         eventBus,
         request,
@@ -158,7 +157,7 @@ class GoogleChatWebhookHandler {
       senderJid: senderJid,
       groupJid: resolveGroupJid(spaceType: spaceType, spaceName: spaceName),
       text: text ?? '',
-      mentionedJids: _extractMentionedJids(message),
+      mentionedJids: resolveMentionedUsers(message),
       metadata: {
         'spaceName': spaceName,
         'spaceType': spaceType,
@@ -166,7 +165,6 @@ class GoogleChatWebhookHandler {
         if (user['displayName'] case final String displayName) 'senderDisplayName': displayName,
         if (sender?['avatarUrl'] case final String avatarUrl when avatarUrl.isNotEmpty) 'senderAvatarUrl': avatarUrl,
         if (message['name'] case final String messageName) 'messageName': messageName,
-        if (message['createTime'] case final String createTime) 'messageCreateTime': createTime,
         threadIdMetadataKey: ?threadId,
         if (message['attachment'] case final List<Object?> attachments) attachmentMetadataKey: attachments,
       },
@@ -221,19 +219,22 @@ class GoogleChatWebhookHandler {
   /// Applies the shared inbound gate, returning the response to answer a refused
   /// event with, or `null` when the event is admitted.
   ///
-  /// [isSlashCommand] exempts [ChannelInboundDecision.mentionRequired] alone: a
-  /// registered slash command names this app explicitly, so mention gating has
-  /// no ambient chatter to filter. Every access decision still applies.
+  /// The mention stage is skipped, and every access decision kept, for two events
+  /// that address this app by themselves: a registered slash command
+  /// ([isSlashCommand]), and any space message while `bot_user` is unset. Chat
+  /// sends this webhook only the space messages that mention the app, and without
+  /// a configured identity no annotation could prove it.
   Future<Response?> _refuseByInboundGate(
     ChannelMessage message, {
     required String spaceName,
     required String? senderDisplayName,
     required bool isSlashCommand,
   }) async {
-    final decision = ChannelInboundGate.evaluate(
+    final addressesApp = isSlashCommand || (mentionGating?.ownJid.isEmpty ?? true);
+    final decision = await channel.threads.evaluate(
       message,
       dmAccess: dmAccess,
-      mentionGating: mentionGating,
+      mentionGating: addressesApp ? null : mentionGating,
       groupAccess: config.groupAccess,
       groupAllowlist: config.groupIds,
     );
@@ -261,9 +262,6 @@ class GoogleChatWebhookHandler {
         _log.fine('Dropping group message from unlisted space $spaceName');
         return _jsonResponse(const {});
       case ChannelInboundDecision.mentionRequired:
-        if (isSlashCommand) {
-          return null;
-        }
         _log.fine('Dropping group message without bot mention from $spaceName');
         return _jsonResponse(const {});
     }
@@ -583,7 +581,7 @@ class GoogleChatWebhookHandler {
         senderJid: senderJid,
         groupJid: resolveGroupJid(spaceType: spaceType, spaceName: spaceName),
         text: '/${slashCommand.name}',
-        metadata: {'spaceName': spaceName, 'spaceType': spaceType},
+        metadata: {'spaceName': spaceName, 'spaceType': spaceType, threadIdMetadataKey: ?threadId},
       ),
       spaceName: spaceName,
       senderDisplayName: user?['displayName'] as String?,
@@ -719,28 +717,6 @@ class GoogleChatWebhookHandler {
     }
 
     return null;
-  }
-
-  List<String> _extractMentionedJids(Map<String, dynamic> message) {
-    final annotations = message['annotations'];
-    if (annotations is! List) {
-      return const [];
-    }
-
-    final mentioned = <String>[];
-    for (final annotation in annotations) {
-      final annotationMap = asMap(annotation);
-      if (annotationMap == null || annotationMap['type'] != 'USER_MENTION') {
-        continue;
-      }
-      final userMention = asMap(annotationMap['userMention']);
-      final user = asMap(userMention?['user']);
-      final userName = user?['name'];
-      if (userName is String && userName.isNotEmpty) {
-        mentioned.add(userName);
-      }
-    }
-    return mentioned;
   }
 
   Map<String, String> _extractFlatParameters(Object? rawParameters) {

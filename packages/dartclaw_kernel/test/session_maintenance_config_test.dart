@@ -30,7 +30,6 @@ void main() {
       expect(config.sessions.maintenanceConfig.mode, MaintenanceMode.warn);
       expect(config.sessions.maintenanceConfig.pruneAfterDays, 30);
       expect(config.sessions.maintenanceConfig.maxSessions, 500);
-      expect(config.sessions.maintenanceConfig.maxDiskMb, 0);
       expect(config.sessions.maintenanceConfig.cronRetentionHours, 24);
       expect(config.sessions.maintenanceConfig.schedule, '0 3 * * *');
     });
@@ -46,11 +45,8 @@ void main() {
     });
 
     test('all maintenance int fields parse correctly', () {
-      final config = loadYaml(
-        'sessions:\n  maintenance:\n    max_sessions: 100\n    max_disk_mb: 512\n    cron_retention_hours: 48\n',
-      );
+      final config = loadYaml('sessions:\n  maintenance:\n    max_sessions: 100\n    cron_retention_hours: 48\n');
       expect(config.sessions.maintenanceConfig.maxSessions, 100);
-      expect(config.sessions.maintenanceConfig.maxDiskMb, 512);
       expect(config.sessions.maintenanceConfig.cronRetentionHours, 48);
     });
 
@@ -58,6 +54,14 @@ void main() {
       final config = loadYaml('sessions:\n  maintenance:\n    schedule: "0 4 * * *"\n');
       expect(config.sessions.maintenanceConfig.schedule, '0 4 * * *');
     });
+
+    for (final spelling in ['', 'disabled']) {
+      test('sessions.maintenance.schedule: "$spelling" overrides the default schedule', () {
+        final config = loadYaml('sessions:\n  maintenance:\n    schedule: "$spelling"\n');
+        expect(config.sessions.maintenanceConfig.schedule, spelling);
+        expect(config.warnings, isEmpty);
+      });
+    }
 
     test('invalid sessions.maintenance.mode warns and uses default', () {
       final config = loadYaml('sessions:\n  maintenance:\n    mode: invalid\n');

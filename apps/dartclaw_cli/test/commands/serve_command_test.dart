@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -110,7 +109,6 @@ ServeCommand _bindingFailureCommand({
   config: config,
   environment: environment ?? {'DARTCLAW_HOME': tempDir.path},
   taskBackendFactory: (_) async => openPreparedTaskBackend(),
-  taskBackendIsPrepared: true,
   searchIndexFactory: _inMemorySearchIndex,
   harnessFactory: _harnessFactoryFor(worker),
   serverFactory: (server) => server,
@@ -338,7 +336,6 @@ void main() {
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(_FakeWorkerService()),
         serveFn: (handler, address, port) async {
@@ -379,7 +376,6 @@ void main() {
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(_FakeWorkerService()),
         serveFn: (handler, address, port) => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
@@ -425,7 +421,6 @@ void main() {
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(worker),
         serveFn: (handler, address, port) async {
@@ -472,7 +467,6 @@ void main() {
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(worker),
         serveFn: (handler, address, port) => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
@@ -658,6 +652,36 @@ channels:
       expect(worker.started, isFalse);
     });
 
+    test('refuses an unacknowledged ACP agent with its reason before owner scaffold', () async {
+      final worker = _FakeWorkerService();
+      final tempDir = _tempDirectory();
+      final stderrLines = <String>[];
+      final config = DartclawConfig(
+        container: const ContainerConfig(enabled: false),
+        server: ServerConfig(dataDir: tempDir.path, templatesDir: _templatesDir, staticDir: _staticDir),
+        harness: const HarnessConfig(
+          sections: {
+            'acp': {
+              'agents': {
+                'goose': {'binary': 'goose'},
+              },
+            },
+          },
+        ),
+      );
+      final command = _bindingFailureCommand(
+        config: config,
+        tempDir: tempDir,
+        worker: worker,
+        stderrLine: stderrLines.add,
+      );
+
+      await _expectExit(DartclawRunner()..addCommand(command), code: 1);
+
+      expect(stderrLines.join('\n'), contains('harness.acp.agents.goose.runs_unguarded_on_host is not true'));
+      expect(Directory(p.join(tempDir.path, 'workspace')).existsSync(), isFalse);
+    });
+
     test('uses embedded templates and static assets without filesystem assets', () async {
       final worker = _FakeWorkerService();
       final tempDir = _tempDirectory('dartclaw_serve_asset_root_test_');
@@ -678,7 +702,6 @@ channels:
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(worker),
         serverFactory: (server) => server,
@@ -776,44 +799,6 @@ channels:
         logs.any((r) => r.level == Level.SEVERE && r.message.contains('is another process already using this port?')),
         isTrue,
       );
-    });
-
-    test('startup migrates legacy turn KV keys to state db without touching session cost keys', () async {
-      final worker = _FakeWorkerService();
-      final tempDir = _tempDirectory();
-
-      final config = DartclawConfig(
-        container: const ContainerConfig(enabled: false),
-        credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
-        server: ServerConfig(
-          dataDir: tempDir.path,
-          templatesDir: _templatesDir,
-          staticDir: _staticDir,
-          claudeExecutable: Platform.resolvedExecutable,
-        ),
-      );
-      final kvFile = File(config.kvPath);
-      kvFile.writeAsStringSync(
-        jsonEncode({
-          'turn:session-a': {'value': '{"turnId":"old-a"}', 'updatedAt': '2026-03-01T00:00:00Z'},
-          'turn:session-b': {'value': '{"turnId":"old-b"}', 'updatedAt': '2026-03-02T00:00:00Z'},
-          'session_cost:session-a': {'value': '123', 'updatedAt': '2026-03-03T00:00:00Z'},
-        }),
-      );
-
-      final command = _bindingFailureCommand(config: config, tempDir: tempDir, worker: worker);
-      final localRunner = DartclawRunner()..addCommand(command);
-
-      await _captureExpectedServeLogs(
-        () => _expectExit(localRunner, code: 1),
-        expectedSevereSubstrings: const ['Cannot bind to localhost:3333'],
-      );
-
-      expect(File(p.join(tempDir.path, 'turn_state.json')).existsSync(), isTrue);
-
-      final kvContents = jsonDecode(kvFile.readAsStringSync()) as Map<String, dynamic>;
-      expect(kvContents.keys.where((key) => key.startsWith('turn:')), isEmpty);
-      expect(kvContents.containsKey('session_cost:session-a'), isTrue);
     });
 
     test('task database open failure prints clear startup error', () async {

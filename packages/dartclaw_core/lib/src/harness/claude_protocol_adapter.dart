@@ -120,10 +120,10 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
   ///
   /// The inverse of [mapToolName] for the built-ins it maps; a name that is
   /// not a canonical stable name is already native (or an MCP tool) and passes
-  /// through. `file_read` and `file_edit` name several built-ins, so they
-  /// expand to all of them.
+  /// through. `shell`, `file_read` and `file_edit` name several built-ins, so
+  /// they expand to all of them.
   static List<String> nativeToolNames(String name) => switch (name) {
-    'shell' => const ['Bash'],
+    'shell' => const ['Bash', 'Monitor', 'PowerShell'],
     'file_read' => const ['Read', 'Grep', 'Glob'],
     'file_write' => const ['Write'],
     'file_edit' => const ['Edit', 'NotebookEdit'],
@@ -135,7 +135,7 @@ class ClaudeProtocolAdapter extends BaseProtocolAdapter {
   @override
   CanonicalTool? mapToolName(String providerToolName, {String? kind}) {
     final canonical = switch (providerToolName) {
-      'Bash' => CanonicalTool.shell,
+      'Bash' || 'Monitor' || 'PowerShell' => CanonicalTool.shell,
       'Read' || 'Grep' || 'Glob' => CanonicalTool.fileRead,
       'Write' || 'write_file' => CanonicalTool.fileWrite,
       'Edit' || 'NotebookEdit' || 'edit_file' => CanonicalTool.fileEdit,

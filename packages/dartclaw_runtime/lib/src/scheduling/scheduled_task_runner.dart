@@ -16,7 +16,7 @@ final _configJobsLog = Logger('ScheduledJobs');
 
 /// The jobs `scheduling.jobs` declares, plus the ids [composeConfigJobs] refused
 /// to load because their one-time instant had already passed.
-typedef ComposedConfigJobs = ({List<ScheduledJob> jobs, List<String> missedOnceIds});
+typedef ComposedConfigJobs = ({List<ScheduledJob> jobs, Map<String, String> missedOnce});
 
 /// Composes every config-declared job — prompt entries, `type: task` entries and
 /// `type: shell` entries alike — for [ScheduleService].
@@ -24,9 +24,9 @@ typedef ComposedConfigJobs = ({List<ScheduledJob> jobs, List<String> missedOnceI
 /// The one composer boot wiring and the live applier share, so a job written
 /// through the mutation seam is loaded exactly as the next start would load it.
 /// An unparsable entry is logged and skipped rather than failing the whole list.
-/// A one-time entry whose instant is not still ahead of [now] is not loaded and
-/// its id is reported in `missedOnceIds`, so the caller can drop the stale entry
-/// instead of warning about it at every start.
+/// A past-due one-time entry is missed unless [outstandingDefinitions] holds its
+/// exact definition, which an outstanding fire still needs for recovery. Pass an
+/// empty set only where no fire ledger exists.
 ///
 /// [credentials] and [dataDir] are what a `type: shell` entry needs and nothing
 /// else does: this is the single place a shell job's executor is built, so a
@@ -38,11 +38,12 @@ ComposedConfigJobs composeConfigJobs(
   required TaskService taskService,
   required CredentialsConfig credentials,
   required String dataDir,
+  required Set<String> outstandingDefinitions,
   DateTime Function()? now,
 }) {
   final clock = now ?? DateTime.now;
   final jobs = <ScheduledJob>[];
-  final missedOnceIds = <String>[];
+  final missedOnce = <String, String>{};
   for (final entry in scheduling.jobs) {
     final ScheduledJob job;
     try {
@@ -61,9 +62,11 @@ ComposedConfigJobs composeConfigJobs(
       _configJobsLog.info('Shell job "${job.id}": enabled is false — not loaded');
       continue;
     }
-    if (job.scheduleType == ScheduleType.once && !(job.onceAt?.isAfter(clock()) ?? false)) {
+    if (job.scheduleType == ScheduleType.once &&
+        !(job.onceAt?.isAfter(clock()) ?? false) &&
+        !outstandingDefinitions.contains(job.definition)) {
       _configJobsLog.info('One-time job "${job.id}": instant ${job.onceAt} already passed — missed, removing entry');
-      missedOnceIds.add(job.id);
+      missedOnce[job.id] = job.definition;
       continue;
     }
     if (shell != null) {
@@ -76,7 +79,7 @@ ComposedConfigJobs composeConfigJobs(
   final taskJobs = ScheduledTaskRunner(taskService: taskService, definitions: scheduling.taskDefinitions).buildJobs();
   if (taskJobs.isNotEmpty) _configJobsLog.info('Registered ${taskJobs.length} automation scheduled task(s)');
   jobs.addAll(taskJobs);
-  return (jobs: jobs, missedOnceIds: missedOnceIds);
+  return (jobs: jobs, missedOnce: missedOnce);
 }
 
 /// The callback job [shell] declares, or `null` when a credential reference is
@@ -118,6 +121,7 @@ ScheduledJob? _composeShellJob(
   final outputFile = File(p.join(outputRoot, shell.outputTarget.name, shell.output));
   return ScheduledJob(
     id: job.id,
+    configDigest: job.configDigest,
     scheduleType: job.scheduleType,
     cronExpression: job.cronExpression,
     intervalMinutes: job.intervalMinutes,

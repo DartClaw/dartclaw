@@ -84,7 +84,7 @@ void main() {
                 'goose': {
                   'binary': 'goose',
                   'args': ['acp'],
-                  'topology': 'direct',
+                  'runs_unguarded_on_host': true,
                 },
               },
             },
@@ -97,7 +97,7 @@ void main() {
                 'goose': {
                   'binary': 'goose',
                   'args': ['acp'],
-                  'topology': 'direct',
+                  'runs_unguarded_on_host': true,
                 },
               },
             },
@@ -224,14 +224,6 @@ void main() {
         );
         expect(a, isNot(equals(b)));
         expect(a.hashCode, isNot(equals(b.hashCode)));
-      });
-    });
-
-    group('UsageConfig', () {
-      test('equal instances match', () {
-        const a = UsageConfig(budgetWarningTokens: 50000);
-        const b = UsageConfig(budgetWarningTokens: 50000);
-        expect(a, equals(b));
       });
     });
 

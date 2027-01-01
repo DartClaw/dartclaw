@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 724" width="1000" height="724" role="img" aria-labelledby="title desc">
   <title id="title">Crowd coding: from a request to a task or workflow run</title>
-  <desc id="desc">The shared-session agent turns an ordinary-language request into a task_create or workflow_run tool call. A task runs, waits for review unless completion_action is accept, then is accepted or rejected; a workflow run may stop at an approval step with Approve and Reject buttons. Both post their state changes into the Space thread.</desc>
+  <desc id="desc">The shared-session agent turns an ordinary-language request into a task_create or workflow_run tool call. A task runs, waits for review unless completion_action is accept, then is accepted or rejected; a workflow run may stop at an approval step with Approve and Reject buttons. Both post their state changes back into the Space.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -149,13 +149,13 @@
     <text class="sub" x="814" y="211">reject: changes discarded</text>
     <g class="d"><text class="p1" x="36" y="676"><tspan class="b">accepted / rejected</tspan> · accept finalizes the task: the worktree is merged, or the branch is pushed and a PR opened (pr.strategy: github-pr)</text><text class="p2" x="36" y="696">Reject closes the task without merging. A shared session alone gives no rollback; use a worktree-backed task for isolation.</text></g>
   </g></a>
-  <a href="../08-crowd-coding.md#thread-binding"><g class="n tint k-chan" id="notify">
+  <a href="../08-crowd-coding.md#running-the-session"><g class="n tint k-chan" id="notify">
     <rect class="box" x="252" y="286" width="724" height="90" rx="9"/>
-    <text class="name" x="264" y="309">notifications in the Space thread</text>
+    <text class="name" x="264" y="309">notifications in the Space</text>
     <text class="sub" x="264" y="327">task and run posts return to the conversation that asked</text>
-    <text class="sub" x="264" y="343">thread binding on: channel replies get the task ID as context</text>
-    <g class="chip k-sec"><rect x="264" y="352" width="219" height="16" rx="8"/><text x="271" y="364">/bind, /unbind: admin sender only</text></g>
-    <g class="d"><text class="p1" x="36" y="676"><tspan class="b">notifications in the Space thread</tspan> · posts go back to the asking conversation; with thread_binding enabled the first task post opens a thread</text><text class="p2" x="36" y="696">A binding ends when the task is terminal or idles 60 min. A run posts in the request's thread or a run thread; /unbind cannot remove a run binding.</text></g>
+    <text class="sub" x="264" y="343">in the thread it was asked in, or in the open conversation when there was none</text>
+    <text class="sub" x="264" y="359">a run started outside chat opens its own thread (workflow.chat_notifications)</text>
+    <g class="d"><text class="p1" x="36" y="676"><tspan class="b">notifications in the Space</tspan> · each task or run records the conversation it was asked in, and its posts go back there</text><text class="p2" x="36" y="696">A post whose thread or access has since been revoked is dropped; it never falls back to another conversation.</text></g>
   </g></a>
   <a href="../08-crowd-coding.md#running-the-session"><g class="n tint k-host" id="run">
     <rect class="box" x="252" y="452" width="200" height="104" rx="9"/>
@@ -191,7 +191,7 @@
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">the agent turn</text>
     <g class="tint k-ext"><rect class="box" x="130.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="152.8" y="10">waits on a human</text>
     <g class="tint k-store"><rect class="box" x="274.0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="296.0" y="10">outcome</text>
-    <g class="tint k-chan"><rect class="box" x="361.4" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="383.4" y="10">the Space thread</text>
+    <g class="tint k-chan"><rect class="box" x="361.4" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="383.4" y="10">the Space</text>
     <g class="e main"><path d="M504.59999999999997,6 H536.5999999999999"/></g><text class="lg" x="544.5999999999999" y="10">progress</text>
     <g class="e "><path d="M616.1999999999999,6 H648.1999999999999"/></g><text class="lg" x="656.1999999999999" y="10">tool call</text>
     <g class="e dash"><path d="M734.0,6 H766.0"/></g><text class="lg" x="774.0" y="10">status post</text>

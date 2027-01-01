@@ -34,7 +34,6 @@ void main() {
     writeLine: output.add,
     exitFn: exitFn,
     taskBackendFactory: (_) => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     indexFactory: (_, table) => indexes[table]!.index,
     rebuildTargetFactory: (_, table) => indexes[table]!,
   );
@@ -61,39 +60,21 @@ void main() {
     expect(File(IndexHealthStore(workspaceDir: config.workspaceDir).path).existsSync(), isFalse);
   });
 
-  test('hybrid PostgreSQL refusal precedes authoritative preparation and never opens SQLite vectors', () async {
-    final config = DartclawConfig(
-      server: ServerConfig(dataDir: tempDir.path),
-      search: const SearchConfig(backend: 'hybrid'),
-    );
-    final backend = PostgresVectorSchemaTestBackend.current(extensionAvailable: false);
-    var providerConstructed = false;
+  test('--json reports a storage failure as JSON', () async {
     int? code;
     final runner = DartclawRunner()
       ..addCommand(
         RebuildIndexCommand(
-          config: config,
+          config: DartclawConfig(server: ServerConfig(dataDir: tempDir.path)),
           writeLine: output.add,
           exitFn: (value) => code = value,
-          taskBackendFactory: (_) async => backend,
-          embeddingProviderFactory: () {
-            providerConstructed = true;
-            throw StateError('Unavailable pgvector must refuse before provider construction');
-          },
         ),
       );
 
-    await runner.run(['rebuild-index']);
+    await runner.run(['rebuild-index', '--json']);
 
     expect(code, 1);
-    expect(output.last, contains('public'));
-    expect(output.last, contains('vector'));
-    expect(backend.executed, isEmpty);
-    expect(backend.queries, hasLength(1));
-    expect(backend.queries.single.sql, contains('pg_catalog.pg_extension'));
-    expect(providerConstructed, isFalse);
-    expect(File(p.join(config.server.dataDir, 'search.db')).existsSync(), isFalse);
-    expect(File(config.vectorsDbPath).existsSync(), isFalse);
+    expect((jsonDecode(output.single) as Map)['error'], contains('database.url'));
   });
 
   test('bootstraps and rebuilds an empty canonical corpus', () async {
@@ -245,6 +226,10 @@ void main() {
     );
     expect(File(p.join(config.workspaceDir, 'MEMORY.md')).existsSync(), isFalse);
     expect(File(p.join(home.path, 'retained.txt')).readAsStringSync(), 'preserve');
+
+    output.clear();
+    await runner.run(['rebuild-index', '--json']);
+    expect((jsonDecode(output.single) as Map)['error'], contains(home.path));
   });
 
   test('--json reports configured workspace failures in its single structured result', () async {
@@ -445,6 +430,12 @@ void main() {
     expect(code, 1);
     expect(output.last, 'Memory index rebuild failed. Check index health and retry rebuild-index.');
     expect(memory.readAsStringSync(), '## preferences\n- [2026-02-23 10:00] Preview dialect entry\n');
+
+    output.clear();
+    await runner.run(['rebuild-index', '--json']);
+    expect(jsonDecode(output.single), {
+      'error': 'Memory index rebuild failed. Check index health and retry rebuild-index.',
+    });
     expect(File(p.join(tempDir.path, 'search.db')).existsSync(), isFalse);
   });
 

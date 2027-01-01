@@ -150,10 +150,10 @@ dartclaw serve --config "$CONFIG"
 # 5. Open the link `serve` prints (http://localhost:3333 with your sign-in token; `dartclaw --config "$CONFIG" token show` prints the token again).
 ```
 
-When init cannot act as a PostgreSQL administrator, for example on a managed service, it asks for an administrator
-URL or leaves provisioning to you: follow [PostgreSQL § Provision Manually](postgresql.md#provision-manually-as-an-administrator),
-export `DARTCLAW_DATABASE_URL`, rerun `dartclaw init`, then run `dartclaw --config "$CONFIG" doctor --fix` to bootstrap
-the schema.
+For a managed service, [provision manually](postgresql.md#provision-manually-as-an-administrator).
+Use a [fresh instance root and database](postgresql.md#fresh-installation-for-033), supply the configuration
+and run `dartclaw doctor --fix` before creating runtime directories. Then run `dartclaw init` again, before
+starting the server, to create the workspace and `ONBOARDING.md`.
 
 Step 3 is what lets container isolation work. A default install runs the agent on the host, where the `claude` CLI
 login also works, and `serve` logs a startup warning that the agent has full host access and guards are the only
@@ -214,12 +214,17 @@ does not perform. Verification does read that store, so an instance whose only c
 Setup reports one of two completion states:
 
 - `Status: verified` means local checks passed and the selected provider already has a credential DartClaw can resolve – an API key, a subscription credential stored by `dartclaw auth`, or the provider CLI's own login.
-- `Status: configured but unverified` means a manually provisioned instance still needs `doctor --fix` to bootstrap
-  an empty PostgreSQL schema, or provider verification was skipped or still needs login/API-key setup.
+- `Status: configured but unverified` means provider verification was skipped or still needs login/API-key setup.
+
+For a database you provision yourself, the first `init` prints no status. It saves the configuration and names the
+two remaining steps: `doctor --fix`, then `init` again.
 
 Use `--launch foreground`, `--launch background`, or `--launch service` to start immediately after setup once the
-PostgreSQL schema is current. An empty schema defers launch until `doctor --fix` has bootstrapped it; the default
+PostgreSQL schema is current. With an empty schema, launch waits for those two steps; the default
 `--launch skip` configures the instance without starting it.
+
+`background` and `service` wait up to 60 seconds for the server to answer `/health`. If it does not, or the service cannot
+be installed or started, `init` exits `1` and prints the commands that show why.
 
 `dartclaw init` also creates the 0.17 workspace personalization structure:
 
@@ -256,19 +261,20 @@ See `examples/` for ready-made configs such as dev, production, and personal ass
 
 ## Instance Directory
 
-DartClaw stores all configuration and runtime artifacts in a single **instance directory**. The default is `~/.dartclaw/`:
+DartClaw keeps protected files in an **instance directory**. The default is `~/.dartclaw/`.
 
 ```
 ~/.dartclaw/
-  dartclaw.yaml      ← configuration
-  workspace/         ← behavior files that shape the agent
-  agents/            ← managed named-agent homes, when configured
-  sessions/
+  dartclaw.yaml           ← configuration
+  .dartclaw-installation  ← protected installation identity
+  attachments/            ← protected payloads and volume marker
+  workspace/              ← behavior files and memory
+  agents/                 ← managed agent workspaces, when configured
   logs/
 ```
 
-Relational records and search projections live in PostgreSQL; the instance directory still holds canonical
-workspace and session files. See [PostgreSQL](postgresql.md) for setup, backup, and upgrading from SQLite.
+PostgreSQL holds durable conversations, attachment references, work and search projections.
+Restore the [matching database and files](postgresql.md#what-each-store-holds) together.
 
 To use a different location, set `DARTCLAW_HOME` to point at your instance directory. Config is resolved in this order: `--config` flag > `DARTCLAW_CONFIG` env var > `DARTCLAW_HOME` env var > `~/.dartclaw/dartclaw.yaml`.
 

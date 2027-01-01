@@ -58,6 +58,16 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
   }) async {
     final statePrefix = '_merge_resolve.${controllerStep.id}.$iterIndex';
     final promote = _turnAdapter?.promoteWorkflowBranch;
+    Future<String?> clean(String phase, String sha) async {
+      final cleanup = _turnAdapter?.cleanupWorktreeForRetry;
+      if (cleanup == null) return null;
+      final saved = await _repository.dispatch(run.id, 'cleanup:$statePrefix:$phase', [
+        projectId,
+        storyBranch,
+        sha,
+      ], (_) async => {'error': await cleanup(projectId: projectId, branch: storyBranch, preAttemptSha: sha)});
+      return saved['error'] as String?;
+    }
 
     // Read or initialize persisted state.
     var attemptCounter = (context['$statePrefix.attempt_counter'] as int?) ?? 0;
@@ -99,11 +109,7 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
           statePrefix: statePrefix,
         );
         // Run post-crash cleanup so next attempt starts clean.
-        final cleanupError = await _turnAdapter?.cleanupWorktreeForRetry?.call(
-          projectId: projectId,
-          branch: storyBranch,
-          preAttemptSha: persistedPreAttemptSha,
-        );
+        final cleanupError = await clean('crash:$crashAttemptNumber', persistedPreAttemptSha);
         if (cleanupError != null) {
           await _handleCleanupFailure(
             errorMsg: cleanupError,
@@ -140,11 +146,20 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
         String preAttemptSha = context['$statePrefix.pre_attempt_sha'] as String? ?? '';
         final captureAndClean = _turnAdapter?.captureAndCleanWorktreeForRetry;
         if (captureAndClean != null) {
-          final ccResult = await captureAndClean(
-            projectId: projectId,
-            branch: storyBranch,
-            preAttemptSha: preAttemptSha.isNotEmpty ? preAttemptSha : null,
+          final saved = await _repository.dispatch(
+            run.id,
+            'capture:$statePrefix:$attemptCounter',
+            [projectId, storyBranch, preAttemptSha],
+            (_) async {
+              final result = await captureAndClean(
+                projectId: projectId,
+                branch: storyBranch,
+                preAttemptSha: preAttemptSha.isEmpty ? null : preAttemptSha,
+              );
+              return {'sha': result.sha, 'dirty': result.isDirty, 'error': result.cleanupError};
+            },
           );
+          final ccResult = WorkflowEffectResult.capture(saved);
           if (preAttemptSha.isEmpty && ccResult.sha != null) {
             preAttemptSha = ccResult.sha!;
             context['$statePrefix.pre_attempt_sha'] = preAttemptSha;
@@ -354,11 +369,7 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
         // Cancellation: propagate without further attempts.
         if (resolveResult?.task?.status == TaskStatus.cancelled || outcome == 'cancelled') {
           if (preAttemptSha.isNotEmpty) {
-            final cancelCleanupError = await _turnAdapter?.cleanupWorktreeForRetry?.call(
-              projectId: projectId,
-              branch: storyBranch,
-              preAttemptSha: preAttemptSha,
-            );
+            final cancelCleanupError = await clean('cancel:$attemptNumber', preAttemptSha);
             if (cancelCleanupError != null && firstTaskId != null) {
               await _handleCleanupFailure(
                 errorMsg: cancelCleanupError,
@@ -380,13 +391,21 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
         // On resolved, retry promotion.
         if (outcome == 'resolved') {
           if (promote != null) {
-            final retryResult = await promote(
-              runId: run.id,
-              projectId: projectId,
-              branch: storyBranch,
-              integrationBranch: integrationBranch,
-              strategy: promotionStrategy,
-              storyId: storyId,
+            final retryResult = await _repository.promoteGit(
+              run,
+              'resolve:$statePrefix:$attemptNumber',
+              projectId,
+              storyBranch,
+              integrationBranch,
+              promotionStrategy,
+              () => promote(
+                runId: run.id,
+                projectId: projectId,
+                branch: storyBranch,
+                integrationBranch: integrationBranch,
+                strategy: promotionStrategy,
+                storyId: storyId,
+              ),
             );
             if (retryResult is WorkflowGitPromotionHeld) return _ResolverExit(retryResult);
             if (retryResult is WorkflowGitPromotionSuccess) {
@@ -428,11 +447,7 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
 
         // Post-attempt cleanup on non-resolved outcome.
         if (preAttemptSha.isNotEmpty) {
-          final cleanupError = await _turnAdapter?.cleanupWorktreeForRetry?.call(
-            projectId: projectId,
-            branch: storyBranch,
-            preAttemptSha: preAttemptSha,
-          );
+          final cleanupError = await clean('failed:$attemptNumber', preAttemptSha);
           if (cleanupError != null) {
             if (firstTaskId != null) {
               await _handleCleanupFailure(
@@ -632,7 +647,6 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
           phase: _SerializeRemainingPhase.enacting,
           iterIndex: iterIndex,
           failedAttemptNumber: attemptCounter,
-          eventEmitted: false,
           settleDeadlineIso: _newSerializeRemainingSettleDeadlineIso(_serializeRemainingSettleTimeout),
         ).writeTo(context);
         await _persistForeachProgress(
@@ -664,48 +678,8 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
     required int stepIndex,
     required Set<String> promotedIds,
   }) async {
-    var state =
-        _SerializeRemainingState.read(context, stepId: controllerStep.id) ??
-        _SerializeRemainingState(
-          stepId: controllerStep.id,
-          phase: _SerializeRemainingPhase.enacting,
-          iterIndex: failingIterIndex,
-          failedAttemptNumber: 0,
-          eventEmitted: false,
-          settleDeadlineIso: _newSerializeRemainingSettleDeadlineIso(_serializeRemainingSettleTimeout),
-        );
-    if (state.phase == _SerializeRemainingPhase.drained) return null;
-
-    final shouldFireEvent = !state.eventEmitted;
-    if (shouldFireEvent) {
-      _eventBus.fire(
-        WorkflowSerializationEnactedEvent(
-          runId: run.id,
-          foreachStepId: controllerStep.id,
-          failingIterationIndex: failingIterIndex,
-          failedAttemptNumber: state.failedAttemptNumber,
-          timestamp: DateTime.now(),
-        ),
-      );
-    }
-
-    // Fire once per serialize transition, deduped via the typed state's eventEmitted flag.
-    if (shouldFireEvent || state.settleDeadlineIso == null) {
-      state = state.copyWith(
-        eventEmitted: true,
-        settleDeadlineIso:
-            state.settleDeadlineIso ?? _newSerializeRemainingSettleDeadlineIso(_serializeRemainingSettleTimeout),
-      );
-      state.writeTo(context);
-      await _persistForeachProgress(
-        run,
-        controllerStep,
-        context,
-        mapCtx,
-        stepIndex: stepIndex,
-        promotedIds: promotedIds,
-      );
-    }
+    final state = _SerializeRemainingState.read(context, stepId: controllerStep.id);
+    if (state == null || state.phase == _SerializeRemainingPhase.drained) return null;
 
     final oldPending = pending.toList();
     pending.clear();
@@ -758,7 +732,7 @@ extension WorkflowExecutorMergeResolveCoordinator on WorkflowExecutor {
     context.remove('_merge_resolve.${controllerStep.id}.$failingIterIndex.pre_attempt_sha');
 
     // Atomically advance to the terminal serial-attempt-consumed marker.
-    state.copyWith(phase: _SerializeRemainingPhase.drained, eventEmitted: true).writeTo(context);
+    state.drained().writeTo(context);
     WorkflowExecutor._log.info(
       "Workflow '${run.id}': serialize-remaining enacted for step '${controllerStep.id}'; "
       'failing iter $failingIterIndex placed at head for serial retry.',

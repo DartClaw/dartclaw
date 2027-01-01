@@ -87,6 +87,20 @@ String resolveStandaloneWorkflowConfigPath({
   return resolveCliConfigPath(env: environment);
 }
 
+/// Loads the config a local workflow command acts on: the one `run` finds when [standaloneOnly] (`dartclaw-workflow`),
+/// else the server instance's.
+DartclawConfig loadWorkflowCliConfig({
+  required bool standaloneOnly,
+  String? configPath,
+  Map<String, String>? env,
+  String? currentDirectory,
+}) => loadCliConfig(
+  configPath: standaloneOnly
+      ? resolveStandaloneWorkflowConfigPath(configPath: configPath, env: env, currentDirectory: currentDirectory)
+      : resolveCliConfigPath(configPath: configPath, env: env),
+  env: env,
+);
+
 /// The `harness.<name>` sections this CLI composed a parser for.
 ///
 /// `dartclaw_kernel` retains a harness section as raw data and never parses one

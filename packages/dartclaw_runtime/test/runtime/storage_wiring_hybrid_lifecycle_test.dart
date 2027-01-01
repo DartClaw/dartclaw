@@ -38,7 +38,6 @@ void main() {
         eventBus: EventBus(),
         exitFn: (code) => throw StateError('Unexpected exit $code'),
         taskBackendFactory: (_) async => backend,
-        taskBackendIsPrepared: true,
         searchIndexFactory: (_, table, {required withinTransaction}) =>
             indices.putIfAbsent(table, InMemoryFullTextIndex.new),
         embeddingProviderFactory: () => CallbackEmbeddingProvider(
@@ -107,7 +106,6 @@ void main() {
       eventBus: EventBus(),
       exitFn: (code) => throw StateError('Unexpected exit $code'),
       taskBackendFactory: (_) async => backend,
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       embeddingProviderFactory: () =>
@@ -147,7 +145,6 @@ void main() {
         eventBus: EventBus(),
         exitFn: (code) => throw StateError('Unexpected exit $code'),
         taskBackendFactory: (_) async => backend,
-        taskBackendIsPrepared: true,
         searchIndexFactory: (_, table, {required withinTransaction}) =>
             indices.putIfAbsent(table, InMemoryFullTextIndex.new),
         embeddingProviderFactory: () => CallbackEmbeddingProvider(

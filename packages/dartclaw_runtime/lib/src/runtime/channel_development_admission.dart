@@ -12,6 +12,18 @@ final class ChannelDevelopmentAdmission {
   static const useIsolatedChat =
       'Channel chat requires development: true on its allowlist row or a bound agent using the restricted container profile.';
 
+  static const approvalChoice =
+      'Development access lets the contact chat and start work on the host; '
+      'without it, or a restricted agent bound to their allowlist row, they cannot chat.';
+
+  static const approvedWithoutDevelopment =
+      'This contact cannot chat until their allowlist row has development: true or a bound agent using the '
+      'restricted container profile.';
+
+  static const addedRowHint =
+      'An entry added here is let in but cannot chat until its row in dartclaw.yaml has development: true or a bound '
+      'restricted agent.';
+
   static bool allowsChat(GroupEntry? row, ChannelAgentBinding? binding) =>
       _granted(row) ||
       (binding?.policy.isContainer == true && binding?.policy.containerProfile == SecurityProfile.restricted.id);

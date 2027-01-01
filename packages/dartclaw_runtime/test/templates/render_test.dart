@@ -44,10 +44,8 @@ Map<String, dynamic> _sidebarContext(Map<String, dynamic> overrides) => {
   'archiveContainsActive': false,
   'hasNav': false,
   'showSystemNav': false,
-  'showExtensionNav': false,
   'systemMenuLabel': 'System',
   'systemNavItems': <Map<String, dynamic>>[],
-  'extensionNavItems': <Map<String, dynamic>>[],
   ...overrides,
 };
 
@@ -75,13 +73,6 @@ Map<String, dynamic> _sessionInfoContext(Map<String, dynamic> overrides) => {
 };
 
 Map<String, dynamic> _settingsContext(Map<String, dynamic> overrides) => {
-  'whatsAppEnabled': false,
-  'signalConnected': false,
-  'signalDisconnected': false,
-  'signalNotConfigured': true,
-  'signalEnabled': false,
-  'googleChatEnabled': false,
-  'signalPhone': '',
   'guardsActive': false,
   'activeGuardCount': 0,
   'activeGuards': <String>[],
@@ -89,9 +80,6 @@ Map<String, dynamic> _settingsContext(Map<String, dynamic> overrides) => {
   'scheduledJobsCount': 0,
   'heartbeatDisplay': 'disabled',
   'healthBadgeHtml': '<span class="status-badge status-badge-success">Healthy</span>',
-  'whatsAppStatusBadgeHtml': '<span class="status-badge status-badge-muted">Disabled</span>',
-  'signalStatusBadgeHtml': '<span class="status-badge status-badge-muted">Disabled</span>',
-  'googleChatStatusBadgeHtml': '<span class="status-badge status-badge-muted">Disabled</span>',
   'uptimeStr': '1h 30m',
   'sessionCount': 5,
   'version': '0.3.0',
@@ -104,6 +92,15 @@ Map<String, dynamic> _settingsContext(Map<String, dynamic> overrides) => {
   // page template only places what Dart shaped.
   'tabs': [
     {'label': 'Scheduling', 'href': '#scheduling', 'controlId': 'tab-scheduling', 'panelIds': 'panel-scheduling'},
+  ],
+  'channelCards': [
+    for (final (type, title) in [
+      ('whatsapp', 'WhatsApp Channel'),
+      ('signal', 'Signal Channel'),
+      ('google_chat', 'Google Chat Channel'),
+      ('slack', 'Slack Channel'),
+    ])
+      {'elementId': 'panel-channel-$type', 'title': title, 'href': '/settings/channels/$type', 'enabled': false},
   ],
   'formPanels': [
     {
@@ -169,7 +166,6 @@ void main() {
         'login-form',
         'name="token"',
         'type="password"',
-        'name="remember"',
       ]);
       expect(empty, isNot(contains('login-error')));
 
@@ -493,13 +489,10 @@ void main() {
         context: _sidebarContext({
           'hasNav': true,
           'showSystemNav': true,
-          'showExtensionNav': true,
           'systemMenuLabel': 'System · Health',
           'systemNavItems': [
             {'label': 'Health', 'href': '/health-dashboard', 'active': true, 'ariaCurrent': 'page', 'icon': 'health'},
             {'label': 'Settings', 'href': '/settings', 'active': false, 'ariaCurrent': null, 'icon': 'settings'},
-          ],
-          'extensionNavItems': [
             {'label': 'Optional', 'href': '/optional', 'active': false, 'ariaCurrent': null, 'icon': null},
           ],
         }),
@@ -543,9 +536,8 @@ void main() {
           'provider': 'claude',
           'providerLabel': 'Claude',
           'showProvider': true,
-          'hasEstimatedCost': true,
-          'estimatedCostUsd': 0.42,
-          'estimatedCostDisplay': r'$0.42',
+          'hasReportedCost': true,
+          'costDisplay': r'$0.42',
           'cachedInputTokens': 18,
           'hasCachedTokens': true,
           'cachedTokensDisplay': '18',
@@ -567,9 +559,8 @@ void main() {
           'provider': 'codex',
           'providerLabel': 'Codex',
           'showProvider': true,
-          'hasEstimatedCost': false,
-          'estimatedCostUsd': 0.0,
-          'estimatedCostDisplay': null,
+          'hasReportedCost': false,
+          'costDisplay': null,
           'cachedInputTokens': 64,
           'hasCachedTokens': true,
           'cachedTokensDisplay': '64',
@@ -602,7 +593,8 @@ void main() {
           'version': '0.3.0',
           'workerState': 'idle',
           'workerValueClass': 'text-success',
-          'cardsHtml': '<div class="card"><span class="card-title">Storage</span><span>PostgreSQL</span></div>',
+          'hasServiceCards': true,
+          'cardsHtml': '<div class="card"><span class="card-title">Pub/Sub</span><span>healthy</span></div>',
           // Uptime is a KPI tile now, not a hero row – the fixture mirrors that.
           'metricsHtml':
               '<div class="metric-value">3d 14h 22m</div><div class="metric-label">Uptime</div>'
@@ -648,6 +640,7 @@ void main() {
         '/settings/channels/whatsapp',
         '/settings/channels/signal',
         '/settings/channels/google_chat',
+        '/settings/channels/slack',
         'class="content-area print-in"',
         'class="content-inner"',
         'card card-metric card-metric--info',
@@ -673,20 +666,32 @@ void main() {
       ]);
     });
 
-    test('shows WhatsApp configure link when enabled', () async {
+    test('an enabled channel shows its badge, phone and pending count', () async {
       final html = await engine.renderFileFragment(
         'settings',
         fragment: 'settings',
         context: _settingsContext({
-          'whatsAppEnabled': true,
-          'healthBadgeHtml': '<span class="status-badge status-badge-success">OK</span>',
-          'whatsAppStatusBadgeHtml': '<span class="status-badge status-badge-success">Connected</span>',
-          'uptimeStr': '0m',
-          'sessionCount': 0,
-          'workspacePathDisplay': '/tmp',
+          'channelCards': [
+            {
+              'elementId': 'panel-channel-whatsapp',
+              'title': 'WhatsApp Channel',
+              'href': '/settings/channels/whatsapp',
+              'statusBadgeHtml': '<span class="status-badge status-badge-success">Connected</span>',
+              'phone': '+15550100',
+              'pendingCount': 2,
+              'enabled': true,
+            },
+          ],
         }),
       );
-      _expectAll(html, ['/settings/channels/whatsapp', 'Configure']);
+      _expectAll(html, [
+        'href="/settings/channels/whatsapp"',
+        'Configure',
+        '>Connected</span>',
+        '+15550100',
+        '<span class="pairing-badge">2</span>',
+      ]);
+      expect(html, isNot(contains('>Enable in dartclaw.yaml</div>')));
     });
   });
 

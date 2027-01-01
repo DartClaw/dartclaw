@@ -31,7 +31,7 @@ Two facts bound what a run may choose:
 ## Consequences
 
 - A custom definition gets the choice from two lines of YAML, and a step can prepare delivery only when there is one.
-- Failed and cancelled runs leave `dartclaw/…` branches that hold their commits, and the user removes them. A `promotion: rebase` run also keeps its Story Branches, since the Integration Branch holds their changes in new commits.
+- Failed and cancelled runs leave `dartclaw/…` branches that hold their commits, and the user removes them.
 - `PUBLISH=yes` is not refused: variables have no value set, so it evaluates as neither `true` nor `auto` and ends locally.
 
 ## Alternatives Considered

@@ -3,6 +3,8 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 
 /// Configuration for the WhatsApp channel.
 class WhatsAppConfig {
+  static const _defaultResponsePrefix = '*{agent.identity.name}*';
+
   /// Whether the WhatsApp integration is enabled.
   final bool enabled;
 
@@ -36,7 +38,8 @@ class WhatsAppConfig {
   /// Additional regex patterns treated as bot mentions in groups.
   final List<String> mentionPatterns;
 
-  /// Prefix template applied to outbound responses before chunking.
+  /// WhatsApp markup put above the first chunk of each reply, so a reader can tell it from the account owner's own
+  /// messages. `{agent.identity.name}` stands for the instance name. Empty sends no prefix.
   final String responsePrefix;
 
   /// Maximum size of each outbound WhatsApp text chunk.
@@ -55,7 +58,7 @@ class WhatsAppConfig {
     this.groupAllowlist = const <GroupEntry>[],
     this.requireMention = true,
     this.mentionPatterns = const [],
-    this.responsePrefix = '{model} -- {agent.identity.name}',
+    this.responsePrefix = _defaultResponsePrefix,
     this.maxChunkSize = 4000,
   });
 
@@ -88,7 +91,6 @@ class WhatsAppConfig {
         }
         return null;
       },
-      defaultResponsePrefix: '{model} -- {agent.identity.name}',
     );
 
     final gowaExecutable = readString(
@@ -100,6 +102,19 @@ class WhatsAppConfig {
     )!;
     final gowaHost = readString('gowa_host', yaml, warns, defaultValue: '127.0.0.1', warnKey: 'whatsapp.gowa_host')!;
     final gowaPort = readInt('gowa_port', yaml, warns, defaultValue: 3000, warnKey: 'whatsapp.gowa_port')!;
+
+    var responsePrefix = readString(
+      'response_prefix',
+      yaml,
+      warns,
+      defaultValue: _defaultResponsePrefix,
+      warnKey: 'whatsapp.response_prefix',
+    )!;
+    if (responsePrefix.contains('{model}')) {
+      // A reply reaches the channel as text only, and the model can differ per group, session and turn.
+      warns.add('Invalid value for whatsapp.response_prefix: {model} is not available – using default');
+      responsePrefix = _defaultResponsePrefix;
+    }
 
     final gowaDbUri = yaml['gowa_db_uri'];
     if (gowaDbUri != null && gowaDbUri is! String) {
@@ -118,8 +133,8 @@ class WhatsAppConfig {
       groupAllowlist: common.groupAllowlist,
       requireMention: common.requireMention,
       mentionPatterns: common.mentionPatterns,
-      responsePrefix: common.responsePrefix ?? '{model} -- {agent.identity.name}',
-      maxChunkSize: common.maxChunkSize,
+      responsePrefix: responsePrefix,
+      maxChunkSize: CommonChannelFields.readMaxChunkSize('whatsapp', yaml, warns),
     );
   }
 }

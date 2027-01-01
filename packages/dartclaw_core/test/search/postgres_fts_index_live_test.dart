@@ -28,7 +28,6 @@ void main() {
   group('PostgresFtsIndex', () {
     test('evidence labels constrain a full page, count and locator fetch before ranking', () async {
       await withPostgresBackend((backend, _) async {
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
         final index = PostgresFtsIndex(backend, table: PostgresFtsTable.evidenceChunks, language: 'english');
         SearchDocument document(String id, List<String> domains, {String text = 'release', int year = 2026}) =>
             SearchDocument(
@@ -168,6 +167,19 @@ void main() {
       });
     });
 
+    test('fetch and delete accept more ids than one statement can bind', () async {
+      await withPostgresBackend((backend, _) async {
+        final index = await _prepareIndex(backend);
+        await index.upsert([_document('kept', 'kept'), _document('last', 'last')], userId: 'owner');
+        final ids = [for (var i = 0; i < 65536; i++) 'missing-$i', 'last'];
+
+        expect((await index.fetch(ids, userId: 'owner')).single.id, 'last');
+        await index.delete(ids, userId: 'owner');
+
+        expect((await index.listRecent(userId: 'owner')).single.id, 'kept');
+      });
+    });
+
     test('natural-language punctuation, operators, and empty queries never raise', () async {
       await withPostgresBackend((backend, _) async {
         final index = await _prepareIndex(backend);
@@ -191,7 +203,6 @@ void main() {
 
     test('stored vectors change language only when documents are reindexed', () async {
       await withPostgresBackend((backend, _) async {
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
         final documents = [
           _document('runner', 'hunden springer snabbt'),
           _document('running', 'springande barn'),
@@ -245,7 +256,6 @@ void main() {
 }
 
 Future<PostgresFtsIndex> _prepareIndex(PostgresBackend backend, {String language = 'english'}) async {
-  await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
   return PostgresFtsIndex(backend, table: PostgresFtsTable.memoryChunks, language: language);
 }
 

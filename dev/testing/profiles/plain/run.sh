@@ -24,9 +24,6 @@ fi
 if [ -n "${DARTCLAW_PLAIN_DATA_DIR:-}" ]; then
   DATA_DIR="${DARTCLAW_PLAIN_DATA_DIR}"
   mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/dartclaw.yaml" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
   trap profile_postgres_stop EXIT
 else
   # The data dir is the server's cwd, so the runtime falls back to its workspace
@@ -36,12 +33,11 @@ else
   trap 'profile_postgres_stop; rm -rf "${DATA_PARENT}"' EXIT
   DATA_DIR="${DATA_PARENT}/dartclaw-plain"
   mkdir -p "${DATA_DIR}"
-  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
 fi
 
 CONFIG="${DATA_DIR}/dartclaw.yaml"
-chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
 profile_postgres_start
+profile_install "${SEED_DIR}" "${DATA_DIR}"
 
 cd "${DATA_DIR}"
 

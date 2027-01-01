@@ -1,18 +1,17 @@
 name: propose-improvements
 description: >-
-  Turn a project's recurring review corrections and failures into one
-  reviewable proposal per pattern: a pull request on the project, or an issue
-  draft for an AndThen skill. Propose-only: the host writes every branch, pull
-  request and draft at run completion.
+  Turn a project's recurring review corrections and failures into one pull
+  request that fixes the project's own workflows and skills. The run ends
+  without a pull request when nothing recurs.
 variables:
   PROJECT:
     required: true
-    description: Project whose improvement signals are read and whose files are proposed
+    description: Project whose signals are read and whose files are changed
   SINCE:
     required: false
     description: >-
-      ISO-8601 time the signal window starts after. Leave blank to start after
-      the project's last completed improvement run.
+      ISO-8601 time the signal window starts after. Leave blank for the 30 days
+      before its end.
   UNTIL:
     required: false
     description: ISO-8601 time the signal window ends at. Leave blank to end now.
@@ -20,10 +19,12 @@ variables:
 project: "{{PROJECT}}"
 
 gitStrategy:
-  integrationBranch: false
-  worktree: inline
+  integrationBranch: true
+  worktree: shared
   publish:
-    enabled: false
+    enabled: true
+    # Publish pushes and opens nothing when the step changed no file.
+    pullRequest: pull_request
 
 stepDefaults:
   - match: "*"
@@ -31,13 +32,38 @@ stepDefaults:
     model: "@planner"
 
 steps:
-  # Read the trusted signals through the host's fixed read path and propose one
-  # fix per recurring pattern. No write tool: the host decides which proposals
-  # stand and publishes them itself when the run completes.
+  # No shell and no web tools: the signals carry untrusted text, and this step
+  # writes files.
   - id: propose
     name: Propose Improvements
     skill: dartclaw:propose-improvements
-    allowedTools: [file_read, improvement_signals]
+    allowedTools: [file_read, file_write, file_edit, improvement_signals]
     prompt: "Propose improvements for project {{PROJECT}}."
     outputs:
-      proposals: improvement_proposals
+      pull_request:
+        format: json
+        schema:
+          type: object
+          additionalProperties: false
+          required: [title, body]
+          properties:
+            title:
+              type: string
+              minLength: 1
+            body:
+              type: string
+              minLength: 1
+        description: >-
+          Title and Markdown body of the pull request, explaining each change
+          and citing the run ids behind it. Unused when no file changed.
+      summary:
+        schema: narrative_text
+        description: >-
+          Plain summary of the run: what changed, or that nothing did, and
+          every weaker pattern with its run ids.
+      skill_suggestions:
+        schema: narrative_text
+        description: >-
+          Suggested changes to files the step may not edit: AndThen skills and
+          the project's `.claude/skills/`, each with its name or path and run
+          ids. Empty when there are none.

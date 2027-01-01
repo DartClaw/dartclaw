@@ -1,7 +1,7 @@
 # Visual Validation Workflow — DartClaw
 
 Project-specific conventions for running visual validation of the DartClaw web UI.
-Use this alongside `dev/testing/UI-SMOKE-TEST.md` which defines the actual test cases (TC-01…TC-34). _"Run the UI
+Use this alongside `dev/testing/UI-SMOKE-TEST.md` which defines the actual test cases (TC-01…TC-33). _"Run the UI
 smoke test"_ means `bash dev/testing/profiles/plain/run.sh`, then those cases. Other seeded environments (`channels`,
 `governance`, `visual`, `workflows`) and the AI-native scenarios are in `dev/testing/README.md`.
 

@@ -334,43 +334,28 @@ void main() {
       expect(resumed.status, equals(WorkflowRunStatus.completed));
     });
 
-    test('a failed slot with no persisted kind fails the resume and keeps the cursor', () async {
+    test('a failed slot with a missing or unknown kind refuses the resume and keeps the cursor', () async {
       final conflicted = await runToConflict();
-      final legacy = rewriteFirstSlot(conflicted.executionCursor!, (slot) {
-        slot.remove(MapStepContext.kindKey);
-        return slot;
-      });
+      for (final kind in [null, 'unknown-kind']) {
+        final malformed = rewriteFirstSlot(
+          conflicted.executionCursor!,
+          (slot) => {...slot, MapStepContext.kindKey: kind},
+        );
 
-      final taskIds = <String>[];
-      final resumed = await resumeFrom(legacy, taskIds: taskIds);
-      expect(taskIds, isEmpty, reason: 'the run must not dispatch off state it cannot classify');
-      expect(resumed.status, equals(WorkflowRunStatus.failed));
-      expect(resumed.errorMessage, contains('workflow failure vocabulary'));
-      expect(resumed.errorMessage, contains('Start a fresh run.'));
-      expect(resumed.executionCursor, isNotNull, reason: 'the legacy cursor still shows where the run stopped');
+        final taskIds = <String>[];
+        await expectLater(resumeFrom(malformed, taskIds: taskIds), throwsFormatException);
+        expect(taskIds, isEmpty, reason: 'the run must not dispatch off state it cannot classify');
+        final stored = (await h.repository.getById('run-reworded-conflict'))!;
+        expect(stored.executionCursor, isNotNull, reason: 'the cursor still shows where the run stopped');
+      }
     });
 
-    test('a failed slot with an unrecognised kind fails the resume the same way', () async {
-      final conflicted = await runToConflict();
-      final unknown = rewriteFirstSlot(
-        conflicted.executionCursor!,
-        (slot) => {...slot, MapStepContext.kindKey: 'kind-from-a-later-release'},
-      );
-
-      final taskIds = <String>[];
-      final resumed = await resumeFrom(unknown, taskIds: taskIds);
-      expect(taskIds, isEmpty);
-      expect(resumed.status, equals(WorkflowRunStatus.failed));
-      expect(resumed.errorMessage, contains('workflow failure vocabulary'));
-      expect(resumed.executionCursor, isNotNull);
-    });
-
-    test('a legacy cancelled slot still restores, because it loses no recovery path', () async {
+    test('a cancelled slot restores without a persisted kind', () async {
       // The dependent S02 is the cancelled one, so the prerequisite S01 is
       // still free to dispatch and the restore is observable as work, not as
       // the absence of a failure.
       final conflicted = await runToConflict();
-      final legacyCancelled = WorkflowExecutionCursor.foreach(
+      final cancelledCursor = WorkflowExecutionCursor.foreach(
         stepId: conflicted.executionCursor!.nodeId,
         stepIndex: conflicted.executionCursor!.stepIndex,
         totalItems: 2,
@@ -383,8 +368,7 @@ void main() {
       );
 
       final taskIds = <String>[];
-      final resumed = await resumeFrom(legacyCancelled, taskIds: taskIds);
-      expect(resumed.errorMessage, isNot(contains('workflow failure vocabulary')));
+      final resumed = await resumeFrom(cancelledCursor, taskIds: taskIds);
       expect(taskIds, hasLength(1), reason: 'a cancelled slot restores as settled without a discriminator');
       expect(resumed.status, equals(WorkflowRunStatus.completed));
     });

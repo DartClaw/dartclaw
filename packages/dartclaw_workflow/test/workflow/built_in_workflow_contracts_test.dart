@@ -344,24 +344,20 @@ void main() {
     });
   });
 
-  group('propose-improvements is propose-only by construction', () {
-    test('publish is off and the one agent step reads only through file_read and improvement_signals', () {
-      final def = loadBuiltInWorkflow('propose-improvements.yaml');
-      expect(def.gitStrategy?.publish, isFalse);
-      expect(def.gitStrategy?.integrationBranch, isFalse);
-      expect(def.project, '{{PROJECT}}');
-      expect(def.variables['PROJECT']?.required, isTrue);
-      expect(def.variables['SINCE']?.required, isFalse);
-      expect(def.variables['UNTIL']?.required, isFalse);
-      final step = def.steps.single;
-      expect(step.id, 'propose');
-      expect(step.skill, 'dartclaw:propose-improvements');
-      expect(step.allowedTools, unorderedEquals(['file_read', 'improvement_signals']));
-      for (final excluded in const ['file_write', 'file_edit', 'shell', 'mcp_call', 'feedback_list']) {
-        expect(step.allowedTools, isNot(contains(excluded)), reason: excluded);
-      }
-      expect(step.outputs?['proposals']?.presetName, 'improvement_proposals');
-    });
+  test('propose-improvements writes files with no shell and no web tool, and publishes one pull request', () {
+    final def = loadBuiltInWorkflow('propose-improvements.yaml');
+    final strategy = def.gitStrategy!;
+    expect((strategy.integrationBranch, strategy.publish), (true, true));
+    expect(strategy.publishPullRequest, 'pull_request');
+    expect(def.project, '{{PROJECT}}');
+    expect(
+      {for (final MapEntry(:key, :value) in def.variables.entries) key: value.required},
+      {'PROJECT': true, 'SINCE': false, 'UNTIL': false},
+    );
+    final step = def.steps.single;
+    expect(step.skill, 'dartclaw:propose-improvements');
+    expect(step.allowedTools, unorderedEquals(['file_read', 'file_write', 'file_edit', 'improvement_signals']));
+    expect(step.outputs!.keys, unorderedEquals(['pull_request', 'summary', 'skill_suggestions']));
   });
 
   group('Tool permissions – review steps match their output contract', () {

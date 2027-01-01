@@ -30,7 +30,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowRun,
         WorkflowRunRepository,
-        WorkflowSerializationEnactedEvent,
         WorkflowStep,
         WorkflowTurnAdapter;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
@@ -46,7 +45,7 @@ void main() {
     setUp(h.setUp);
     tearDown(h.tearDown);
 
-    test('resume after durable event flag does not re-fire serialization event', () async {
+    test('resume during a serialize settle drains in serial mode', () async {
       const stateKey = '_merge_resolve.serializeRemaining';
 
       // First-run wiring comes from the shared harness; the resume block below
@@ -76,16 +75,14 @@ void main() {
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
 
-      final firstEvents = <WorkflowSerializationEnactedEvent>[];
-      final firstEventSub = eventBus.on<WorkflowSerializationEnactedEvent>().listen(firstEvents.add);
       final releaseThirdTask = Completer<void>();
       final completeFirstRunTasks = eventBus.on<TaskStatusChangedEvent>().where(_isQueued).listen((event) async {
         await h.attachWorktree(event.taskId);
         await h.seedMergeResolveFailure(event.taskId);
         if (await _isThirdStoryTask(event.taskId, taskService)) {
           // Park the third story's task in `review` so the mid-settle crash
-          // window (eventEmitted persisted, phase still 'enacting') stays open
-          // for the snapshot poller.
+          // window (phase still 'enacting') stays open for the snapshot
+          // poller.
           await taskService.transition(event.taskId, TaskStatus.running, trigger: 'test');
           await taskService.transition(event.taskId, TaskStatus.review, trigger: 'test');
           await releaseThirdTask.future;
@@ -110,15 +107,10 @@ void main() {
 
       final firstRunFuture = firstExecutor.execute(run, definition, context);
       final crashSnapshot = await _waitForCrashSnapshot(repository, run.id, stateKey);
-      expect(firstEvents, hasLength(1));
-      final crashState = _serializeState(_contextData(crashSnapshot), stateKey);
-      expect(crashState['eventEmitted'], isTrue);
-      expect(crashState['phase'], isNot(equals('drained')));
 
       releaseThirdTask.complete();
       await firstRunFuture;
       await completeFirstRunTasks.cancel();
-      await firstEventSub.cancel();
 
       await eventBus.dispose();
       await taskService.dispose();
@@ -153,8 +145,6 @@ void main() {
       );
       await repository.insert(resumedRun);
 
-      final secondEvents = <WorkflowSerializationEnactedEvent>[];
-      final secondEventSub = eventBus.on<WorkflowSerializationEnactedEvent>().listen(secondEvents.add);
       final completeSecondRunTasks = eventBus.on<TaskStatusChangedEvent>().where(_isQueued).listen((event) async {
         await h.attachWorktree(event.taskId);
         await h.seedMergeResolveFailure(event.taskId);
@@ -178,14 +168,10 @@ void main() {
 
       await secondExecutor.execute(resumedRun, definition, WorkflowContext.fromJson(crashSnapshot.contextJson));
       await completeSecondRunTasks.cancel();
-      await secondEventSub.cancel();
 
-      expect(secondEvents, isEmpty);
-      expect(firstEvents.length + secondEvents.length, equals(1));
       final persistedRun = await repository.getById(run.id);
       final persistedState = _serializeState(_contextData(persistedRun), stateKey);
-      expect(persistedState['eventEmitted'], isTrue, reason: '${persistedRun?.contextJson}');
-      expect(persistedState['phase'], equals('drained'));
+      expect(persistedState['phase'], equals('drained'), reason: '${persistedRun?.contextJson}');
     });
   });
 }
@@ -329,7 +315,7 @@ Future<WorkflowRun> _waitForCrashSnapshot(WorkflowRunRepository repository, Stri
     lastRun = run;
     final data = _contextData(run);
     final state = _serializeState(data, stateKey);
-    if (state['eventEmitted'] == true && state['phase'] != 'drained') {
+    if (state['phase'] == 'enacting') {
       return run!;
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));

@@ -3,7 +3,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-FIXTURE_DIR="${SCRIPT_DIR}/data/projects/workflow-test-todo-app"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+# Same working directory as run.sh.
+DATA_DIR="${DARTCLAW_WORKFLOWS_DATA_DIR:-${REPO_ROOT}/.agent_temp/testing/workflows-profile}"
+FIXTURE_DIR="${DATA_DIR}/projects/workflow-test-todo-app"
 
 usage() {
   cat <<'EOF'

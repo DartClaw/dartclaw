@@ -40,13 +40,6 @@
     <div class="form-error t-caption" tl:if="${descriptionInvalid}" tl:text="${errorMessage}"></div>
   </div>
   <div class="form-field">
-    <label class="form-label t-caption tracking-caps" for="task-goal-select">Goal</label>
-    <select id="task-goal-select" name="goalId" class="form-select">
-      <option tl:each="goal : ${goalOptions}" tl:text="${goal.label}"
-              tl:attr="value=${goal.value},selected=${goal.selected}">Goal</option>
-    </select>
-  </div>
-  <div class="form-field">
     <label class="form-label t-caption tracking-caps" for="task-acceptance-criteria">Acceptance Criteria</label>
     <textarea id="task-acceptance-criteria" name="acceptanceCriteria" class="form-textarea" rows="3"
               placeholder="How will you know when it's done?" tl:text="${values.acceptanceCriteria}"></textarea>

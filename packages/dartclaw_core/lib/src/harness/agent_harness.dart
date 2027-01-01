@@ -336,6 +336,11 @@ abstract class AgentHarness {
   /// can execute; response-only structured output may remain available.
   bool get supportsNoWorkTools => false;
 
+  /// Whether this harness enforces the `maxTurns` ceiling on the turns inside one exchange.
+  ///
+  /// When false, [turn] accepts the value and the provider runs without it.
+  bool get supportsMaxTurns => false;
+
   /// Capability name carried by empty work-tool policy refusals.
   static const String noWorkToolsCapability = 'empty work-tool policy';
 

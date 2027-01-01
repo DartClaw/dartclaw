@@ -4,25 +4,18 @@ import 'markdown_converter.dart';
 
 /// Format agent output into a list of ChannelResponses ready for sending.
 ///
-/// Applies the identity prefix, converts Markdown, and chunks the text.
-List<ChannelResponse> formatResponse(
-  String agentOutput, {
-  required String model,
-  required String agentName,
-  required int maxChunkSize,
-}) {
+/// Converts Markdown, chunks the text, and puts [prefix] on its own line above the first chunk when it is not empty.
+List<ChannelResponse> formatResponse(String agentOutput, {required String prefix, required int maxChunkSize}) {
   final formattedText = markdownToWhatsApp(agentOutput);
 
-  // Apply prefix to first chunk
-  final prefix = '*$model* — _${agentName}_\n\n';
+  final header = prefix.isEmpty ? '' : '$prefix\n\n';
 
-  // Chunk text (account for prefix in first chunk)
-  final textChunks = chunkNativeChatMarkup(formattedText, maxSize: maxChunkSize - prefix.length);
+  final textChunks = chunkNativeChatMarkup(formattedText, maxSize: maxChunkSize - header.length);
   if (textChunks.isEmpty) return [];
 
   final responses = <ChannelResponse>[];
 
-  responses.add(ChannelResponse(text: '$prefix${textChunks.first}'));
+  responses.add(ChannelResponse(text: '$header${textChunks.first}'));
 
   // Subsequent chunks: text only
   for (var i = 1; i < textChunks.length; i++) {

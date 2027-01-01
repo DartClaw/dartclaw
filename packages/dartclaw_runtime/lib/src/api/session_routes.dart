@@ -221,18 +221,12 @@ Router sessionRoutes(
           return errorResponse(400, 'DISCLOSURE_REQUIRED', 'Temporary conversation disclosure must be accepted');
         }
         final capability = temporaryConversationCapability;
-        if (capability == null || !capability.available) {
-          return errorResponse(
-            409,
-            'TEMPORARY_UNAVAILABLE',
-            capability?.reason.isNotEmpty == true
-                ? capability!.reason
-                : 'Temporary conversations are unavailable on this host',
-          );
+        if (TemporaryConversationCapability.refusalFor(capability) case final refusal?) {
+          return errorResponse(409, 'TEMPORARY_UNAVAILABLE', refusal);
         }
         final session = await sessions.createSession(
           retention: ConversationRetention.process,
-          provider: capability.providerId,
+          provider: capability!.providerId,
           securityProfile: capability.policy.containerProfile,
           executionMode: capability.policy.mode,
         );
@@ -334,7 +328,7 @@ Router sessionRoutes(
     processAttachments: processAttachments,
   );
 
-  // Stuck-turn status + early-cancel endpoints (turn/stop, turn-status, turns/<turnId>/cancel).
+  // Stuck-turn status + early-cancel endpoints (turn-status, turns/<turnId>/cancel).
   registerSessionTurnStatusRoutes(
     router,
     sessions: sessions,

@@ -58,7 +58,7 @@ void main() {
 
     test('every registered channels and guards field has exactly one owning surface', () {
       final owners = <String>[];
-      for (final type in ['whatsapp', 'signal', 'google_chat']) {
+      for (final type in ['whatsapp', 'signal', 'google_chat', 'slack']) {
         owners.addAll(channelRegistryFields(type).map((field) => field.yamlPath));
         owners.addAll(
           channelPurposeBuiltConfigFields.map((field) => 'channels.$type.$field').where(ConfigMeta.fields.containsKey),
@@ -81,6 +81,24 @@ void main() {
       expect(html, contains('Channels'));
       expect(html, contains('Security'));
       expect(html, contains('System Health'));
+    });
+
+    test('the Authentication card shows the configured mode', () async {
+      Future<String> card(String authMode) async {
+        final html = await _renderHtml(
+          page,
+          sessions,
+          config: DartclawConfig(gateway: GatewayConfig(authMode: authMode)),
+        );
+        final start = html.indexOf('id="panel-server-auth"');
+        return html.substring(start, html.indexOf('id="panel-server-health"', start));
+      }
+
+      expect(await card('token'), allOf(contains('>Token<'), contains('dartclaw token show')));
+      expect(
+        await card('none'),
+        allOf(contains('>None<'), contains('Anyone who can reach this server'), isNot(contains('dartclaw token show'))),
+      );
     });
 
     test('renders configured provider cards and provider-specific status hooks', () async {
@@ -437,14 +455,18 @@ void main() {
   });
 }
 
-Future<String> _renderHtml(SettingsPage page, SessionService sessions) async {
-  final response = await page.handler(Request('GET', Uri.parse('http://localhost/settings')), _pageContext(sessions));
+Future<String> _renderHtml(SettingsPage page, SessionService sessions, {DartclawConfig? config}) async {
+  final response = await page.handler(
+    Request('GET', Uri.parse('http://localhost/settings')),
+    _pageContext(sessions, config: config),
+  );
 
   return response.readAsString();
 }
 
-PageContext _pageContext(SessionService sessions) => PageContext(
+PageContext _pageContext(SessionService sessions, {DartclawConfig? config}) => PageContext(
   sessions: sessions,
+  config: config,
   sidebarData: () async => _emptySidebarData,
   restartBannerHtml: () => '',
   buildNavItems: ({required String activePage}) => const [],

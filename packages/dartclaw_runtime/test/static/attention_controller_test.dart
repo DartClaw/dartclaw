@@ -46,7 +46,6 @@ const initCustomSelects = () => {};
 const isAtBottom = () => false;
 const queueToast = () => {};
 const readHtmxErrorMessage = () => '';
-const reconcileRestartBanner = () => {};
 const renderMarkdown = () => {};
 const scrollToBottom = () => {};
 const showToast = (kind, message) => { globalThis.lastToast = { kind, message }; };

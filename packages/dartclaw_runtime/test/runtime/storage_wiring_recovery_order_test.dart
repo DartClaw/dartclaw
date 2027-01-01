@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner, TurnManager;
@@ -31,42 +30,14 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  test('unreachable PostgreSQL preserves pre-gate orphan evidence', () async {
-    final before = File('${directory.path}/turn_state.json').readAsBytesSync();
-    var opens = 0;
-    final config = DartclawConfig(server: ServerConfig(dataDir: directory.path));
-    final wiring = StorageWiring(
-      config: config,
-      eventBus: EventBus(),
-      serving: true,
-      personalMemoryEnabled: false,
-      exitFn: (code) => throw _Exit(code),
-      taskBackendFactory: (_) async {
-        opens++;
-        expect(_orphanWarnings(logs), hasLength(1));
-        expect(_orphanWarnings(logs).single.message, contains(started.toIso8601String()));
-        throw StorageConnectionException(operation: 'connect', guidance: 'unreachable fixture');
-      },
-    );
-    await expectLater(wiring.wire(), throwsA(isA<_Exit>().having((e) => e.code, 'code', 1)));
-    expect(opens, 1);
-    expect(File('${directory.path}/turn_state.json').readAsBytesSync(), before);
-    expect(_orphanWarnings(logs), hasLength(1));
-    expect(logs.any((record) => record.message.contains('Cleaned up')), isFalse);
-  });
-
-  test('a successful gate leaves acknowledgement to the runner and emits one notice', () async {
+  test('storage leaves orphan acknowledgement to the runner', () async {
     final wiring = StorageWiring(
       config: DartclawConfig(server: ServerConfig(dataDir: directory.path)),
       eventBus: EventBus(),
       serving: true,
       personalMemoryEnabled: false,
       exitFn: (code) => throw _Exit(code),
-      taskBackendFactory: (_) async {
-        expect(_orphanWarnings(logs), hasLength(1));
-        return openPreparedTaskBackend();
-      },
-      taskBackendIsPrepared: true,
+      taskBackendFactory: (_) => openPreparedTaskBackend(),
     );
     await wiring.wire();
     try {
@@ -83,38 +54,7 @@ void main() {
       expect(await wiring.turnStateStore.getAll(), isEmpty);
       expect(runner.consumeRecoveryNotice('orphan-session'), isTrue);
       expect(runner.consumeRecoveryNotice('orphan-session'), isFalse);
-      expect(_orphanWarnings(logs), hasLength(1));
       expect(logs.where((record) => record.message.contains('Cleaned up')), hasLength(1));
-    } finally {
-      await wiring.dispose();
-    }
-  });
-
-  test('a scan read failure warns and still reaches the active-store gate', () async {
-    var opens = 0;
-    final wiring = StorageWiring(
-      config: DartclawConfig(server: ServerConfig(dataDir: directory.path)),
-      eventBus: EventBus(),
-      serving: true,
-      personalMemoryEnabled: false,
-      exitFn: (code) => throw _Exit(code),
-      taskBackendFactory: (_) async {
-        opens++;
-        return openPreparedTaskBackend();
-      },
-      taskBackendIsPrepared: true,
-    );
-    final outerZone = Zone.current;
-    await IOOverrides.runZoned(
-      () => wiring.wire(),
-      createFile: (path) {
-        final file = outerZone.run(() => File(path));
-        return path == '${directory.path}/turn_state.json' ? _FailsOnScan(file) : file;
-      },
-    );
-    try {
-      expect(opens, 1);
-      expect(logs.where((record) => record.message.contains('Could not scan orphaned turns')), hasLength(1));
     } finally {
       await wiring.dispose();
     }
@@ -127,12 +67,9 @@ void main() {
       eventBus: EventBus(),
       personalMemoryEnabled: false,
       exitFn: (code) => throw _Exit(code),
-      taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
     );
     await wiring.wire();
     try {
-      expect(_orphanWarnings(logs), isEmpty);
       expect(File('${config.standaloneDir}/turn_state.json').existsSync(), isFalse);
       await wiring.wireHeadlessExecutionFiles();
       expect(await wiring.turnStateStore.getAll(), isEmpty);
@@ -143,30 +80,7 @@ void main() {
   });
 }
 
-List<LogRecord> _orphanWarnings(List<LogRecord> logs) =>
-    logs.where((record) => record.message.contains('Orphaned turn detected:')).toList();
-
 final class _Exit implements Exception {
   const new(this.code);
   final int code;
-}
-
-final class _FailsOnScan implements File {
-  new(this.file);
-  final File file;
-  var reads = 0;
-  @override
-  String get path => file.path;
-  @override
-  Directory get parent => file.parent;
-  @override
-  bool existsSync() => file.existsSync();
-  @override
-  String readAsStringSync({Encoding encoding = utf8}) {
-    if (++reads > 1) throw const FileSystemException('injected second read failure');
-    return file.readAsStringSync(encoding: encoding);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(invocation.memberName.toString());
 }

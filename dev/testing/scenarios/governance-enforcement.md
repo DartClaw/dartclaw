@@ -31,23 +31,18 @@ The governance profile starts with the current UTC day seeded to 8,000 of 10,000
      -H "Content-Type: application/json" \
      -d '{"message": "Hello, say exactly: pong"}'
    ```
-4. Inspect the profile's `kv.json` after the send completes. `run.sh` mktemps a fresh data dir per
-   run unless `DARTCLAW_GOVERNANCE_DATA_DIR` is set, so resolve the dir rather than assuming a path
-   under `dev/testing/profiles/governance/`:
+4. Read today's usage from the profile's database after the send completes. `run.sh` prints the URL at startup:
    ```bash
-   TODAY=$(date -u +%Y-%m-%d)
-   DATA_DIR="${DARTCLAW_GOVERNANCE_DATA_DIR:-$(ls -dt "${TMPDIR:-/tmp}"/dartclaw-governance-* | head -1)}"
-   jq --arg k "usage_daily:$TODAY" '.[$k].value | fromjson | .budget_warning_posted_at' \
-     "$DATA_DIR/kv.json"
+   psql "<printed URL>" -Atc "SELECT value::jsonb->>'budget_warning_posted_at' FROM server_kv
+     WHERE key='usage_daily:$(date -u +%Y-%m-%d)'"
    ```
-   Note: KvService stores the daily aggregate as a JSON-encoded string inside a `"value"` field. The `budget_warning_posted_at` marker is inside that string — a plain `cat` will not show it as a top-level key.
 
 ### Expected
 
 - Session creation returns HTTP 201 with a JSON body containing an `id` field
 - Message send returns HTTP 200
 - The response body is an HTML fragment containing a stream URL under `/api/sessions/<session-id>/stream?turn=...`
-- The jq command returns an ISO 8601 timestamp string (not `null`) — confirming `budget_warning_posted_at` was written
+- The query returns an ISO 8601 timestamp, not an empty line — confirming `budget_warning_posted_at` was written
 - The send is allowed to proceed because budget enforcement is in `warn` mode, not `block` mode
 
 

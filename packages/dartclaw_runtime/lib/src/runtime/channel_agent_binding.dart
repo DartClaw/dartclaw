@@ -137,7 +137,7 @@ final class ChannelAgentBinder {
   /// Identifies the effective channel execution binding without persisting a workspace path in work origins.
   String workBindingProof(ChannelAgentBinding? binding) {
     final provider = binding?.providerId ?? _defaultProviderId;
-    final policy = binding?.policy ?? _policyResolver.resolveForPrimary(providerId: provider);
+    final policy = binding?.policy ?? _policyResolver.resolveForPrimary();
     final workspace = binding?.definition.workspace;
     return sha256
         .convert(
@@ -166,7 +166,7 @@ final class ChannelAgentBinder {
     final definition = _agents[name] ?? (throw StateError('Allowlist row "${row!.id}" binds undeclared agent "$name"'));
     definition.requireWorkspaceAvailable();
     final providerId = logicalAgentProviderId(definition, _defaultProviderId);
-    final policy = _policyResolver.resolveForAgent(definition, providerId: providerId);
+    final policy = _policyResolver.resolveForAgent(definition);
     final scope = policy.containerProfile == SecurityProfile.restricted.id ? PromptScope.restricted : PromptScope.task;
     final behavior = _behaviorSnapshot?.call(definition.id, scope) ?? _behavior.forAgentDefinition(definition);
     return ChannelAgentBinding(definition: definition, providerId: providerId, policy: policy, behavior: behavior);

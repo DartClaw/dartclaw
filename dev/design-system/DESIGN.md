@@ -62,8 +62,8 @@ colors:
   bg-card-light: "#ffffff"
   glass-bg-light: "rgba(255, 255, 255, 0.66)"
   fg-light: "#464a63"
-  fg-sub1-light: "#4f546a"
-  fg-sub0-light: "#565b71"
+  fg-sub1-light: "#4c5167"
+  fg-sub0-light: "#52576d"
   fg-overlay-light: "#50556b"
   accent-light: "#24661c"
   accent-dim-light: "#3d7d36"
@@ -428,7 +428,7 @@ Rules: always render scaled pixel art with `.pixel-art` (`image-rendering: pixel
 The palette is rooted in **Catppuccin Mocha** (dark, default) and **Catppuccin Latte** (light). It was chosen for warmth, readability, and the existence of complete, balanced light/dark variants from the same designer.
 
 - **Surfaces** form a 7-level ladder from `bg-pit` (deepest inset) to `bg-surface2` (border-level). Use `color-mix(in oklab, ...)` to derive intermediate values rather than introducing new hex constants. On top of the ladder sit two **plane roles** – `bg-chrome` and `bg-card` – because the two themes put the same plane on different rungs (see § Surface ladder).
-- **Foreground** has four steps from `fg` (primary text) to `fg-overlay` (placeholders/disabled). `fg-overlay` is intentionally low-emphasis – never use it for essential metadata. In **dark** it is the lightest-to-darkest fourth step as the name suggests; in **light** it is pinned to the WCAG AA floor on the surfaces § Accessibility guarantees it against, which lands it at roughly `fg-sub1`'s depth rather than above `fg-sub0`. Light-theme de-emphasis therefore comes from size and weight, not from a lighter grey – do not "correct" the light value upward without re-checking those three contrast pairs.
+- **Foreground** has four steps from `fg` (primary text) to `fg-overlay` (placeholders/disabled). `fg-overlay` is intentionally low-emphasis – never use it for essential metadata. In **dark** it is the lightest-to-darkest fourth step as the name suggests; in **light** it is pinned to the WCAG AA floor on the surfaces § Accessibility guarantees it against, which lands it between `fg-sub1` and `fg-sub0` rather than above them. Light-theme de-emphasis therefore comes from size and weight, not from a lighter grey – do not "correct" the light value upward without re-checking those three contrast pairs.
 - **Accent** is terminal-green (`#a6e3a1` Mocha, `#24661c` Latte). It is the only "branding" color. Reserve it for primary actions, the streaming cursor, active selection, and the success state.
 - **Semantic** colors are reserved for state: `success` (green), `error` (pink/red), `warning` (orange), `info` (blue). Light-theme semantics are intentionally darker than raw Latte swatches so pills, badges, and active states remain readable on light surfaces.
 - **Provider brand** – `--brand-claude` and `--brand-codex` identify the agent provider on provider badges; they never carry state. `--brand-codex` aliases the extended-palette teal and replaces Codex's former borrow of semantic `--info`. Because these two are the only extended-palette hues that render as *text*, their light values are held dark enough to clear 4.5:1 as badge labels – legibility outranks swatch fidelity for them, and the dark values are unconstrained.
@@ -658,7 +658,7 @@ survives the drawer closing.
 
 The Work group is the rail's one place for work, in both layouts: a `.sidebar-section-label` "Work" over `.sidebar-nav-item` entries (Runs, Workflows, Waiting on you, then any page registered in the group), always expanded and outside the scrolling `.session-list`, between Search and the project scope, so it never scrolls away. In the drawer it is the first group under Search. Its current entry takes the System panel's accent notch, because a 2px edge under the rail rows' 6px radius paints as a floating segment. Waiting on you carries the rail's one count for work in a `.nav-badge`, hidden at 0; no other entry carries a count, and the entry has no pulsing dot. Every Work and System entry is 44px tall at 768px and below.
 
-The System destinations are progressive disclosure in both layouts. A fixed footer trigger opens their panel upward over the scrollable chat list, so a large system inventory never displaces chats or makes the footer unreachable. Native `<details>` supplies keyboard activation and expanded state without a second controller. The active destination remains marked inside the panel and is named in the closed trigger (`System · Health`) alongside a vertically centered accent notch (a 3×16px pill); the panel marks the active destination with the same notch instead of the full-bleed rows' flush left edge, because a square edge fights the panel rows' rounded corners. The notch is inset from the trigger edges so native rounded window corners cannot clip it. Selecting a destination replaces the sidebar through the normal HTMX out-of-band swap, closing the panel. Extension navigation remains a separate labelled region above the trigger, and the popup anchors above the entire footer so it never covers that region.
+The System destinations are progressive disclosure in both layouts. A fixed footer trigger opens their panel upward over the scrollable chat list, so a large system inventory never displaces chats or makes the footer unreachable. Native `<details>` supplies keyboard activation and expanded state without a second controller. The active destination remains marked inside the panel and is named in the closed trigger (`System · Health`) alongside a vertically centered accent notch (a 3×16px pill); the panel marks the active destination with the same notch instead of the full-bleed rows' flush left edge, because a square edge fights the panel rows' rounded corners. The notch is inset from the trigger edges so native rounded window corners cannot clip it. Selecting a destination replaces the sidebar through the normal HTMX out-of-band swap, closing the panel.
 
 ### Controller template attributes
 
@@ -847,12 +847,13 @@ Card sub-elements:
 | `.status-dot--error` | Failed | Static glow |
 | `.status-dot--warning` | Degraded / pending-external | Static glow |
 | `.status-dot--idle` | Idle/inactive | No glow |
+| `.status-dot--muted` | Disabled by configuration | No glow, half-strength fill |
 
-**Status vocabulary and the motion rule** — six states, exactly two of them animated. `--live` (green pulse) means *the agent is working*; `--attention` (amber pulse, slower and more patient) means *it is blocked on you*. Motion attracts the eye, so it is rationed to those two readings and nothing else: a pulse in this system always means "working" or "needs you". `--success` (green static) and `--error` (red static) report terminal outcomes; `--warning` (amber static) marks a degraded or pending-external condition; `--idle` (gray) is inactive. Because `--attention` and `--warning` share the amber hue, any attention treatment must also carry a text cue ("waiting") so it reads without motion or color — see § reduced motion and the Do's and Don'ts.
+**Status vocabulary and the motion rule** — seven states, exactly two of them animated. `--live` (green pulse) means *the agent is working*; `--attention` (amber pulse, slower and more patient) means *it is blocked on you*. Motion attracts the eye, so it is rationed to those two readings and nothing else: a pulse in this system always means "working" or "needs you". `--success` (green static) and `--error` (red static) report terminal outcomes; `--warning` (amber static) marks a degraded or pending-external condition; `--idle` (gray) is available but inactive; `--muted` (faded gray) is switched off. Because `--attention` and `--warning` share the amber hue, any attention treatment must also carry a text cue ("waiting") so it reads without motion or color — see § reduced motion and the Do's and Don'ts.
 
 **Status badges** — subtle semantic chip with embedded dot. Low visual weight, slightly tinted background, thin border so they still read in light mode.
 
-`.status-badge-muted` is the **neutral** badge, for disabled / unavailable / not-applicable states — a switched-off channel, a guards-disabled row. It derives its text, tint and border from neutral foreground tokens and carries no success, warning or error hue: borrowing `--warning` would report a degraded system where there is only a switched-off one. It is static, per the motion rule above. Pair it with the existing `.status-dot--idle`; there is no `--muted` dot, and a dot variant must not be inferred from a badge suffix.
+`.status-badge-muted` is the **neutral** badge, for disabled / unavailable / not-applicable states — a switched-off channel, a guards-disabled row. It derives its text, tint and border from neutral foreground tokens and carries no success, warning or error hue: borrowing `--warning` would report a degraded system where there is only a switched-off one. It is static, per the motion rule above. Pair it with `.status-dot--muted` when the thing is switched off, and with `.status-dot--idle` when it is only inactive; a dot variant must not be inferred from a badge suffix.
 
 **Status pills** — gradient-filled pill. More weight than badges. Use in card footers, table cells, compact status summaries. Variants: `--live` (green→blue), `--error` (red), `--warning` (amber), `--info` (blue).
 
@@ -1066,7 +1067,7 @@ Both compose the identical `dialog dialog--confirm card card-glass` frame. Keepi
 
 **Modal vs in-place.** A destructive action that belongs to one row confirms *in that row* with `.delete-confirm-bar` — a modal would hide the thing being deleted behind the question about deleting it. Reserve `.dialog--confirm` for actions whose object is the whole page or an off-screen entity.
 
-Toasts auto-dismiss after 4s and slide in from the right. They use the glass treatment (translucent + backdrop blur) since they float over live content. Severity is carried by a **leading glyph as well as the edge colour** — `circle-check`, `circle-x`, `triangle-alert`, `info` — so the set stays readable in greyscale and for colour-blind users. The glyph lives on `.toast::before` with `info` as the base, so a variant the CSS does not recognise still renders a shape rather than an empty box.
+Toasts auto-dismiss after 4s and slide in from the right. A failing poll is the exception: each source shows one toast that stays until that source answers again, however often it retries. A scheduled announcement also stays until dismissed or pushed out by newer toasts, because it may be the only notice of that run, and carries one plain link after its message. They use the glass treatment (translucent + backdrop blur) since they float over live content. Severity is carried by a **leading glyph as well as the edge colour** — `circle-check`, `circle-x`, `triangle-alert`, `info` — so the set stays readable in greyscale and for colour-blind users. The glyph lives on `.toast::before` with `info` as the base, so a variant the CSS does not recognise still renders a shape rather than an empty box.
 
 ### Dialogs
 
@@ -1083,7 +1084,7 @@ One frame shape covers every modal: **`dialog` + its applicable width modifier +
 | `.dialog-footer` | Chrome band holding the actions, tinted a step off the frame. |
 | `.dialog-actions` | Right-aligned button row inside the footer. |
 
-**Only the body scrolls.** The header and footer hold their height so the title and the actions stay reachable on a short viewport — that is the entire reason the frame is split in three, and a frame whose own box scrolls has failed. A tab strip between header and body counts as chrome too, and `.dialog .tabs` drops its bottom border so the frame draws one chrome edge rather than two.
+**Only the body scrolls.** The header and footer hold their height so the title and the actions stay reachable on a short viewport — that is the entire reason the frame is split in three, and a frame whose own box scrolls has failed. A tab strip between header and body counts as chrome too, and a strip directly under `.dialog` or its form drops its bottom border so the frame draws one chrome edge rather than two.
 
 **Buttons come from the button family**, never from this one: a confirm dialog composes `.btn.btn-ghost` to cancel and `.btn.btn-danger-fill` to commit. The dialog defines no button of its own.
 
@@ -1188,6 +1189,8 @@ Rows for the attention center; the panel container is `.card-glass` (canon). `.n
 
 Rows inside the glass palette (`.card-glass` container + the canonical input at top are existing canon). `.palette-section` is a section header sharing the `.notif-group` recipe (kept a separate class because the contexts differ). `.palette-item` is a four-column grid (icon · label · context · `kbd`): `.palette-item-label` in `fg`, an ellipsized `.palette-item-context` in overlay, and a trailing keycap. Rows are 30px (44px at the touch tier). `.palette-item--active` is the one cursor — `bg-surface0` plus a bolder `fg` label, with the icon brightening to `fg` — and pointer movement moves it exactly as the arrow keys do, so a row has no hover fill of its own and Enter always runs the highlighted row. Movement, not entry: a list scrolled under a resting pointer leaves the cursor where the key put it. A press inside a palette (header, padding or row) keeps focus in the palette's text input, and a completed click still chooses the row. It carries **no** left edge: a 2px border under a `radius` is painted only between the corners, so the marker renders as a segment floating mid-edge (see § Left-edge geometry).
 
+**An unavailable row says why, in place.** Mark it `aria-disabled="true"`, never `disabled`, so it keeps its focus stop, and put the reason in its `.palette-item-context`, which then wraps under the label in `fg-sub0`. A tooltip alone does not reach touch, keyboard or screen-reader users.
+
 **Popovers are the same rows on a floating shell, and the shell is canon.** `.pop` is float and z-index only — compose `.pop.card.card-elevated` and supply placement yourself, which is the one thing that stays app-side. A floating menu is an overlay, so it keeps its resting background, borders, shadow and position under the pointer, and its rows fill with `bg-surface1` on hover and cursor, since the shell itself is `bg-surface0`. The shell draws its own edge, a `fg`-derived hairline, because the card's `--border` is `bg-surface0` too, which left a menu with no edge wherever it met a `bg-surface0` plane, such as a select opened inside a composer popover. Inside it, `.pop-head` is an eyebrow section header (a trailing `.btn-icon-sm` takes the right end), `.pop-sep` divides groups, and `.menu-item` re-templates `.palette-item` into tick · label · context so `.menu-tick` can carry an accent check on the chosen row, with `.menu-item--on` lifting its label to `fg`. Every floating menu in the product is built from these — the topbar overflow, the attention panel, the rail's scope and view menus, and the enhanced select's listbox (§ Selects). `.menu-*` must stay *after* `.palette-item` in the stylesheet: the grid re-template is an equal-specificity override, so source order is what decides it.
 
 ### Orchestration
@@ -1206,7 +1209,7 @@ Run-board cards and the workflow-detail pipeline — both composition-first.
 | `--blocked` | warning fill + glow (pair with `.status-dot--attention` in the meta) | default |
 | `--pending` | hollow (default) | dashed (not yet reached) |
 
-Color never stands alone: the step name row always carries a status word or a time, and the running step name takes the accent. Expanded steps may embed `.tool-call` stacks or `.well-deep` output (app-level).
+Color never stands alone: the step name row always carries a status word or a time, and the running step name takes the accent. A step with details renders its name as a native `button.pipeline-step-name` carrying `aria-expanded` and `aria-controls`. Expanded steps may embed `.tool-call` stacks or `.well-deep` output (app-level).
 
 ### Code highlighting
 

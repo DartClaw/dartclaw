@@ -20,7 +20,9 @@ String sessionInfoTemplate({
   int? inputTokens,
   int? outputTokens,
   int? effectiveTokens,
-  double? estimatedCostUsd,
+  double? reportedCostUsd,
+  int turnCount = 0,
+  int costReportedTurnCount = 0,
   int? cachedInputTokens,
   String restartBannerHtml = '',
   List<Map<String, String>> recentTurns = const [],
@@ -32,13 +34,8 @@ String sessionInfoTemplate({
   final totalTokens = (inputTokens ?? 0) + (outputTokens ?? 0);
   final normalizedDefaultProvider = ProviderIdentity.normalize(defaultProvider);
   final normalizedProvider = ProviderIdentity.normalize(provider, fallback: normalizedDefaultProvider);
-  final templateEstimatedCostUsd = normalizedProvider == 'claude' && (estimatedCostUsd ?? 0) > 0
-      ? estimatedCostUsd
-      : null;
-  final hasEstimatedCost = templateEstimatedCostUsd != null;
-  final estimatedCostDisplay = templateEstimatedCostUsd != null
-      ? '\$${templateEstimatedCostUsd.toStringAsFixed(2)}'
-      : null;
+  final hasReportedCost = costReportedTurnCount > 0 && reportedCostUsd != null;
+  final costIsPartial = costReportedTurnCount < turnCount;
   final hasCachedTokens = (cachedInputTokens ?? 0) > 0;
   final hasEffectiveTokens = (effectiveTokens ?? 0) > 0;
   final inputLabel = normalizedProvider == 'codex' ? 'Input (fresh)' : 'Input';
@@ -83,9 +80,9 @@ String sessionInfoTemplate({
     ].join('\n'),
     'provider': normalizedProvider,
     'providerLabel': ProviderIdentity.displayName(normalizedProvider),
-    'estimatedCostUsd': templateEstimatedCostUsd,
-    'hasEstimatedCost': hasEstimatedCost,
-    'estimatedCostDisplay': estimatedCostDisplay,
+    'hasReportedCost': hasReportedCost,
+    'costDisplay': hasReportedCost ? '\$${reportedCostUsd.toStringAsFixed(2)}${costIsPartial ? ' partial' : ''}' : null,
+    'costTooltip': costIsPartial ? '$costReportedTurnCount of $turnCount turns reported a cost.' : null,
     'cachedInputTokens': cachedInputTokens,
     'hasCachedTokens': hasCachedTokens,
     'cachedTokensDisplay': hasCachedTokens ? formatCompactCount(cachedInputTokens!) : null,
@@ -93,8 +90,6 @@ String sessionInfoTemplate({
     'effectiveTokensDisplay': hasEffectiveTokens ? formatCompactCount(effectiveTokens!) : null,
     'effectiveTokensTooltip':
         'Billing-weighted token count. Fresh input counts at 1x, cache writes at 1.25x, cache reads at 0.1x.',
-    'costUnavailableTooltip':
-        'This provider does not report USD cost. Token counts are tracked for governance budgets.',
     'messageCount': messageCount.toString(),
     'createdAt': formatRelativeTimeIso(createdAt),
     'createdAtAbsent': absentValue(formatRelativeTimeIso(createdAt)).isAbsent,

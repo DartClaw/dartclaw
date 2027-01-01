@@ -27,7 +27,7 @@ class ServeCommand extends Command<void> {
   final DartclawConfig? _config;
   final Map<String, String> _environment;
   final DatabaseBackendFactory? _taskBackendFactory;
-  final bool _taskBackendIsPrepared;
+  final InstallationOpener _openInstallation;
   final ServeSearchIndexFactory? _searchIndexFactory;
   final HarnessFactory _harnessFactory;
   final ServerFactory? _serverFactory;
@@ -51,7 +51,7 @@ class ServeCommand extends Command<void> {
     DartclawConfig? config,
     Map<String, String>? environment,
     DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
+    InstallationOpener openInstallation = const InstallationOpener(),
     ServeSearchIndexFactory? searchIndexFactory,
     HarnessFactory? harnessFactory,
     ServerFactory? serverFactory,
@@ -66,7 +66,7 @@ class ServeCommand extends Command<void> {
   }) : _config = config,
        _environment = environment ?? Platform.environment,
        _taskBackendFactory = taskBackendFactory,
-       _taskBackendIsPrepared = taskBackendIsPrepared,
+       _openInstallation = openInstallation,
        _searchIndexFactory = searchIndexFactory,
        _harnessFactory = harnessFactory ?? HarnessFactory(),
        _serverFactory = serverFactory,
@@ -152,6 +152,31 @@ class ServeCommand extends Command<void> {
       );
     }
 
+    final fatal = Completer<void>();
+    if (_taskBackendFactory case final injected?) return _serve(config, host, port, injected, fatal);
+    final installed = await _openInstallation(
+      config,
+      onFatalLoss: (error) {
+        if (fatal.isCompleted) return;
+        _stderrLine(error.message);
+        fatal.complete();
+      },
+    );
+    try {
+      await _serve(config, host, port, (_) async => installed, fatal, writer: installed.writer);
+    } finally {
+      await installed.close();
+    }
+  }
+
+  Future<void> _serve(
+    DartclawConfig config,
+    String host,
+    int port,
+    DatabaseBackendFactory taskBackendFactory,
+    Completer<void> fatal, {
+    PostgresInterlock? writer,
+  }) async {
     // Resolve config file path for ConfigWriter (same resolution as DartclawConfig.load).
     // If no config file exists, create a default empty one so ConfigWriter (and
     // the config API routes that depend on it) can operate.
@@ -258,6 +283,9 @@ class ServeCommand extends Command<void> {
     // Workspace scaffold (before any service init)
     final workspace = WorkspaceService(dataDir: dataDir);
     try {
+      for (final registrar in cliHarnessRegistrars) {
+        registrar.declare(config);
+      }
       for (final definition in config.agent.definitions) {
         definition.requireWorkspaceAvailable();
       }
@@ -279,8 +307,7 @@ class ServeCommand extends Command<void> {
         port: port,
         harnessFactory: _harnessFactory,
         serverFactory: _serverFactory,
-        taskBackendFactory: _taskBackendFactory,
-        taskBackendIsPrepared: _taskBackendIsPrepared,
+        taskBackendFactory: taskBackendFactory,
         searchIndexFactory: _searchIndexFactory,
         stderrLine: _stderrLine,
         exitFn: _exitFn,
@@ -337,11 +364,6 @@ class ServeCommand extends Command<void> {
       }
       runtime.requireResetService.start();
 
-      // Connect channels
-      if (runtime.channelManager != null && _connectChannels) {
-        await runtime.channelManager!.connectAll();
-      }
-
       // Shutdown machinery
       final shutdownCompleter = Completer<void>();
       var shuttingDown = false;
@@ -349,6 +371,7 @@ class ServeCommand extends Command<void> {
       Future<void> shutdown() async {
         if (shuttingDown) return;
         shuttingDown = true;
+        writer?.beginShutdown();
         _stderrLine('Shutting down...');
 
         try {
@@ -368,6 +391,7 @@ class ServeCommand extends Command<void> {
         if (!shutdownCompleter.isCompleted) shutdownCompleter.complete();
       }
 
+      unawaited(fatal.future.then((_) => shutdown()));
       // Register signal handlers
       sigintSub = _sigintWatch().listen((_) => unawaited(shutdown()));
       if (_platformCapabilities.posixSignalsAvailable) {
@@ -384,6 +408,11 @@ class ServeCommand extends Command<void> {
       );
       reloadTrigger.start();
 
+      // A stalled channel handshake must not hold terminal storage loss past the shutdown deadline.
+      if (runtime.channelManager case final channels? when _connectChannels && !fatal.isCompleted) {
+        await Future.any([channels.connectAll(), shutdownCompleter.future]);
+      }
+
       // Keep process alive until shutdown completes
       await shutdownCompleter.future;
     } finally {
@@ -396,7 +425,7 @@ class ServeCommand extends Command<void> {
     // would otherwise keep the event loop alive. Mirrors RestartService.
     // Placed here (not inside shutdown()) so the exception propagates through
     // run() and is testable.
-    _exitFn(0);
+    _exitFn(fatal.isCompleted ? 1 : 0);
   }
 }
 

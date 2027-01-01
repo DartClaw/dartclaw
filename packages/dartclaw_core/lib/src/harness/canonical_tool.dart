@@ -61,12 +61,6 @@ enum CanonicalTool {
   /// Listing of the review feedback record.
   feedbackList('feedback_list'),
 
-  /// Associate a channel conversation with a task.
-  taskBind('task_bind'),
-
-  /// Remove a task's channel thread bindings.
-  taskUnbind('task_unbind'),
-
   /// Start a workflow run.
   workflowRun('workflow_run'),
 

@@ -44,7 +44,13 @@ final class _RecordingUsageTracker extends UsageTracker {
   final recorded = Completer<UsageEvent>();
 
   @override
-  Future<void> record(UsageEvent event) async => recorded.complete(event);
+  Future<void> record(
+    UsageEvent event, {
+    String? attemptId,
+    TurnResult? result,
+    bool estimated = false,
+    bool reportsCost = true,
+  }) async => recorded.complete(event);
 }
 
 void main() {

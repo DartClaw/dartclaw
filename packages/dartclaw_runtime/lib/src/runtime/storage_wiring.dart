@@ -8,6 +8,7 @@ import 'package:dartclaw_search/dartclaw_search.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         DatabaseWorkflowRunRepository,
+        WorkflowEffects,
         FileWorkflowRunRepository,
         WorkflowRunRepository,
         WorkflowStepExecutionRepository;
@@ -73,7 +74,6 @@ class StorageWiring {
     required this.config,
     required EventBus eventBus,
     DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
     SearchIndexFactory? searchIndexFactory,
     TemporalKnowledgeGraphService Function(DatabaseBackend)? knowledgeGraphFactory,
     TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
@@ -86,14 +86,12 @@ class StorageWiring {
     required ExitFn exitFn,
     this.personalMemoryEnabled = true,
     this.serving = false,
-    this.postgresInterlockFactory,
     CanonicalIndexReconciler? indexReconciler,
     CredentialRegistry? credentialRegistry,
     GuardAuditLogger? auditLogger,
     String? Function(RunOrigin origin)? workRefusal,
   }) : _eventBus = eventBus,
        _taskBackendFactory = taskBackendFactory,
-       _taskBackendIsPrepared = taskBackendIsPrepared,
        _searchIndexFactory = searchIndexFactory,
        _knowledgeGraphFactory = knowledgeGraphFactory,
        _taskRepositoryFactory = taskRepositoryFactory,
@@ -112,7 +110,6 @@ class StorageWiring {
   final DartclawConfig config;
   final EventBus _eventBus;
   final DatabaseBackendFactory? _taskBackendFactory;
-  final bool _taskBackendIsPrepared;
   final SearchIndexFactory? _searchIndexFactory;
   final TemporalKnowledgeGraphService Function(DatabaseBackend)? _knowledgeGraphFactory;
   final TaskRepository Function(DatabaseBackend)? _taskRepositoryFactory;
@@ -126,8 +123,11 @@ class StorageWiring {
   final bool personalMemoryEnabled;
   final bool serving;
   bool get _standaloneMode => !serving && !personalMemoryEnabled;
-  final PostgresInterlock Function()? postgresInterlockFactory;
-  PostgresInterlock? _interlock;
+
+  PostgresInterlock? get writer => switch (hostedTaskBackend) {
+    PostgresBackend(:final writer) when serving => writer,
+    _ => null,
+  };
   final CanonicalIndexReconciler? _injectedIndexReconciler;
   final CredentialRegistry _credentialRegistry;
   final GuardAuditLogger? _auditLogger;
@@ -145,12 +145,17 @@ class StorageWiring {
   late WorkflowStepExecutionRepository _workflowStepExecutionRepository;
   late ExecutionRepositoryTransactor _executionRepositoryTransactor;
   late TaskService _taskService;
-  late GoalService _goalService;
   late TurnTraceService _traceService;
   ReviewFeedbackRepository? _reviewFeedbackRepository;
   PromptJobRunRepository? _promptJobRuns;
   late TaskEventService _taskEventService;
   late TaskEventRecorder _taskEventRecorder;
+
+  /// Shares one reservation owner across route rebuilds.
+  late final WebhookDeliveryStore webhookDeliveries = openWebhookDeliveryStore(
+    p.join(config.server.dataDir, 'webhook_deliveries'),
+  );
+
   late TurnStateStore _turnStateStore;
   bool _turnStateOpened = false;
   MemoryCorpusService? _memoryCorpus;
@@ -165,6 +170,9 @@ class StorageWiring {
   HybridSearch? _conversationHybridSearch;
   VectorSynchronizer? _memoryVectorSynchronizer;
   VectorSynchronizer? _conversationVectorSynchronizer;
+  bool _readableWorkspacesReady = true;
+  bool _conversationProjectionReady = false;
+  VectorSynchronizer? _evidenceVectorSynchronizer;
   var _memoryIndexRebuilt = false;
   TemporalKnowledgeGraphService? _kg;
   EvidenceStore? _evidence;
@@ -183,7 +191,6 @@ class StorageWiring {
   WorkflowStepExecutionRepository get workflowStepExecutionRepository => _workflowStepExecutionRepository;
   ExecutionRepositoryTransactor get executionRepositoryTransactor => _executionRepositoryTransactor;
   TaskService get taskService => _taskService;
-  GoalService get goalService => _goalService;
   TurnTraceService get traceService => _traceService;
 
   /// The review feedback record; `null` in standalone runs, which keep none.
@@ -273,75 +280,32 @@ class StorageWiring {
 
   Future<void> wire() async {
     final sessionsDir = _standaloneMode ? p.join(config.standaloneDir, 'sessions') : config.sessionsDir;
-    Directory(sessionsDir).createSync(recursive: true);
-
-    _sessions = SessionService(baseDir: sessionsDir, eventBus: _eventBus);
-    _messages = MessageService(baseDir: sessionsDir, retentionForSession: _sessions.retentionFor);
-
-    if (personalMemoryEnabled) {
-      await _wirePersonalMemoryBeforeTaskStorage();
-    }
-    if (!_standaloneMode) {
-      await _openTurnStateStore();
-    }
-
-    if (serving) {
-      try {
-        final orphans = await _turnStateStore.getAll();
-        for (final entry in orphans.entries) {
-          _log.warning(
-            'Orphaned turn detected: session=${entry.key}, turn=${entry.value.turnId}, '
-            'started=${entry.value.startedAt.toIso8601String()}',
-          );
-        }
-      } on Object catch (error) {
-        _log.warning('Could not scan orphaned turns before the active-store gate', error);
-      }
-    }
-
+    // Only unit tests inject a backend that is not PostgreSQL. It keeps sessions, KV and turn state in files.
+    PostgresBackend? postgres;
     try {
-      if (_standaloneMode && _taskBackendFactory == null) {
+      if (_standaloneMode) {
         await _wireFileExecutionStorage();
       } else {
-        final factory =
-            _taskBackendFactory ??
-            postgresBackendFactory(
-              config.database,
-              resolveDsn: (database) => resolveDatabaseDsn(database, credentials: _credentialRegistry),
-              auditLogger: _auditLogger,
-            );
-        final backend = _taskBackend = await factory(config.dartclawDbPath);
-        if (serving && backend is PostgresBackend) {
-          final interlock = _interlock = postgresInterlockFactory?.call() ?? PostgresInterlock();
-          await interlock.acquire(
-            backend: backend,
-            onFatalLoss: (error) {
-              _log.severe(error.message);
-              _exitFn(1);
-            },
-          );
-        }
-        if (personalMemoryEnabled && _hybridEnabled) {
-          if (!_taskBackendIsPrepared) {
-            await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: _postgresDatabaseIdentity);
-          }
-          _ensureEmbeddingProvider();
-        }
-        if (!_taskBackendIsPrepared) {
-          await PostgresSchemaGate.prepare(backend, databaseIdentity: _postgresDatabaseIdentity);
-        }
-        if (!_taskBackendIsPrepared && personalMemoryEnabled && _hybridEnabled) {
-          await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: _postgresDatabaseIdentity);
-        }
-        if (!_taskBackendIsPrepared && personalMemoryEnabled) {
-          await validatePostgresFtsLanguage(backend, config.database.ftsLanguage);
-        }
+        final injected = _taskBackendFactory;
+        final backend = _taskBackend = injected != null
+            ? await injected(config.dartclawDbPath)
+            : await const InstallationOpener().call(
+                config,
+                auditLogger: _auditLogger,
+                onFatalLoss: (error) {
+                  _log.severe(error.message);
+                  _exitFn(1);
+                },
+              );
+        if (backend is PostgresBackend) postgres = backend;
         if (personalMemoryEnabled) {
+          await _wirePersonalMemoryBeforeTaskStorage();
+          if (_hybridEnabled) _ensureEmbeddingProvider();
+          if (postgres != null) await validatePostgresFtsLanguage(postgres, config.database.ftsLanguage);
           await _wirePostgresIndex(backend);
         }
         _agentExecutionRepository =
-            _agentExecutionRepositoryFactory?.call(backend) ??
-            DatabaseAgentExecutionRepository(backend, eventBus: _eventBus);
+            _agentExecutionRepositoryFactory?.call(backend) ?? DatabaseAgentExecutionRepository(backend);
         _workflowStepExecutionRepository =
             _workflowStepExecutionRepositoryFactory?.call(backend) ?? DatabaseWorkflowStepExecutionRepository(backend);
         _executionRepositoryTransactor =
@@ -352,29 +316,31 @@ class StorageWiring {
               _knowledgeGraphFactory?.call(backend) ??
               TemporalKnowledgeGraphService(backend, factSearch: PostgresFactSearch(config.database.ftsLanguage));
         }
-        final goalRepository = DatabaseGoalRepository(backend);
-        _goalService = GoalService(goalRepository);
         _traceService = TurnTraceService(backend);
         _taskEventService = TaskEventService(backend);
         _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
-        // Review feedback is hosted-only: a standalone composition wires no store and writes no rows, whatever backend
-        // it was handed, so a standalone gate resolution, which has no resolver, is never refused.
-        final reviewFeedback = _reviewFeedbackRepository = _standaloneMode
-            ? null
-            : _reviewFeedbackRepositoryFactory?.call(backend) ?? ReviewFeedbackRepository(backend);
+        _reviewFeedbackRepository =
+            _reviewFeedbackRepositoryFactory?.call(backend) ?? ReviewFeedbackRepository(backend);
         _workflowRunRepository = _workflowRunRepositoryFactory?.call(backend) ?? DatabaseWorkflowRunRepository(backend);
         _taskService = TaskService(
           _taskRepository,
+          effects: postgres == null ? null : TaskEffects(postgres),
           agentExecutionRepository: _agentExecutionRepository,
           executionTransactor: _executionRepositoryTransactor,
           eventBus: _eventBus,
           eventRecorder: _taskEventRecorder,
-          reviewFeedback: reviewFeedback,
+          reviewFeedback: _reviewFeedbackRepository,
           workflowRuns: _workflowRunRepository,
           workRefusal: _workRefusal,
         );
 
-        _promptJobRuns = PromptJobRunRepository(backend);
+        _promptJobRuns = PromptJobRunRepository(backend, installed: postgres != null);
+        if (postgres != null) {
+          _turnStateStore = TurnStateStore.postgres(postgres);
+          _turnStateOpened = true;
+        } else {
+          await _openTurnStateStore();
+        }
       }
     } catch (e, st) {
       try {
@@ -388,7 +354,7 @@ class StorageWiring {
         _log.warning('Turn state cleanup failed after task database startup failure');
       }
       _log.severe(
-        !_standaloneMode || _taskBackendFactory != null
+        !_standaloneMode
             ? 'Cannot open task database at ${config.dartclawDbPath}'
             : 'Cannot open standalone execution store at ${config.standaloneExecutionPath}',
         e,
@@ -397,25 +363,33 @@ class StorageWiring {
       _exitFn(1);
     }
 
-    _kvService = KvService(filePath: _standaloneMode ? p.join(config.standaloneDir, 'kv.json') : config.kvPath);
+    final conversations = postgres == null
+        ? null
+        : PostgresConversations(
+            postgres,
+            language: config.database.ftsLanguage,
+            attachments: PostgresAttachments(postgres),
+          );
+    if (conversations == null) await Directory(sessionsDir).create(recursive: true);
+    _sessions = SessionService(baseDir: sessionsDir, eventBus: _eventBus, conversations: conversations);
+    _messages = MessageService(
+      baseDir: sessionsDir,
+      retentionForSession: _sessions.retentionFor,
+      conversations: conversations,
+    );
+
+    _kvService = conversations == null
+        ? KvService(filePath: _standaloneMode ? p.join(config.standaloneDir, 'kv.json') : config.kvPath)
+        : KvService.postgres(postgres!);
 
     if (personalMemoryEnabled) {
+      if (conversations != null) {
+        for (final context in memoryContexts) {
+          await conversations.bindReviews(context.principal, context.corpus);
+        }
+      }
       await _wirePersonalMemoryAfterTaskStorage();
       await _sessions.getOrCreateMainSession();
-    }
-
-    if (personalMemoryEnabled) {
-      try {
-        final legacyTurnState = await _kvService.getByPrefix('turn:');
-        if (legacyTurnState.isNotEmpty) {
-          for (final key in legacyTurnState.keys) {
-            await _kvService.delete(key);
-          }
-          _log.info('Removed ${legacyTurnState.length} legacy turn-state KV key(s)');
-        }
-      } catch (e, st) {
-        _log.warning('Failed to remove legacy turn-state KV keys', e, st);
-      }
     }
   }
 
@@ -440,11 +414,10 @@ class StorageWiring {
 
   Future<void> _wireFileExecutionStorage() async {
     final store = _fileExecutionStore = await FileExecutionStore.open(config.standaloneExecutionPath);
-    _agentExecutionRepository = FileAgentExecutionRepository(store, eventBus: _eventBus);
+    _agentExecutionRepository = FileAgentExecutionRepository(store);
     _workflowStepExecutionRepository = FileWorkflowStepExecutionRepository(store);
     _executionRepositoryTransactor = store;
     _taskRepository = FileTaskRepository(store);
-    _goalService = GoalService(FileGoalRepository(store));
     _traceService = TurnTraceService.file(store);
     _taskEventService = TaskEventService.file(store);
     _taskEventRecorder = TaskEventRecorder(eventService: _taskEventService, eventBus: _eventBus);
@@ -483,7 +456,7 @@ class StorageWiring {
         corpus: memoryCorpus,
         manifest: currentManifest,
         health: IndexHealthStore(workspaceDir: config.workspaceDir),
-        file: MemoryFileService(baseDir: config.workspaceDir, corpusService: memoryCorpus),
+        file: MemoryFileService(corpusService: memoryCorpus),
         allowsRead: true,
         allowsWrite: true,
       );
@@ -518,11 +491,12 @@ class StorageWiring {
           corpus: corpus,
           manifest: manifest,
           health: IndexHealthStore(workspaceDir: workspace.directory),
-          file: MemoryFileService(baseDir: workspace.directory, corpusService: corpus),
+          file: MemoryFileService(corpusService: corpus),
           allowsRead: policy.allowsRead(definition),
           allowsWrite: policy.allowsWrite(definition),
         );
       } on Object catch (error, stackTrace) {
+        if (policy.allowsRead(definition)) _readableWorkspacesReady = false;
         await corpus.close();
         _log.severe(
           '${workspace.storagePrincipal} memory corpus preflight failed; this workspace is unavailable',
@@ -560,7 +534,7 @@ class StorageWiring {
             corpus: corpus,
             manifest: manifest,
             health: IndexHealthStore(workspaceDir: workspace.directory),
-            file: MemoryFileService(baseDir: workspace.directory, corpusService: corpus),
+            file: MemoryFileService(corpusService: corpus),
             allowsRead: false,
             allowsWrite: false,
           );
@@ -569,12 +543,6 @@ class StorageWiring {
         }
       }
     }
-
-    _conversationProjection = ConversationIndexProjection(
-      sessions: _sessions,
-      messages: _messages,
-      configuredPrincipals: _memoryContexts.keys.toSet(),
-    );
 
     _indexHealth = ownerMemoryContext.health;
   }
@@ -603,7 +571,16 @@ class StorageWiring {
           ? injected
           : CanonicalIndexReconciler(healthStore: context.health, target: target);
       try {
-        final recovery = await reconciler.ensureCurrentBatched(
+        // The file manifest authenticates text, independent of PostgreSQL's
+        // language-specific lexemes. A settings change can leave that manifest current.
+        final wrongLanguage =
+            backend is PostgresBackend &&
+            (await backend.query(
+              'SELECT 1 FROM memory_chunks WHERE user_id=? AND content_tsv IS DISTINCT FROM to_tsvector(?::regconfig,text) LIMIT 1',
+              [context.principal, config.database.ftsLanguage],
+            )).isNotEmpty;
+        final repair = wrongLanguage ? reconciler.reconcileBatched : reconciler.ensureCurrentBatched;
+        final recovery = await repair(
           rowBatches: () => _canonicalRowBatches(context),
           canonicalRevision: context.manifest.collectionRevision,
           canonicalFingerprint: context.manifest.fingerprint,
@@ -627,6 +604,12 @@ class StorageWiring {
   }
 
   Future<void> _wirePersonalMemoryAfterTaskStorage() async {
+    _conversationProjection = ConversationIndexProjection(
+      sessions: _sessions,
+      messages: _messages,
+      configuredPrincipals: _memoryContexts.keys.toSet(),
+    );
+
     _memoryFile = ownerMemoryContext.file;
     final memoryIndex = _memoryIndex ??= _openSearchIndex(
       _taskBackend!,
@@ -639,16 +622,15 @@ class StorageWiring {
       withinTransaction: false,
     );
 
-    var conversationIndexCurrent = false;
     PostgresVectorIndex? installedConversationVectors;
     const projectionKey = 'search:conversation-projection';
     const projectionVersion = 'lifetime-originals';
     final needsProjection = await _kvService.get(projectionKey) != projectionVersion;
     try {
-      if (_memoryIndexRebuilt || _hybridEnabled || needsProjection) {
+      if (_messages.conversations != null || _memoryIndexRebuilt || _hybridEnabled || needsProjection) {
         await _conversationProjection!.rebuild(conversationIndex);
-        conversationIndexCurrent = await _conversationProjection!.authenticateComplete();
-        if (conversationIndexCurrent && needsProjection) await _kvService.set(projectionKey, projectionVersion);
+        _conversationProjectionReady = await _conversationProjection!.authenticateComplete();
+        if (_conversationProjectionReady && needsProjection) await _kvService.set(projectionKey, projectionVersion);
       } else {
         await _conversationProjection!.reconcileRetired(conversationIndex);
       }
@@ -662,11 +644,7 @@ class StorageWiring {
     } on Object catch (error, stackTrace) {
       _log.severe('Conversation index reconciliation failed', error, stackTrace);
     }
-    await _activateHybrid(
-      memoryIndex: memoryIndex,
-      conversationIndex: conversationIndex,
-      conversationIndexCurrent: conversationIndexCurrent,
-    );
+    await _activateHybrid(memoryIndex: memoryIndex, conversationIndex: conversationIndex);
     _evidenceSearch = await _wireEvidence(_taskBackend!);
     final indexer = _conversationIndexer = ConversationIndexer(
       index: conversationIndex,
@@ -689,19 +667,12 @@ class StorageWiring {
         }
       },
     );
-    _messages.registerObserver(indexer);
+    if (_messages.conversations == null || _conversationVectorSynchronizer != null) _messages.registerObserver(indexer);
     _sessions.registerObserver(indexer);
-    final conversationPrincipals = {
-      ..._memoryContexts.keys,
-      for (final session in await _sessions.listSessions(
-        types: SessionType.values.where((type) => type.isChatFacing).toList(),
-      ))
-        SessionService.persistedPrincipal(session),
-    };
     _conversationSearch = ConversationSearchService(
       index: conversationIndex,
       query: _conversationHybridSearch?.search,
-      userIds: conversationPrincipals,
+      userIds: await _conversationPrincipals(),
       projection: _conversationProjection,
     );
 
@@ -729,32 +700,48 @@ class StorageWiring {
     }
   }
 
+  Future<void> _vectorWork = Future.value();
+
+  /// Waits for queued search projections without closing the writer.
+  Future<void> get idle async {
+    await _conversationIndexer?.idle;
+    await _vectorWork;
+  }
+
+  // Bind the entire provider wait to the initiating writer's admission.
+  // Restart derives interrupted work from committed chunks.
+  Future<void> _afterLexicalCommit(Future<VectorSynchronizationResult> Function() work) async {
+    Future<void> project() async {
+      try {
+        _logVectorDegradations(await work());
+      } on Object catch (error, stack) {
+        _log.warning('Vector update failed; lexical search is current', error, stack);
+      }
+    }
+
+    final backend = _taskBackend;
+    if (backend is! PostgresBackend) return project();
+    _vectorWork = backend.writer!.admit(() => _vectorWork.then((_) => project()));
+  }
+
   Future<EvidenceSearch> _wireEvidence(DatabaseBackend backend) async {
     final lexical = _openSearchIndex(backend, PostgresFtsTable.evidenceChunks, withinTransaction: false);
     final provider = _embeddingProvider;
+    if (backend is PostgresBackend) {
+      await EvidenceStore(backend, ftsLanguage: config.database.ftsLanguage).rebuildIndex();
+    }
     if (provider == null) {
       _evidence = EvidenceStore(backend, ftsLanguage: config.database.ftsLanguage);
       return EvidenceProjection.bindLexicalSearch(lexical);
     }
 
     final vectors = PostgresVectorIndex(backend, table: VectorTable.evidenceChunks);
-    final synchronizer = VectorSynchronizer(
-      lexicalIndex: lexical,
-      vectorIndex: vectors,
-      embeddingProvider: provider,
-      sourceLayer: 'evidence',
-    );
-    try {
-      _logVectorDegradations(await synchronizer.rebuild(userId: EvidenceProjection.userId));
-    } on Object catch (error, stackTrace) {
-      _log.warning('Evidence vector recovery failed; lexical evidence remains available', error, stackTrace);
-    }
+    final synchronizer = _evidenceVectorSynchronizer = _evidenceSynchronizer(lexical, vectors, provider);
+    await _afterLexicalCommit(() => synchronizer.rebuild(userId: EvidenceProjection.userId));
     _evidence = EvidenceStore(
       backend,
       ftsLanguage: config.database.ftsLanguage,
-      afterCommit: (ids) async {
-        _logVectorDegradations(await synchronizer.synchronize(ids, userId: EvidenceProjection.userId));
-      },
+      afterCommit: (ids) => _afterLexicalCommit(() => synchronizer.synchronize(ids, userId: EvidenceProjection.userId)),
     );
     final hybrid = HybridSearch(
       lexicalIndex: lexical,
@@ -832,26 +819,20 @@ class StorageWiring {
         }
       }
       final synchronizer = _memoryVectorSynchronizer;
-      if (synchronizer == null || publishedDocuments == null) return;
-      try {
-        final synchronization = projection.isComplete
-            ? await synchronizer.rebuild(userId: context.principal)
-            : await synchronizer.synchronize({
-                ...publishedDocuments.map((document) => document.id),
+      final committed = publishedDocuments;
+      if (synchronizer == null || committed == null) return;
+      await _afterLexicalCommit(
+        () => projection.isComplete
+            ? synchronizer.rebuild(userId: context.principal)
+            : synchronizer.synchronize({
+                ...committed.map((doc) => doc.id),
                 ...projection.priorRecordIds,
-              }, userId: context.principal);
-        _logVectorDegradations(synchronization);
-      } on Object catch (error, stackTrace) {
-        _log.warning('Memory vector reconciliation failed; lexical memory remains current', error, stackTrace);
-      }
+              }, userId: context.principal),
+      );
     });
   }
 
-  Future<void> _activateHybrid({
-    required FullTextIndex memoryIndex,
-    required FullTextIndex conversationIndex,
-    required bool conversationIndexCurrent,
-  }) async {
+  Future<void> _activateHybrid({required FullTextIndex memoryIndex, required FullTextIndex conversationIndex}) async {
     final provider = _embeddingProvider;
     if (!_hybridEnabled || provider == null) {
       if (_hybridEnabled) await _discardHybridRuntime();
@@ -893,40 +874,24 @@ class StorageWiring {
     }
 
     for (final context in _memoryContexts.values.where((context) => context.allowsRead)) {
-      try {
-        final health = await _probeWorkspaceIndexHealth(context);
-        if (health.isCurrent(health.canonicalRevision, health.canonicalFingerprint)) {
-          _logVectorDegradations(await _memoryVectorSynchronizer!.rebuild(userId: context.principal));
-        }
-      } on Object catch (error, stackTrace) {
-        _log.warning(
-          '${context.principal} memory vector recovery failed; lexical memory remains available',
-          error,
-          stackTrace,
-        );
+      final health = await _probeWorkspaceIndexHealth(context);
+      if (health.isCurrent(health.canonicalRevision, health.canonicalFingerprint)) {
+        await _afterLexicalCommit(() => _memoryVectorSynchronizer!.rebuild(userId: context.principal));
       }
     }
-    if (conversationIndexCurrent) {
-      final principals = {
-        ..._memoryContexts.keys,
-        for (final session in await _sessions.listSessions(
-          types: SessionType.values.where((type) => type.isChatFacing).toList(),
-        ))
-          SessionService.persistedPrincipal(session),
-      };
-      for (final principal in principals) {
-        try {
-          _logVectorDegradations(await _conversationVectorSynchronizer!.rebuild(userId: principal));
-        } on Object catch (error, stackTrace) {
-          _log.warning(
-            '$principal conversation vector recovery failed; lexical conversations remain available',
-            error,
-            stackTrace,
-          );
-        }
-      }
+    if (!_conversationProjectionReady) return;
+    for (final principal in await _conversationPrincipals()) {
+      await _afterLexicalCommit(() => _conversationVectorSynchronizer!.rebuild(userId: principal));
     }
   }
+
+  Future<Set<String>> _conversationPrincipals() async => {
+    ..._memoryContexts.keys,
+    for (final session in await _sessions.listSessions(
+      types: SessionType.values.where((type) => type.isChatFacing).toList(),
+    ))
+      SessionService.persistedPrincipal(session),
+  };
 
   /// Searches personal memory only when hybrid retrieval and current-index evidence are available.
   Future<List<SearchResult>?> inspectMemorySearch(
@@ -949,6 +914,40 @@ class StorageWiring {
       }
     }
     return results;
+  }
+
+  /// Reports whether every readable workspace and the conversations are searchable, with vector coverage in hybrid mode.
+  ///
+  /// Returns null when a projection failed at startup or a check cannot run. Only the administrator receives this
+  /// cross-principal signal. Keep owner counts scoped.
+  Future<bool?> retrievalCurrent() async {
+    if (!_readableWorkspacesReady || !_conversationProjectionReady) return null;
+    try {
+      final vectors = _hybridEnabled ? await _vectorsCurrent() : true;
+      if (vectors != true) return vectors;
+      for (final context in _memoryContexts.values.where((context) => context.allowsRead)) {
+        final health = await _probeWorkspaceIndexHealth(context);
+        if (!health.isCurrent(health.canonicalRevision, health.canonicalFingerprint)) return false;
+      }
+      return true;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<bool?> _vectorsCurrent() async {
+    final memory = _memoryVectorSynchronizer;
+    final conversations = _conversationVectorSynchronizer;
+    final evidence = _evidenceVectorSynchronizer;
+    if (memory == null || conversations == null || evidence == null) return null;
+    if (await evidence.missingCount(userId: EvidenceProjection.userId) > 0) return false;
+    for (final context in _memoryContexts.values.where((context) => context.allowsRead)) {
+      if (await memory.missingCount(userId: context.principal) > 0) return false;
+    }
+    for (final principal in await _conversationPrincipals()) {
+      if (await conversations.missingCount(userId: principal) > 0) return false;
+    }
+    return true;
   }
 
   /// Counts current memory chunks without usable vectors, or returns null when hybrid is unavailable.
@@ -984,7 +983,6 @@ class StorageWiring {
     await _taskService.dispose();
     await disposeTurnStateStore();
     for (final context in adminMemoryContexts) {
-      await context.file.dispose();
       await context.corpus.close();
     }
     await closeBackends();
@@ -995,7 +993,7 @@ class StorageWiring {
   }
 
   Future<void> closeBackends() async {
-    await _conversationIndexer?.idle;
+    await idle;
     Object? failure;
     StackTrace? failureStack;
     Future<void> close(Future<void> Function() action) async {
@@ -1009,15 +1007,8 @@ class StorageWiring {
 
     await close(() async => _embeddingProvider?.dispose());
     _embeddingProvider = null;
-    try {
-      _interlock?.beginShutdown();
-    } on Object catch (error, stackTrace) {
-      failure ??= error;
-      failureStack ??= stackTrace;
-    }
     await close(() async => _taskBackend?.close());
     await close(() async => _fileExecutionStore?.close());
-    await close(() async => _interlock?.release());
     if (failure case final error?) Error.throwWithStackTrace(error, failureStack!);
   }
 
@@ -1026,6 +1017,7 @@ class StorageWiring {
     _conversationHybridSearch = null;
     _memoryVectorSynchronizer = null;
     _conversationVectorSynchronizer = null;
+    _evidenceVectorSynchronizer = null;
     final provider = _embeddingProvider;
     _embeddingProvider = null;
     try {
@@ -1121,13 +1113,121 @@ class StorageWiring {
     }
   }
 
-  String get _postgresDatabaseIdentity {
-    final database = config.database;
-    return database.credential ??
-        (database.urlEnvVars.isEmpty ? 'configured PostgreSQL database' : database.urlEnvVars.join(', '));
+  bool get _hybridEnabled => config.search.backend == 'hybrid';
+}
+
+VectorSynchronizer _evidenceSynchronizer(FullTextIndex lexical, VectorIndex vectors, EmbeddingProvider provider) =>
+    VectorSynchronizer(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: provider,
+      sourceLayer: 'evidence',
+    );
+
+/// Reconciles the shared corpus offline without exposing unfiltered hits to the command.
+Future<VectorSynchronizationResult> rebuildEvidenceVectors(
+  DatabaseBackend backend, {
+  required String language,
+  required EmbeddingProvider provider,
+  VectorIndex Function(DatabaseBackend, VectorTable)? vectorIndexFactory,
+}) {
+  final lexical = PostgresFtsIndex(backend, table: PostgresFtsTable.evidenceChunks, language: language);
+  final vectors =
+      vectorIndexFactory?.call(backend, VectorTable.evidenceChunks) ??
+      PostgresVectorIndex(backend, table: VectorTable.evidenceChunks);
+  return _evidenceSynchronizer(lexical, vectors, provider).rebuild(userId: EvidenceProjection.userId);
+}
+
+/// Shared opening boundary for server entry points and offline commands.
+interface class InstallationOpener {
+  const new({this.writerFactory});
+
+  final PostgresInterlock Function(Future<void> Function(PostgresBackend) reconcile)? writerFactory;
+
+  static PostgresInterlock _servingWriter(Future<void> Function(PostgresBackend) recover) =>
+      PostgresInterlock(reconcile: recover);
+
+  /// The caller retains the validated writer until all mutations finish.
+  Future<PostgresBackend> call(
+    DartclawConfig config, {
+    GuardAuditLogger? auditLogger,
+    bool initialize = false,
+    void Function(StorageException)? onFatalLoss,
+  }) => _open(
+    config,
+    installation: _installation(config),
+    initialize: initialize,
+    onFatalLoss: onFatalLoss,
+    auditLogger: auditLogger,
+  );
+
+  /// Manual init may save configuration for an empty pair. Only doctor --fix publishes the marker.
+  Future<void> checkManualSetup(DartclawConfig config) async {
+    final backend = await _open(config);
+    try {
+      await PostgresSchemaGate.checkEmptyNamespace(backend, databaseIdentity: backend.databaseIdentity);
+    } finally {
+      await backend.close();
+    }
   }
 
-  bool get _hybridEnabled => config.search.backend == 'hybrid';
+  /// Keeps inspection and validation in one read-only transaction beside a live owner.
+  Future<T> inspect<T>(DartclawConfig config, Future<T> Function(DatabaseBackend) read) async {
+    final backend = await _open(config);
+    try {
+      return await backend.transaction((tx) async {
+        await tx.execute('SET TRANSACTION READ ONLY');
+        await PostgresSchemaGate.validateCurrent(
+          tx,
+          databaseIdentity: backend.databaseIdentity,
+          installation: _installation(config),
+        );
+        return read(tx);
+      });
+    } finally {
+      await backend.close();
+    }
+  }
+
+  PostgresInstallation _installation(DartclawConfig config) =>
+      PostgresInstallation(Directory(config.server.dataDir), hybrid: config.search.backend == 'hybrid');
+
+  Future<PostgresBackend> _open(
+    DartclawConfig config, {
+    PostgresInstallation? installation,
+    GuardAuditLogger? auditLogger,
+    bool initialize = false,
+    void Function(StorageException)? onFatalLoss,
+  }) {
+    final connection = resolveDatabaseDsn(
+      config.database,
+      credentials: CredentialRegistry(credentials: config.credentials),
+    );
+    return PostgresBackend.open(
+      dsn: connection.dsn,
+      auditLogger: auditLogger,
+      credentialRef: connection.credentialRef,
+      poolSize: config.database.poolSize,
+      writer: installation == null
+          ? null
+          : (writerFactory ?? _servingWriter)((backend) async {
+              await PostgresConversations.reconcileSettlements(backend);
+              await PostgresAttachments(backend).reconcile();
+              await ChannelClaims(backend).reconcile();
+              await ScheduleFires(backend).reconcile();
+              await WorkflowEffects(backend).reconcile();
+              await TaskEffects(backend).reconcile();
+              await KnowledgeImports(
+                backend,
+                MemoryCorpusService(workspaceDir: config.workspaceDir),
+                WikiPageStore(workspaceDir: config.workspaceDir),
+              ).reconcile();
+            }),
+      installation: installation,
+      initialize: initialize,
+      onFatalLoss: onFatalLoss ?? (error) => Logger('StorageWiring').severe(error.message),
+    );
+  }
 }
 
 /// Resolves one configured database reference without opening a connection.

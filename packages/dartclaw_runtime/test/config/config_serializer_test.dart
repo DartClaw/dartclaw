@@ -121,24 +121,17 @@ void main() {
       final security = json['security'] as Map<String, dynamic>;
       final bashStep = security['bashStep'] as Map<String, dynamic>;
       expect(bashStep['envAllowlist'], containsAll(['PATH', 'HOME', 'LANG']));
-      expect(bashStep['extraStripPatterns'], isEmpty);
     });
 
     test('security.bashStep reflects configured overrides', () {
       final config = const DartclawConfig(
-        security: SecurityConfig(
-          bashStep: SecurityBashStepConfig(
-            envAllowlist: ['PATH', 'HOME', 'CUSTOM_ALLOWED'],
-            extraStripPatterns: ['CUSTOM_FLAG'],
-          ),
-        ),
+        security: SecurityConfig(bashStep: SecurityBashStepConfig(envAllowlist: ['PATH', 'HOME', 'CUSTOM_ALLOWED'])),
       );
       final runtime = RuntimeConfig(heartbeatEnabled: true, gitSyncEnabled: true, gitSyncPushEnabled: true);
 
       final json = serializer.toJson(config, runtime: runtime);
       final bashStep = (json['security'] as Map<String, dynamic>)['bashStep'] as Map<String, dynamic>;
       expect(bashStep['envAllowlist'], ['PATH', 'HOME', 'CUSTOM_ALLOWED']);
-      expect(bashStep['extraStripPatterns'], ['CUSTOM_FLAG']);
     });
 
     test('retired andthen section is not serialized', () {
@@ -471,7 +464,7 @@ void main() {
       expect(maintenance['mode'], 'warn');
       expect(maintenance['pruneAfterDays'], 30);
       expect(maintenance['maxSessions'], 500);
-      expect(maintenance['maxDiskMb'], 0);
+      expect(maintenance, isNot(contains('maxDiskMb')));
       expect(maintenance['cronRetentionHours'], 24);
       expect(maintenance['schedule'], '0 3 * * *');
     });
@@ -483,7 +476,6 @@ void main() {
             mode: MaintenanceMode.enforce,
             pruneAfterDays: 7,
             maxSessions: 100,
-            maxDiskMb: 512,
             cronRetentionHours: 48,
             schedule: '0 4 * * *',
           ),
@@ -497,7 +489,7 @@ void main() {
       expect(maintenance['mode'], 'enforce');
       expect(maintenance['pruneAfterDays'], 7);
       expect(maintenance['maxSessions'], 100);
-      expect(maintenance['maxDiskMb'], 512);
+      expect(maintenance, isNot(contains('maxDiskMb')));
       expect(maintenance['cronRetentionHours'], 48);
       expect(maintenance['schedule'], '0 4 * * *');
     });
@@ -573,7 +565,7 @@ void main() {
                 ),
                 webhookPath: '/integrations/googlechat',
                 botUser: 'users/123',
-                quoteReplyMode: QuoteReplyMode.native,
+                quoteReplyMode: QuoteReplyMode.sender,
                 typingIndicatorMode: TypingIndicatorMode.disabled,
                 dmAccess: DmAccessMode.allowlist,
                 dmAllowlist: [GroupEntry(id: 'spaces/AAA/users/1')],
@@ -597,7 +589,7 @@ void main() {
       expect(googleChat['audience'], {'type': 'app-url', 'value': 'https://example.com/integrations/googlechat'});
       expect(googleChat['webhookPath'], '/integrations/googlechat');
       expect(googleChat['botUser'], 'users/123');
-      expect(googleChat['quoteReplyMode'], 'native');
+      expect(googleChat['quoteReplyMode'], 'sender');
       expect(googleChat['typingIndicator'], 'disabled');
       expect(googleChat['dmAccess'], 'allowlist');
       expect(googleChat['dmAllowlist'], ['spaces/AAA/users/1']);

@@ -45,9 +45,11 @@ void main() {
       expect(html, contains('data-inbox-filter="$filter"'));
       expect(html, contains('data-inbox-count="$filter"'));
     }
-    for (final group in ['none', 'project', 'status']) {
+    for (final group in ['none', 'status']) {
       expect(html, contains('data-inbox-group="$group"'));
     }
+    // Project chats have their own section, so grouping sees only chats without a project.
+    expect(html, isNot(contains('data-inbox-group="project"')));
     expect(html, contains('data-inbox-select-toggle'));
     // `data-inbox-select-mode` is the rail body's state attribute, written by
     // the controller. Markup carrying it too made every click inside the rail match

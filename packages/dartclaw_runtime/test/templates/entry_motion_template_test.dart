@@ -12,7 +12,6 @@ const _entryMotionTemplates = {
   'chat.html',
   'components.html',
   'health_dashboard.html',
-  'improvements.html',
   'kg_timeline.html',
   'knowledge_hub.html',
   'memory_dashboard.html',

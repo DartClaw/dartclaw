@@ -159,23 +159,7 @@ class TaskReviewTool extends ContextualMcpTool {
       return toolError('invalid_request', 'feedback is only accepted when action is push_back');
     }
 
-    final refusal = await _refuseChatCaller(
-      turn,
-      'review a task',
-      guard: taskReviewGuard,
-      tool: 'task_$action',
-      delegatedReason: '$_delegatedTurnRefusal (task $taskId)',
-      auditLogger: _auditLogger,
-      admit: (channel, sender) => admitTaskReview(
-        taskId,
-        action,
-        isAdmin: _isAdmin,
-        auditLogger: _auditLogger,
-        hook: 'tool',
-        channelType: channel,
-        senderId: sender,
-      ),
-    );
+    final refusal = await _refuseChatCaller(turn, taskId, action);
     if (refusal != null) return refusal;
 
     final result = await _reviews.review(
@@ -213,6 +197,38 @@ class TaskReviewTool extends ContextualMcpTool {
       ReviewInvalidRequest(:final message) => toolError('invalid_request', message),
       ReviewActionFailed(:final message) => toolError('action_failed', message),
     };
+  }
+
+  /// Refuses a delegated turn, which acts for a requester but is never a live chat message, and a chat turn whose
+  /// sender is not an admin. A web turn and a caller with no turn are not chat callers and pass untouched; the
+  /// sender is the host's record of the calling turn, never an argument.
+  Future<ToolResult?> _refuseChatCaller(TurnProvenance? turn, String taskId, String action) async {
+    if (turn == null) return null;
+    if (turn.delegated) {
+      await auditRefusal(
+        _auditLogger,
+        guard: taskReviewGuard,
+        hook: 'tool',
+        tool: 'task_$action',
+        reason: 'delegated work never stands in for a human (task $taskId)',
+        channel: turn.channelType,
+        senderId: turn.senderId,
+      );
+      return toolError('needs_chat_turn', 'A task or workflow step cannot review a task; ask in chat');
+    }
+    final channel = turn.channelType;
+    if (channel == null) return null;
+    final admitted = await admitTaskReview(
+      taskId,
+      action,
+      isAdmin: _isAdmin,
+      auditLogger: _auditLogger,
+      hook: 'tool',
+      channelType: channel,
+      senderId: turn.senderId,
+    );
+    if (admitted) return null;
+    return toolError('not_admin', 'Only admin senders can review a task from chat (governance.admin_senders)');
   }
 }
 
@@ -315,292 +331,9 @@ class ReviewListTool extends ContextualMcpTool {
   }
 }
 
-/// MCP tool that binds an explicit channel thread to a task.
-///
-/// The twin of the admin-only `/bind` command: a chat turn binds only as an admin sender, and a refusal is audited
-/// as the command's is. A delegated turn never binds; web and turn-less callers are not gated.
-class TaskBindTool extends ContextualMcpTool {
-  new({
-    required TaskService tasks,
-    required ThreadBindingStore? bindings,
-    required ChannelManager? channels,
-    required bool Function(String senderId) isAdmin,
-    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
-    GuardAuditLogger? auditLogger,
-  }) : _tasks = tasks,
-       _bindings = bindings,
-       _channels = channels,
-       _isAdmin = isAdmin,
-       _authority = authority,
-       _auditLogger = auditLogger;
-
-  final TaskService _tasks;
-  final ThreadBindingStore? _bindings;
-  final ChannelManager? _channels;
-  final bool Function(String senderId) _isAdmin;
-  final ChannelWorkAuthority _authority;
-  final GuardAuditLogger? _auditLogger;
-
-  @override
-  String get name => 'task_bind';
-
-  @override
-  String get description =>
-      'Associate a named channel thread with a task. Replies stay in the channel conversation and include the task '
-      'ID as context. Name the thread explicitly.';
-
-  /// The registered channel types that declare a thread capability, read at each use: a channel registers
-  /// after the tool does, and one that declares none has no thread identity to bind.
-  List<String> get _threadingChannelTypes => {
-    for (final channel in _channels?.channels ?? const <Channel>[])
-      if (channel.threadedNotifications != null) channel.type.name,
-  }.toList(growable: false);
-
-  @override
-  Map<String, dynamic> get inputSchema {
-    final threading = _threadingChannelTypes;
-    return toolSchema(
-      {
-        'task_id': {'type': 'string', 'description': 'Full task ID.'},
-        // An empty `enum` is not a valid schema, so a deployment with no threading channel advertises none
-        // and `call` refuses every channel type instead.
-        'channel_type': {'type': 'string', if (threading.isNotEmpty) 'enum': threading},
-        'thread_id': {'type': 'string', 'description': 'Channel-assigned thread identifier.'},
-      },
-      const ['task_id', 'channel_type', 'thread_id'],
-    );
-  }
-
-  @override
-  McpToolAccess get access => McpToolAccess.write;
-
-  @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
-    if (refusesUnattributedWorkControl(context)) return noWorkReadScope;
-    return _bind(args, context.turn);
-  }
-
-  Future<ToolResult> _bind(Map<String, dynamic> args, TurnProvenance? turn) async {
-    final invalid = validateToolArguments(inputSchema, args);
-    if (invalid != null) return invalid;
-
-    final bindings = _bindings;
-    if (bindings == null) return _bindingStoreAbsent();
-
-    final refusal = await _refuseChatCaller(
-      turn,
-      'bind a task',
-      guard: reservedCommandGuard,
-      tool: name,
-      auditLogger: _auditLogger,
-      admit: _admitBindingCommand(name, isAdmin: _isAdmin, auditLogger: _auditLogger),
-    );
-    if (refusal != null) return refusal;
-
-    final taskId = args['task_id'] as String;
-    final channelType = args['channel_type'] as String;
-    final threadId = args['thread_id'] as String;
-    if (!_threadingChannelTypes.contains(channelType)) {
-      return toolError('invalid_request', 'channel_type $channelType carries no thread identity to bind');
-    }
-
-    final task = await _tasks.get(taskId);
-    final caller = turn?.channelType == null ? null : mcpCallerOrigin(turn);
-    if (task == null ||
-        (caller != null &&
-            (caller.channelType != channelType ||
-                caller.threadId != threadId ||
-                !await _authority.allowsTask(_tasks, task, caller)))) {
-      return _taskMissing(taskId);
-    }
-    final now = DateTime.now();
-    final (:status, :existing) = await bindings.bindTask(
-      ThreadBinding.task(
-        channelType: channelType,
-        threadId: threadId,
-        taskId: taskId,
-        createdAt: now,
-        lastActivity: now,
-      ),
-      _tasks,
-    );
-    if (status == null) return _taskMissing(taskId);
-    if (status.terminal) {
-      return toolError('terminal_task', 'Task $taskId is ${status.name} and can no longer be bound', {
-        'task_id': taskId,
-        'status': status.name,
-      });
-    }
-    if (existing != null) {
-      if (caller != null && (existing.kind != ThreadBindingKind.task || existing.targetId != taskId)) {
-        return toolError('thread_conflict', 'Thread is already bound');
-      }
-      if (existing.kind == ThreadBindingKind.run) {
-        return toolError('thread_conflict', 'Thread is held by workflow run ${existing.targetId}', {
-          'bound_run_id': existing.targetId,
-          'channel_type': channelType,
-          'thread_id': threadId,
-        });
-      }
-      if (existing.targetId != taskId) {
-        return toolError('thread_conflict', 'Thread is already bound to task ${existing.targetId}', {
-          'bound_task_id': existing.targetId,
-          'channel_type': channelType,
-          'thread_id': threadId,
-        });
-      }
-      return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': false});
-    }
-    return toolJson({'task_id': taskId, 'channel_type': channelType, 'thread_id': threadId, 'created': true});
-  }
-}
-
-/// MCP tool that removes every thread binding for a task.
-///
-/// The twin of the admin-only `/unbind` command, gated as [TaskBindTool] is.
-class TaskUnbindTool extends ContextualMcpTool {
-  new({
-    TaskService? tasks,
-    required ThreadBindingStore? bindings,
-    required bool Function(String senderId) isAdmin,
-    ChannelWorkAuthority authority = const ChannelWorkAuthority.unavailable(),
-    GuardAuditLogger? auditLogger,
-  }) : _tasks = tasks,
-       _bindings = bindings,
-       _isAdmin = isAdmin,
-       _authority = authority,
-       _auditLogger = auditLogger;
-
-  final TaskService? _tasks;
-  final ThreadBindingStore? _bindings;
-  final bool Function(String senderId) _isAdmin;
-  final ChannelWorkAuthority _authority;
-  final GuardAuditLogger? _auditLogger;
-
-  @override
-  String get name => 'task_unbind';
-
-  @override
-  String get description => 'Remove every channel thread binding for a task.';
-
-  @override
-  Map<String, dynamic> get inputSchema => toolSchema(
-    {
-      'task_id': {'type': 'string', 'description': 'Full task ID.'},
-    },
-    const ['task_id'],
-  );
-
-  @override
-  McpToolAccess get access => McpToolAccess.write;
-
-  @override
-  Future<ToolResult> callWithContext(Map<String, dynamic> args, McpCallerContext context) async {
-    if (refusesUnattributedWorkControl(context)) return noWorkReadScope;
-    return _unbind(args, context.turn);
-  }
-
-  Future<ToolResult> _unbind(Map<String, dynamic> args, TurnProvenance? turn) async {
-    final invalid = validateToolArguments(inputSchema, args);
-    if (invalid != null) return invalid;
-
-    final bindings = _bindings;
-    if (bindings == null) return _bindingStoreAbsent();
-
-    final refusal = await _refuseChatCaller(
-      turn,
-      'unbind a task',
-      guard: reservedCommandGuard,
-      tool: name,
-      auditLogger: _auditLogger,
-      admit: _admitBindingCommand(name, isAdmin: _isAdmin, auditLogger: _auditLogger),
-    );
-    if (refusal != null) return refusal;
-
-    final taskId = args['task_id'] as String;
-    final List<ThreadBinding>? removed;
-    if (turn?.channelType != null) {
-      final tasks = _tasks;
-      if (tasks == null) return _taskMissing(taskId);
-      final task = await tasks.get(taskId);
-      final caller = mcpCallerOrigin(turn);
-      if (task == null || !await _authority.allowsTask(tasks, task, caller)) return _taskMissing(taskId);
-      removed = await bindings.deleteTaskBindingsIfAllowed(
-        taskId,
-        (binding) => binding.channelType == caller.channelType && binding.threadId == caller.threadId,
-      );
-      if (removed == null) return _taskMissing(taskId);
-    } else {
-      removed = await bindings.deleteByTaskId(taskId);
-    }
-    return toolJson({'task_id': taskId, 'removed': removed.length});
-  }
-}
-
-ToolResult _taskMissing(String id) => toolError('not_found', 'No task with ID $id', {'task_id': id});
-
 Map<String, Object?> _taskSummary(Task task) => {
   'task_id': task.id,
   'title': task.title,
   'status': task.status.name,
   'created_at': task.createdAt.toUtc().toIso8601String(),
 };
-
-/// Refuses [what] to a delegated turn, which acts for a requester but is never a live chat message, and to a
-/// chat turn [admit] rejects. A web turn and a caller with no turn are not chat callers and pass untouched; the
-/// sender is the host's record of the calling turn, never an argument.
-///
-/// A delegated refusal is audited here, through [auditRefusal] under the concern's [guard] and [tool], because no
-/// [admit] step runs for it; [admit] audits the refusals it makes itself. [delegatedReason] is that entry's reason,
-/// so a caller whose other entries name a task names it here too.
-Future<ToolResult?> _refuseChatCaller(
-  TurnProvenance? turn,
-  String what, {
-  required String guard,
-  required String tool,
-  required GuardAuditLogger? auditLogger,
-  String delegatedReason = _delegatedTurnRefusal,
-  required Future<bool> Function(String channel, String? senderId) admit,
-}) async {
-  if (turn == null) return null;
-  if (turn.delegated) {
-    await auditRefusal(
-      auditLogger,
-      guard: guard,
-      hook: 'tool',
-      tool: tool,
-      reason: delegatedReason,
-      channel: turn.channelType,
-      senderId: turn.senderId,
-    );
-    return toolError('needs_chat_turn', 'A task or workflow step cannot $what; ask in chat');
-  }
-  final channel = turn.channelType;
-  if (channel == null || await admit(channel, turn.senderId)) return null;
-  return toolError('not_admin', 'Only admin senders can $what from chat (governance.admin_senders)');
-}
-
-const _delegatedTurnRefusal = 'delegated work never stands in for a human';
-
-/// The admit step of the binding tools: an admin sender, or a refusal audited as `/bind` and `/unbind` audit theirs.
-Future<bool> Function(String channel, String? senderId) _admitBindingCommand(
-  String tool, {
-  required bool Function(String senderId) isAdmin,
-  required GuardAuditLogger? auditLogger,
-}) => (channel, senderId) async {
-  // A chat turn naming no sender is an admin only where every sender is, as for the other gates.
-  if (senderId?.isNotEmpty == true && isAdmin(senderId!)) return true;
-  await auditRefusal(
-    auditLogger,
-    guard: reservedCommandGuard,
-    hook: 'tool',
-    tool: tool,
-    reason: adminOnlyRefusal,
-    channel: channel,
-    senderId: senderId,
-  );
-  return false;
-};
-
-ToolResult _bindingStoreAbsent() =>
-    toolError('thread_binding_not_enabled', 'Thread binding is not enabled on this deployment');

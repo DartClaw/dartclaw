@@ -29,21 +29,17 @@ unset JAVA_HOME
 if [ -n "${DARTCLAW_CHANNELS_DATA_DIR:-}" ]; then
   DATA_DIR="${DARTCLAW_CHANNELS_DATA_DIR}"
   mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/dartclaw.yaml" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
   trap profile_postgres_stop EXIT
 else
   DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dartclaw-channels-XXXXXX")"
   trap 'profile_postgres_stop; rm -rf "${DATA_DIR}"' EXIT
-  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
 fi
 
 CONFIG="${DATA_DIR}/dartclaw.yaml"
-chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
+profile_postgres_start
+profile_install "${SEED_DIR}" "${DATA_DIR}"
 mkdir -p "${DATA_DIR}/workflows/custom"
 cp "${SCRIPT_DIR}/../shared-workflows/approval-demo.yaml" "${DATA_DIR}/workflows/custom/"
-profile_postgres_start
 
 cd "${DATA_DIR}"
 

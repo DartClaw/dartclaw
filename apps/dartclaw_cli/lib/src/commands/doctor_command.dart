@@ -29,7 +29,7 @@ class DoctorCommand extends Command<void> {
        _capabilities = platformCapabilities ?? PlatformCapabilities(environment: environment),
        _environment = environment ?? Platform.environment {
     argParser.addFlag('json', negatable: false, help: 'Print one JSON diagnostic report.');
-    argParser.addFlag('fix', negatable: false, help: 'Create missing workspace, sessions and logs directories.');
+    argParser.addFlag('fix', negatable: false, help: 'Create missing workspace and logs directories.');
   }
 
   @override
@@ -48,9 +48,10 @@ class DoctorCommand extends Command<void> {
       environment: _environment,
       repairDatabase: repairDatabase,
     );
-    var report = await diagnose();
+    final fix = argResults!.flag('fix');
+    var report = await diagnose(repairDatabase: fix);
     final repaired = <String>[];
-    if (argResults!.flag('fix')) {
+    if (fix && report.rows.any((row) => row.id == 'database.schema' && row.status == DiagnosticStatus.pass)) {
       if (report.missingDirectories.isNotEmpty) {
         for (final path in report.missingDirectories) {
           try {
@@ -61,7 +62,7 @@ class DoctorCommand extends Command<void> {
           }
         }
       }
-      report = await diagnose(repairDatabase: true);
+      report = await diagnose();
     }
     final fixed =
         repaired.isNotEmpty &&

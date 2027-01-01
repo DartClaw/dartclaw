@@ -74,7 +74,7 @@ Steps are numbered imperative sentences. Each step describes a single action:
 - Wait/observe: `Wait for the streaming response to complete (SSE stream closes)`
 
 Optional setup steps may use local shell commands when deterministic profile preparation is needed:
-- Shell setup: `Overwrite the running governance profile's kv.json (in its data dir, not the tracked seed) with the current UTC date key seeded to 8000 tokens used`
+- Shell setup: `Seed the current UTC date key to 8000 tokens used in the governance profile's database (profile_seed_tool --kv)`
 - Timing check: `Measure how long the 6th request takes before the server responds`
 
 Use `@ref` notation (e.g., `@e1`, `@e5`) when a prior snapshot has identified interactive elements by reference. This makes steps more robust — the runner can use the ref directly without re-discovering the element.

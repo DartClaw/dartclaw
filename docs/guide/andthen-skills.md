@@ -35,7 +35,7 @@ DartClaw's own skills come from the `dartclaw` plugin. The DartClaw repository i
 
 - `dartclaw:discover-andthen-plan` reads the plan or story `implement-plan` is given.
 - `dartclaw:merge-resolve` resolves a merge conflict when a workflow turns on [`gitStrategy.merge_resolve`](workflows.md#agent-resolved-merge-conflicts-merge_resolve). DartClaw starts it itself, so no step names it.
-- `dartclaw:propose-improvements` finds the patterns for the [`propose-improvements`](workflows.md#propose-improvements--improvement-proposals) starting point.
+- `dartclaw:propose-improvements` finds the patterns for the [`propose-improvements`](workflows.md#propose-improvements--fix-recurring-mistakes) starting point.
 - `dartclaw:workflow` [writes and updates your own workflows](workflows.md#write-and-update-your-own-workflow-with-the-skill). You call it yourself in Claude Code or Codex, and no workflow names it.
 
 ### Install
@@ -105,6 +105,11 @@ To see the same text without starting a run, use [`dartclaw workflow validate <f
 - **Claude Code without user settings.** `inherit_user_settings: false` on a Claude provider hides user plugins, so a run that uses a `dartclaw:` skill there fails before its first step. That holds even when the project's own `.claude/settings.json` enables the plugin. Set `inherit_user_settings: true`.
 - **Codex with an isolated home.** `use_system_codex_home: false` on a Codex provider without a stored subscription hides user plugins too, and the run fails the same way. Set `use_system_codex_home: true`.
 - **ACP agents.** DartClaw reads plugins only from Claude Code and Codex, so a `dartclaw:` skill on an ACP provider is refused before the first step.
+
+In a project repository, DartClaw hides these entries through `.git/info/exclude`. It leaves the exclude file of a named
+agent's workspace alone, so if you keep that workspace in git, the `dartclaw-*` entries show as untracked; add them to
+its `.gitignore`. When `.claude`, `.agents` or their `skills` directory is a symlink, DartClaw logs a warning and does not
+write through it.
 
 ## Diagnostics
 

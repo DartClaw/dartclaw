@@ -83,6 +83,7 @@ Future<void> _proveEvidenceResearch({
     'url': url(id),
     'author': author,
     'provenance': 'third-party',
+    'sourceTime': '2026-11-01T10:00:00.000Z',
   };
 
   Future<List<Map<String, dynamic>>> expectResearch(String name, List<String> visible) async {

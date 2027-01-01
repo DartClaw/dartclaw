@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/config/runtime_toggle_applier.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -17,28 +18,6 @@ void main() {
 
   setUp(() {
     runtimeConfig = RuntimeConfig(heartbeatEnabled: true, gitSyncEnabled: false, gitSyncPushEnabled: true);
-  });
-
-  group('GET /api/settings/runtime', () {
-    test('returns current runtime state', () async {
-      final client = ApiRouteTestClient(
-        configRoutes(
-          runtimeConfig: runtimeConfig,
-          heartbeatIntervalMinutes: 15,
-          scheduledJobs: [
-            {'name': 'daily-report', 'status': 'active', 'schedule': '0 9 * * *'},
-          ],
-        ).call,
-      );
-
-      final body = await client.expectJsonObject('GET', '/api/settings/runtime');
-      expect(body['heartbeat']['enabled'], isTrue);
-      expect(body['heartbeat']['intervalMinutes'], 15);
-      expect(body['gitSync']['enabled'], isFalse);
-      expect(body['gitSync']['pushEnabled'], isTrue);
-      expect(body['jobs'], hasLength(1));
-      expect((body['jobs'] as List).first['name'], 'daily-report');
-    });
   });
 
   group('POST /api/settings/heartbeat/toggle', () {
@@ -61,53 +40,6 @@ void main() {
 
       // Falls through to 404 since heartbeat is null
       expect(response.statusCode, 404);
-    });
-  });
-
-  group('POST /api/settings/git-sync/toggle', () {
-    test('returns 404 when git sync not configured', () async {
-      final client = ApiRouteTestClient(configRoutes(runtimeConfig: runtimeConfig).call);
-
-      await client.expectResponse('POST', '/api/settings/git-sync/toggle', json: {'enabled': true}, status: 404);
-    });
-  });
-
-  group('POST /api/scheduling/jobs/<name>/toggle', () {
-    test('returns 404 when schedule service not configured', () async {
-      final client = ApiRouteTestClient(
-        configRoutes(
-          runtimeConfig: runtimeConfig,
-          scheduledJobs: [
-            {'name': 'test-job', 'status': 'active'},
-          ],
-        ).call,
-      );
-
-      await client.expectResponse(
-        'POST',
-        '/api/scheduling/jobs/test-job/toggle',
-        json: {'status': 'paused'},
-        status: 404,
-      );
-    });
-
-    test('returns 404 NOT_AVAILABLE for unknown job when service unconfigured', () async {
-      final client = ApiRouteTestClient(
-        configRoutes(
-          runtimeConfig: runtimeConfig,
-          scheduledJobs: [
-            {'name': 'test-job', 'status': 'active'},
-          ],
-        ).call,
-      );
-
-      final body = await client.expectJsonObject(
-        'POST',
-        '/api/scheduling/jobs/nonexistent/toggle',
-        json: {'status': 'paused'},
-        status: 404,
-      );
-      expect((body['error'] as Map)['code'], 'NOT_AVAILABLE');
     });
   });
 
@@ -291,26 +223,21 @@ void main() {
 
       expect(enabled['enabled'], isTrue);
       expect(service.isJobPaused(heartbeatJobId), isFalse);
-      final runtime = await client.expectJsonObject('GET', '/api/settings/runtime');
-      expect(runtime['heartbeat']['enabled'], isTrue);
+      expect(runtimeConfig.heartbeatEnabled, isTrue);
     });
 
-    test('a boot-disabled git sync is started by the toggle and stopped again', () async {
+    test('a boot-disabled git sync is started by the applier and stopped again', () {
       service.pauseJob(workspaceGitSyncJobId);
       runtimeConfig.gitSyncEnabled = false;
-      final client = ApiRouteTestClient(
-        configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, gitSync: gitSync).call,
-      );
+      final applier = RuntimeToggleApplier(runtimeConfig: runtimeConfig, scheduleService: service, gitSync: gitSync);
 
-      final enabled = await client.expectJsonObject('POST', '/api/settings/git-sync/toggle', json: {'enabled': true});
-      expect(enabled['enabled'], isTrue);
+      applier.setGitSyncEnabled(true);
       expect(service.isJobPaused(workspaceGitSyncJobId), isFalse);
+      expect(runtimeConfig.gitSyncEnabled, isTrue);
 
-      final disabled = await client.expectJsonObject('POST', '/api/settings/git-sync/toggle', json: {'enabled': false});
-      expect(disabled['enabled'], isFalse);
+      applier.setGitSyncEnabled(false);
       expect(service.isJobPaused(workspaceGitSyncJobId), isTrue);
-      final runtime = await client.expectJsonObject('GET', '/api/settings/runtime');
-      expect(runtime['gitSync']['enabled'], isFalse);
+      expect(runtimeConfig.gitSyncEnabled, isFalse);
     });
 
     test('a disabled git-sync job performs no git invocation when its interval elapses', () async {
@@ -322,17 +249,6 @@ void main() {
       service.resumeJob(workspaceGitSyncJobId);
       await service.executeJobForTesting(gitSyncJob);
       expect(gitInvocations.map((invocation) => invocation.take(2).join(' ')), contains('git status'));
-    });
-
-    test('push_enabled still hot-applies through the toggle', () async {
-      final client = ApiRouteTestClient(
-        configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, gitSync: gitSync).call,
-      );
-
-      final body = await client.expectJsonObject('POST', '/api/settings/git-sync/toggle', json: {'pushEnabled': false});
-
-      expect(body['pushEnabled'], isFalse);
-      expect(gitSync.pushEnabled, isFalse);
     });
   });
 
@@ -354,27 +270,13 @@ void main() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     });
 
-    test('every toggle refuses an oversized streamed body without buffering it', () async {
-      final router = configRoutes(
-        runtimeConfig: runtimeConfig,
-        scheduleService: service,
-        gitSync: WorkspaceGitSync(
-          workspaceDir: tempDir.path,
-          commandRunner: RecordingGitRunner(responder: (call) => null).run,
-        ),
-        scheduledJobs: [
-          {'name': 'daily-report', 'status': 'active'},
-        ],
-      );
+    test('the toggle refuses an oversized streamed body without buffering it', () async {
+      final router = configRoutes(runtimeConfig: runtimeConfig, scheduleService: service);
 
-      for (final path in const [
-        '/api/settings/heartbeat/toggle',
-        '/api/settings/git-sync/toggle',
-        '/api/scheduling/jobs/daily-report/toggle',
-      ]) {
+      for (final path in const ['/api/settings/heartbeat/toggle']) {
         var chunksRead = 0;
         final chunks = <List<int>>[
-          utf8.encode('enabled=false&status=paused&pad='),
+          utf8.encode('enabled=false&pad='),
           for (var i = 0; i < 4; i++) utf8.encode('x' * (128 * 1024)),
         ];
         final response = await router.call(
@@ -396,7 +298,6 @@ void main() {
 
       expect(runtimeConfig.heartbeatEnabled, isTrue);
       expect(service.isJobPaused(heartbeatJobId), isFalse);
-      expect(service.isJobPaused('daily-report'), isFalse);
     });
 
     test('a body that is not UTF-8 is refused instead of throwing out of the handler', () async {
@@ -447,7 +348,7 @@ void main() {
     });
   });
 
-  group('one applier behind the toggle and PATCH /api/config', () {
+  group('the heartbeat toggle and PATCH /api/config', () {
     late Directory tempDir;
     late String configPath;
     late String dataDir;
@@ -487,22 +388,16 @@ void main() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     });
 
-    test('both surfaces reach the same runtime state for all three switches, and only the PATCH persists', () async {
+    test('both reach the same heartbeat state, PATCH also applies git sync, and only the PATCH persists', () async {
       final toggle = newSurface();
       final toggleClient = ApiRouteTestClient(
-        configRoutes(runtimeConfig: toggle.runtime, scheduleService: toggle.service, gitSync: toggle.gitSync).call,
+        configRoutes(runtimeConfig: toggle.runtime, scheduleService: toggle.service).call,
       );
 
       await toggleClient.expectResponse(
         'POST',
         '/api/settings/heartbeat/toggle',
         json: {'enabled': false},
-        status: 200,
-      );
-      await toggleClient.expectResponse(
-        'POST',
-        '/api/settings/git-sync/toggle',
-        json: {'enabled': false, 'pushEnabled': false},
         status: 200,
       );
       final yamlAfterToggle = File(configPath).readAsStringSync();
@@ -540,98 +435,21 @@ void main() {
       );
       await pumpEventQueue();
 
-      expect(patch.runtime.toJson(), toggle.runtime.toJson());
-      expect(patch.service.isJobPaused(heartbeatJobId), toggle.service.isJobPaused(heartbeatJobId));
-      expect(patch.service.isJobPaused(workspaceGitSyncJobId), toggle.service.isJobPaused(workspaceGitSyncJobId));
-      expect(patch.gitSync.pushEnabled, toggle.gitSync.pushEnabled);
+      for (final surface in [toggle, patch]) {
+        expect(surface.runtime.heartbeatEnabled, isFalse);
+        expect(surface.service.isJobPaused(heartbeatJobId), isTrue);
+      }
+      expect(patch.runtime.gitSyncEnabled, isFalse);
+      expect(patch.service.isJobPaused(workspaceGitSyncJobId), isTrue);
+      expect(patch.runtime.gitSyncPushEnabled, isFalse);
+      expect(patch.gitSync.pushEnabled, isFalse);
 
-      expect(toggle.runtime.toJson(), {
-        'heartbeat': {'enabled': false},
-        'gitSync': {'enabled': false, 'pushEnabled': false},
-      });
-      expect(toggle.service.isJobPaused(heartbeatJobId), isTrue);
-      expect(toggle.service.isJobPaused(workspaceGitSyncJobId), isTrue);
-      expect(toggle.gitSync.pushEnabled, isFalse);
-
-      // The toggles are ephemeral by contract; only the PATCH writes the config file.
+      // The toggle is ephemeral by contract; only the PATCH writes the config file.
       expect(yamlAfterToggle, originalYaml);
       expect(File(configPath).readAsStringSync(), isNot(originalYaml));
       // Live-tier: even the persistent surface applies them now rather than deferring to a restart.
       expect(File(p.join(dataDir, 'restart.pending')).existsSync(), isFalse);
       patch.service.stop();
-    });
-  });
-
-  group('job pause/resume via ScheduleService', () {
-    test('reports and toggles the loaded job by configured id', () async {
-      final job = {'id': 'report', 'name': 'Morning report', 'prompt': 'Summarize', 'schedule': '0 9 * * *'};
-      final service = ScheduleService(
-        turns: FakeTurnManager(),
-        sessions: _FakeSessionService(),
-        jobs: [ScheduledJob.fromConfig(job)],
-      )..start();
-      addTearDown(service.stop);
-      final client = ApiRouteTestClient(
-        configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, scheduledJobs: [job]).call,
-      );
-      service.pauseJob('report');
-      final settings = await client.expectJsonObject('GET', '/api/settings/runtime');
-      expect(settings['jobs'], [
-        {'name': 'report', 'status': 'paused', 'schedule': '0 9 * * *'},
-      ]);
-      await client.expectResponse(
-        'POST',
-        '/api/scheduling/jobs/report/toggle',
-        json: {'status': 'active'},
-        status: 200,
-      );
-      expect(service.isJobPaused('report'), isFalse);
-    });
-
-    test('pause/resume toggle updates service state', () async {
-      final service = ScheduleService(turns: FakeTurnManager(), sessions: _FakeSessionService(), jobs: []);
-      final jobs = <Map<String, dynamic>>[
-        {'name': 'daily-report', 'status': 'active', 'schedule': '0 9 * * *'},
-      ];
-      final client = ApiRouteTestClient(
-        configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, scheduledJobs: jobs).call,
-      );
-
-      await client.expectResponse(
-        'POST',
-        '/api/scheduling/jobs/daily-report/toggle',
-        json: {'status': 'paused'},
-        status: 200,
-      );
-      expect(service.isJobPaused('daily-report'), isTrue);
-      expect(jobs.first['status'], 'paused');
-
-      await client.expectResponse(
-        'POST',
-        '/api/scheduling/jobs/daily-report/toggle',
-        json: {'status': 'active'},
-        status: 200,
-      );
-      expect(service.isJobPaused('daily-report'), isFalse);
-      expect(jobs.first['status'], 'active');
-    });
-
-    test('job toggle accepts form-encoded body', () async {
-      final service = ScheduleService(turns: FakeTurnManager(), sessions: _FakeSessionService(), jobs: []);
-      final jobs = <Map<String, dynamic>>[
-        {'name': 'nightly-sync', 'status': 'active'},
-      ];
-      final router = configRoutes(runtimeConfig: runtimeConfig, scheduleService: service, scheduledJobs: jobs);
-
-      final request = Request(
-        'POST',
-        Uri.parse('http://localhost/api/scheduling/jobs/nightly-sync/toggle'),
-        body: 'status=paused',
-      );
-      final response = await router.call(request);
-
-      expect(response.statusCode, 200);
-      expect(service.isJobPaused('nightly-sync'), isTrue);
     });
   });
 }

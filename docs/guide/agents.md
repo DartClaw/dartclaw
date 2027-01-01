@@ -111,9 +111,9 @@ Each entry under `agent.agents.<id>` supports:
 
 **Tools default behavior**: The built-in `search` agent defaults to the canonical allowlist `[web_search, web_fetch]`. Other agents default to an empty list. Empty or absent `tools` means no sandbox allowlist is enforced, so all tools remain available except explicit denies. A startup warning calls out this fail-open posture.
 
-Prefer canonical names because they are portable across mapped providers: `shell`, `file_read`, `file_write`, `file_edit`, `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, `improvement_signals`, `task_bind`, and `task_unbind`. Existing provider-native spellings such as `Bash`, `Read`, `WebFetch`, and `WebSearch` continue to work and are normalized at startup. Claude's `Grep` and `Glob` evaluate as `file_read`, so allowing `file_read` admits them and denying it withholds them. Unmapped tools keep their exact provider-native spelling; for example Claude `TodoWrite` evaluates under the `claude:TodoWrite` canonical fallback. DartClaw's own MCP fetch, configured search, memory, and task tools map by exact server/tool identity to their semantic canonical. A deny for `mcp_call` also blocks these remapped own-MCP calls, while allowing `mcp_call` alone does not grant them.
+Prefer canonical names because they are portable across mapped providers: `shell`, `file_read`, `file_write`, `file_edit`, `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, and `improvement_signals`. Existing provider-native spellings such as `Bash`, `Read`, `WebFetch`, and `WebSearch` continue to work and are normalized at startup. Claude's `Grep` and `Glob` evaluate as `file_read`, and its `Monitor` and `PowerShell` as `shell`, so allowing the canonical name admits them and denying it withholds them. An entry spelled `Monitor` or `PowerShell` therefore covers `Bash` too. Unmapped tools keep their exact provider-native spelling; for example Claude `TodoWrite` evaluates under the `claude:TodoWrite` canonical fallback. DartClaw's own MCP fetch, configured search, memory, and task tools map by exact server/tool identity to their semantic canonical. A deny for `mcp_call` also blocks these remapped own-MCP calls, while allowing `mcp_call` alone does not grant them.
 
-Each logical-agent conversation uses a worker matching its configured provider and security profile, never the caller's busy primary lane. An omitted provider inherits `agent.provider`; an omitted profile uses an ACP provider's declared `container_profile` when present, otherwise `workspace`. An ACP provider runs on the host only, so on a container-enabled deployment give the agent `execution: host` — a resolved container policy is refused before the turn starts rather than weakened. The built-in `search` agent explicitly requests `restricted`. If that profile is unavailable, the turn fails closed; select `workspace` explicitly only when host access is acceptable. Configure capacity with `providers.<id>.pool_size`. If no matching worker can be acquired or spawned, the tool returns an inline error naming the unavailable provider/profile and capacity setting. Successful logical-agent sessions are retained for diagnostics and ordinary maintenance, but hidden from normal session and sidebar lists. A failed or content-blocked first turn is archived because no handle was returned to the caller.
+Each logical-agent conversation uses a worker matching its configured provider and security profile, never the caller's busy primary lane. An omitted provider inherits `agent.provider`; an omitted profile is `workspace`. An ACP provider runs on the host only, so on a container-enabled deployment give the agent `execution: host` — a resolved container policy is refused before the turn starts rather than weakened. The built-in `search` agent explicitly requests `restricted`. If that profile is unavailable, the turn fails closed; select `workspace` explicitly only when host access is acceptable. Configure capacity with `providers.<id>.pool_size`. If no matching worker can be acquired or spawned, the tool returns an inline error naming the unavailable provider/profile and capacity setting. Successful logical-agent sessions are retained for diagnostics and ordinary maintenance, but hidden from normal session and sidebar lists. A failed or content-blocked first turn is archived because no handle was returned to the caller.
 
 Every named agent has one host-managed home at `data_dir/agents/<id>/` and a workspace at
 `data_dir/agents/<id>/workspace`. Setup writes the exact identity marker `{"agentId":"<id>"}` plus a trailing newline
@@ -140,7 +140,7 @@ A project or task directory never changes the workspace binding or grants the ow
 and knowledge graph. It excludes the knowledge inbox and every other agent's private memory. Retrieval does not copy
 shared knowledge into the agent's workspace.
 
-Caller cancellation does not currently propagate into an in-flight `sessions_spawn` or `sessions_send` turn. The MCP gateway's 120-second tool timeout also returns without cancelling the underlying child turn, so its worker remains occupied until that turn completes or its harness timeout fires. Causal parent-to-child cancellation is planned with the caller-aware MCP dispatch work (Knowledge Interop & Steward milestone).
+Caller cancellation does not currently propagate into an in-flight `sessions_spawn` or `sessions_send` turn. The MCP gateway's 120-second tool timeout also returns without cancelling the underlying child turn, so its worker remains occupied until that turn completes or its turn or stall timeout fires.
 
 ### Tool Policy Cascade
 
@@ -178,10 +178,11 @@ set for that conversation – and under a container policy the bridged MCP grant
 Its prompt is the task composition of the agent's own workspace: `SOUL.md`, `USER.md`, `TOOLS.md` and `AGENTS.md`, then
 the agent's `prompt` as extra instruction, then the `output_schema` contract when one is declared. A bound channel turn
 adds the channel-origin section after that. The `prompt` never replaces `SOUL.md`; to change the persona, edit
-`data_dir/agents/<id>/workspace/SOUL.md`. The owner's behavior files, recent errors and memory index are not composed in. A persona with a managed workspace
-writes its own daily activity log and reads and writes only its own corpus through `memory_read`, `memory_search`, and
-the memory write tools, subject to its `tools` policy. An unconfigured persona writes no owner log and has no owner-memory
-fallback. An agent resolving to the `restricted` container profile omits workspace
+`data_dir/agents/<id>/workspace/SOUL.md`. The owner's behavior files, recent errors and memory index are not composed in. A channel
+conversation reads and writes no private memory, neither the owner's nor the persona's: the memory tools refuse, and
+nothing is added to a daily activity log. In a `sessions_spawn` conversation, a persona with a managed workspace
+writes its own log and uses only its own corpus, subject to its `tools` policy; an unconfigured one writes no owner log
+and has no owner-memory fallback. An agent resolving to the `restricted` container profile omits workspace
 behavior files and native skill roots, so its `prompt` is then the whole persona (the built-in `search` agent works this way).
 
 Each persona chatting concurrently consumes a `providers.<id>.pool_size` worker slot on its provider; a bound turn waits
@@ -293,7 +294,7 @@ DartClaw supports multiple agent providers. Each provider is a separate CLI bina
 |-------------|--------|----------|--------|-------|
 | `claude` | `claude` CLI | Bidirectional JSONL | Claude (Haiku, Sonnet, Opus) | Default. Full feature support including cost reporting, streaming, tool approval via hooks |
 | `codex` | `codex` CLI (app-server mode) | JSON-RPC JSONL | OpenAI (GPT-4o, GPT-5, o-series), Ollama | Persistent process, approval chain via JSON-RPC, no USD cost reporting |
-| Configured ACP ID | ACP-compatible binary | ACP stdio JSON-RPC | Agent-specific | Admitted only against a verified target profile from `harness.acp.agents`; host execution on the long-lived surface only; `requires_guard_mediation: true` is refused at startup; terminal reverse-calls, model overrides and effort overrides are not forwarded |
+| Configured ACP ID | ACP-compatible binary | ACP stdio JSON-RPC | Agent-specific | `goose` or `vibe` under `harness.acp.agents`. Runs unguarded on the host, so startup is refused until its entry sets `runs_unguarded_on_host: true` ([Security](security.md#acp-and-logical-agent-security-modes)); terminal reverse-calls, model overrides and effort overrides are not forwarded |
 
 Core Claude and Codex turns are supported on native Windows. Their sandbox capabilities are not equivalent to the
 POSIX container boundary: Claude's native sandbox is unavailable, and restrictive Codex sandbox modes were not part
@@ -439,7 +440,7 @@ Not all providers support every feature. DartClaw degrades gracefully:
 | Capability | Claude | Codex | ACP |
 |-----------|--------|-------|-----|
 | Streaming text | Yes | Yes | Yes |
-| Tool approval (guard chain) | Yes (via hooks) | Yes (via JSON-RPC approvals) | No guard-mediated classification; filesystem reverse-calls and permission requests are evaluated, but other operations remain host-only |
+| Tool approval (guard chain) | Yes (via hooks) | Yes (via JSON-RPC approvals) | Only for the file reads, file writes and permission requests the agent sends to DartClaw; everything it does itself is unguarded |
 | Toolless turn (required for research evidence) | Yes (guard denies native and MCP work tools) | No | No |
 | USD cost reporting | Yes | No (token counts only) | Agent-specific |
 | Crash recovery | Yes | Yes | Yes |

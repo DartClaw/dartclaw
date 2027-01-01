@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show runGit;
 import 'package:path/path.dart' as p;
 
 // The layout DartClaw 0.31 and earlier wrote, kept only so `workflow cleanup-skills` can remove it. It goes when that
@@ -49,7 +48,9 @@ bool removeDataDirSkills(String dataDir) {
 
 /// Removes the skill and agent links, the managed copies and the git exclude lines from [workspaceDir], and returns
 /// whether there were any.
-Future<bool> removeWorkspaceSkills(String workspaceDir) async {
+///
+/// Only the host-owned repository may supply [gitCommonDir]. A task worktree or agent workspace controls its own `.git`.
+bool removeWorkspaceSkills(String workspaceDir, {required String? gitCommonDir}) {
   var removed = false;
   for (final skillRoot in [_claudeSkills, _agentsSkills]) {
     if (_removeManagedEntries(Directory(p.join(workspaceDir, skillRoot)))) removed = true;
@@ -57,13 +58,16 @@ Future<bool> removeWorkspaceSkills(String workspaceDir) async {
   for (final MapEntry(key: root, value: extension) in _agentDefinitions.entries) {
     if (_removeManagedEntries(Directory(p.join(workspaceDir, root)), extension: extension)) removed = true;
   }
-  if (await _removeExcludeLines(workspaceDir)) removed = true;
+  if (gitCommonDir != null && _removeExcludeLines(gitCommonDir)) removed = true;
   return removed;
 }
 
 /// Removes every `dartclaw-*` link in [root], and the `dartclaw-*` copies that carry the ownership marker.
 bool _removeManagedEntries(Directory root, {String extension = ''}) {
-  if (!root.existsSync()) return false;
+  // An agent can point either component of a skill or agent root at an unrelated host directory.
+  if (FileSystemEntity.isLinkSync(root.parent.path) || FileSystemEntity.isLinkSync(root.path) || !root.existsSync()) {
+    return false;
+  }
   var removed = false;
   for (final entry in root.listSync(followLinks: false)) {
     final name = p.basename(entry.path);
@@ -77,11 +81,12 @@ bool _removeManagedEntries(Directory root, {String extension = ''}) {
   return removed;
 }
 
-Future<bool> _removeExcludeLines(String workspaceDir) async {
-  final result = await runGit(['rev-parse', '--git-common-dir'], workingDirectory: workspaceDir);
-  if (result.exitCode != 0) return false;
-  final exclude = File(p.join(workspaceDir, (result.stdout as String).trim(), 'info', 'exclude'));
-  if (!exclude.existsSync()) return false;
+bool _removeExcludeLines(String gitCommonDir) {
+  final info = p.join(gitCommonDir, 'info');
+  final exclude = File(p.join(info, 'exclude'));
+  if (FileSystemEntity.isLinkSync(info) || FileSystemEntity.isLinkSync(exclude.path) || !exclude.existsSync()) {
+    return false;
+  }
   // latin1 maps every byte to one character and back, so the other lines survive whatever their encoding.
   final lines = exclude.readAsStringSync(encoding: latin1).split(RegExp(r'(?<=\n)'));
   final kept = lines.where((line) => !_excludeLines.contains(line.replaceFirst('\n', ''))).toList();

@@ -21,7 +21,7 @@ void main() {
             provisionDatabase: failIfInitProvisionsDatabase,
             hasTerminal: () => false,
             setupChecks: passingInitChecks(),
-            loadConfig: (_) => null,
+            loadConfig: missingInitConfig,
             writeLine: (_) {},
           ),
         );
@@ -95,7 +95,7 @@ guards:
             provisionDatabase: failIfInitProvisionsDatabase,
             hasTerminal: () => false,
             setupChecks: passingInitChecks(),
-            loadConfig: (configPath) => configPath == path ? readConfig() : null,
+            loadConfig: (configPath) => configPath == path ? readConfig() : missingInitConfig(configPath),
             writeLine: (_) {},
           ),
         );
@@ -137,7 +137,7 @@ guards:
     test('server init with Codex selected as secondary keeps the guard executable and $description', () async {
       final directory = Directory.systemTemp.createTempSync('init_selected_guard_');
       addTearDown(() => directory.deleteSync(recursive: true));
-      final path = p.join(directory.path, 'existing.yaml');
+      final path = p.join(directory.path, 'dartclaw.yaml');
       final guardProvider = subscriptionAlias ? 'classifier' : 'codex';
       final aliasEntry = subscriptionAlias
           ? '  classifier:\n    executable: /opt/guard/codex\n    auth: subscription\n'
@@ -172,7 +172,7 @@ guards:
             provisionDatabase: failIfInitProvisionsDatabase,
             hasTerminal: () => false,
             setupChecks: passingInitChecks(),
-            loadConfig: (configPath) => configPath == path ? readConfig() : null,
+            loadConfig: (configPath) => configPath == path ? readConfig() : missingInitConfig(configPath),
             writeLine: (_) {},
           ),
         );
@@ -215,7 +215,7 @@ guards:
   test('quick server init can disable the content guard while retaining channel settings', () async {
     final directory = Directory.systemTemp.createTempSync('init_guard_optout_');
     addTearDown(() => directory.deleteSync(recursive: true));
-    final path = p.join(directory.path, 'existing.yaml');
+    final path = p.join(directory.path, 'dartclaw.yaml');
     File(path).writeAsStringSync('''
 agent:
   provider: claude
@@ -236,7 +236,7 @@ guards:
           provisionDatabase: failIfInitProvisionsDatabase,
           hasTerminal: () => false,
           setupChecks: passingInitChecks(),
-          loadConfig: (configPath) => configPath == path ? readConfig() : null,
+          loadConfig: (configPath) => configPath == path ? readConfig() : missingInitConfig(configPath),
           writeLine: (_) {},
         ),
       );
@@ -269,7 +269,7 @@ guards:
     test('standalone init $description', () async {
       final directory = Directory.systemTemp.createTempSync('init_guard_family_override_');
       addTearDown(() => directory.deleteSync(recursive: true));
-      final path = p.join(directory.path, 'existing.yaml');
+      final path = p.join(directory.path, 'dartclaw.yaml');
       final providerConfig = defined
           ? '''
 providers:
@@ -300,7 +300,7 @@ ${providerConfig}guards:
             provisionDatabase: failIfInitProvisionsDatabase,
             hasTerminal: () => false,
             setupChecks: passingInitChecks(),
-            loadConfig: (configPath) => configPath == path ? readConfig() : null,
+            loadConfig: (configPath) => configPath == path ? readConfig() : missingInitConfig(configPath),
             writeLine: (_) {},
           ),
         );

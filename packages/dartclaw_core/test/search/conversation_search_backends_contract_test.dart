@@ -10,7 +10,6 @@ import '../storage/postgres_live_support.dart';
 void main() {
   test('PostgreSQL returns stable scoped citations and totals', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       await _verifyBackend(PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: 'english'));
     });
   });

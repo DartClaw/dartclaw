@@ -105,7 +105,6 @@ SearchConfig _parseSearch(
 ) {
   final providers = <String, SearchProviderEntry>{};
   var backend = defaults.backend;
-  var defaultDepth = defaults.defaultDepth;
   var embedding = defaults.embedding;
 
   final searchMap = _sectionMap('search', yaml, warns);
@@ -122,8 +121,6 @@ SearchConfig _parseSearch(
         warns.add('Invalid search.backend: "$backendVal" — expected lexical or hybrid.');
       }
     }
-    final depth = readString('default_depth', searchMap, warns);
-    if (depth != null) defaultDepth = depth;
 
     final embeddingMap = readMap('embedding', searchMap, warns);
     if (embeddingMap != null) {
@@ -173,7 +170,7 @@ SearchConfig _parseSearch(
     }
   }
 
-  return SearchConfig(backend: backend, defaultDepth: defaultDepth, providers: providers, embedding: embedding);
+  return SearchConfig(backend: backend, providers: providers, embedding: embedding);
 }
 
 EmbeddingConfig _parseEmbedding(

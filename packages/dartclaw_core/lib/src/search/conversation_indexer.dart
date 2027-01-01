@@ -46,7 +46,7 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
     _enqueue(() async {
       final session = await sessions.getSession(message.sessionId);
       if (session == null || !session.hasSearchableOrigin) return;
-      final state = await sessions.getConversationState(session.id);
+      final state = await sessions.getDispatchState(session.id, messageId: message.id);
       if (!state.includesMessage(message.id)) return;
       if (state.clearedAt case final cleared? when message.createdAt.isBefore(cleared)) {
         if (await messages.getMessage(session.id, message.id) == null) return;
@@ -59,7 +59,8 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
         lifetime: state.lifetime,
       );
       if (document == null) return;
-      await index.upsert([document], userId: principal);
+      // Installed originals already committed the lexical mutation with the message.
+      if (messages.conversations == null) await index.upsert([document], userId: principal);
       await synchronizeVectors?.call([document.id], userId: principal, retiring: false);
     });
   }
@@ -110,6 +111,8 @@ final class ConversationIndexer implements MessageServiceObserver, SessionServic
   }
 
   Future<void> _deleteSession(String sessionId, Session? session) async {
+    // Installed retirement is scoped and atomic, including vector retirement.
+    if (messages.conversations != null) return;
     final principal = session == null ? userId : _principal(session);
     final ids = await ConversationIndexProjection.retireSessions(index, userId: principal, sessionIds: {sessionId});
     await synchronizeVectors?.call(ids, userId: principal, retiring: true);

@@ -7,15 +7,9 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, RunOrigin, TaskRepository;
+import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory, RunOrigin;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show
-        ProviderAuthPreflight,
-        SkillIntrospector,
-        WorkflowDefinitionLoadException,
-        WorkflowPreflightException,
-        WorkflowRunRepository,
-        WorkflowStepExecutionRepository;
+    show ProviderAuthPreflight, SkillIntrospector, WorkflowDefinitionLoadException, WorkflowPreflightException;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
     show
         CredentialPreflight,
@@ -40,13 +34,6 @@ import 'standalone_run_harness.dart';
 /// Runs a workflow either against a live server or in standalone mode.
 class WorkflowRunCommand extends Command<void> {
   final DartclawConfig? _config;
-  final DatabaseBackendFactory? _taskBackendFactory;
-  final bool _taskBackendIsPrepared;
-  final TaskRepository Function(DatabaseBackend)? _taskRepositoryFactory;
-  final WorkflowRunRepository Function(DatabaseBackend)? _workflowRunRepositoryFactory;
-  final AgentExecutionRepository Function(DatabaseBackend)? _agentExecutionRepositoryFactory;
-  final WorkflowStepExecutionRepository Function(DatabaseBackend)? _workflowStepExecutionRepositoryFactory;
-  final ExecutionRepositoryTransactor Function(DatabaseBackend)? _executionRepositoryTransactorFactory;
   final HarnessFactory? _harnessFactory;
   final WorkflowConnection? connection;
   final Map<String, String>? _environment;
@@ -56,6 +43,7 @@ class WorkflowRunCommand extends Command<void> {
   final Stream<void> Function() _interrupts;
   final SkillIntrospector? _skillIntrospector;
   final ProviderAuthPreflight? _providerAuthPreflight;
+  final String? _currentDirectory;
 
   final bool standaloneOnly;
   final Future<bool> Function(Uri) reachabilityProbe;
@@ -64,13 +52,6 @@ class WorkflowRunCommand extends Command<void> {
     this.standaloneOnly = false,
     this.reachabilityProbe = serverReachable,
     DartclawConfig? config,
-    DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
-    TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
-    WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
-    AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
-    WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
-    ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
     HarnessFactory? harnessFactory,
     this.connection,
     Map<String, String>? environment,
@@ -80,14 +61,8 @@ class WorkflowRunCommand extends Command<void> {
     Stream<void> Function()? interrupts,
     SkillIntrospector? skillIntrospector,
     ProviderAuthPreflight? providerAuthPreflight,
+    String? currentDirectory,
   }) : _config = config,
-       _taskBackendFactory = taskBackendFactory,
-       _taskBackendIsPrepared = taskBackendIsPrepared,
-       _taskRepositoryFactory = taskRepositoryFactory,
-       _workflowRunRepositoryFactory = workflowRunRepositoryFactory,
-       _agentExecutionRepositoryFactory = agentExecutionRepositoryFactory,
-       _workflowStepExecutionRepositoryFactory = workflowStepExecutionRepositoryFactory,
-       _executionRepositoryTransactorFactory = executionRepositoryTransactorFactory,
        _harnessFactory = harnessFactory,
        _environment = environment,
        _stdoutLine = stdoutLine ?? stdout.writeln,
@@ -95,7 +70,8 @@ class WorkflowRunCommand extends Command<void> {
        _exitFn = exitFn ?? exit,
        _interrupts = interrupts ?? (() => ProcessSignal.sigint.watch().map((_) {})),
        _skillIntrospector = skillIntrospector,
-       _providerAuthPreflight = providerAuthPreflight {
+       _providerAuthPreflight = providerAuthPreflight,
+       _currentDirectory = currentDirectory {
     argParser
       ..addMultiOption('var', abbr: 'v', help: 'Variable (KEY=VALUE)', valueHelp: 'KEY=VALUE', splitCommas: false)
       ..addOption('project', abbr: 'p', help: 'Project ID for project-scoped steps')
@@ -202,6 +178,7 @@ class WorkflowRunCommand extends Command<void> {
     final configPath = resolveStandaloneWorkflowConfigPath(
       configPath: globalOptionString(globalResults, 'config'),
       env: _environment,
+      currentDirectory: _currentDirectory,
     );
     if (!File(configPath).existsSync()) {
       _stderrLine('No config found at $configPath. Run: ${runner!.executableName} init --workflow');
@@ -251,13 +228,6 @@ class WorkflowRunCommand extends Command<void> {
         dataDir: dataDir,
         environment: environment,
         harnessFactory: _harnessFactory ?? HarnessFactory(),
-        taskBackendFactory: _taskBackendFactory,
-        taskBackendIsPrepared: _taskBackendIsPrepared,
-        taskRepositoryFactory: _taskRepositoryFactory,
-        workflowRunRepositoryFactory: _workflowRunRepositoryFactory,
-        agentExecutionRepositoryFactory: _agentExecutionRepositoryFactory,
-        workflowStepExecutionRepositoryFactory: _workflowStepExecutionRepositoryFactory,
-        executionRepositoryTransactorFactory: _executionRepositoryTransactorFactory,
         stderrLine: _stderrLine,
         exitFn: exitStandaloneAfterCleanup,
         preferSourceTreeAssets: preferSourceTreeAssets,

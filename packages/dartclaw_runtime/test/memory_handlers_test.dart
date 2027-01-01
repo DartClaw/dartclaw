@@ -71,7 +71,7 @@ void main() {
     memory = await prepareMemoryIndex();
     workspace = Directory.systemTemp.createTempSync('memory_handlers_test_');
     corpus = MemoryCorpusService(workspaceDir: workspace.path);
-    memoryFile = MemoryFileService(baseDir: workspace.path, corpusService: corpus);
+    memoryFile = MemoryFileService(corpusService: corpus);
     final wiki = WikiSearchSource(workspaceDir: workspace.path);
     authority = KnowledgeReadAuthority(
       kg: InMemoryTemporalKnowledgeGraphService(),
@@ -161,7 +161,7 @@ void main() {
   });
 
   test('learning capture remains canonical and obeys the retention cap', () async {
-    final improvement = SelfImprovementService(workspaceDir: workspace.path, maxEntries: 2, corpusService: corpus);
+    final improvement = SelfImprovementService(maxEntries: 2, corpusService: corpus);
     addTearDown(improvement.dispose);
     handlers = createMemoryHandlers(
       memoryIndex: memory,
@@ -182,7 +182,7 @@ void main() {
   });
 
   test('learning capture survives clock ties and rollback without changing timestamps', () async {
-    final improvement = SelfImprovementService(workspaceDir: workspace.path, maxEntries: 2, corpusService: corpus);
+    final improvement = SelfImprovementService(maxEntries: 2, corpusService: corpus);
     addTearDown(improvement.dispose);
     final ids = [
       '00000000-0000-4000-8000-000000000003',
@@ -658,7 +658,7 @@ small body
     }
     final reads = <String>[];
     corpus = MemoryCorpusService(workspaceDir: workspace.path, readObserver: reads.add);
-    memoryFile = MemoryFileService(baseDir: workspace.path, corpusService: corpus);
+    memoryFile = MemoryFileService(corpusService: corpus);
     handlers = createMemoryHandlers(
       memoryIndex: memory,
       memoryFile: memoryFile,

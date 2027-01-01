@@ -3,6 +3,7 @@
 **Role**: WhatsApp channel adapter — manages the GOWA Go binary as a subprocess and implements the `Channel` contract from `dartclaw_core`. Entry point: `WhatsAppChannel`; sidecar driver: `GowaManager`; barrel re-exports: `lib/dartclaw_whatsapp.dart`.
 
 ## Shape
+- Scope GOWA replay identity by device, sender, chat and message ID. The text-send adapter forwards a returned message ID to the active `ChannelClaims` dispatch.
 - **Outbound**: queued turn → `WhatsAppChannel.startTyping` / `stopTyping` → agent reply → `ResponseFormatter` (Markdown conversion + prefix + chunk) → `WhatsAppChannel.sendMessage` → `GowaManager._post` (v8 envelope unwrap) → GOWA HTTP API → WhatsApp.
 - **Inbound**: WhatsApp → GOWA → POST `/webhook/whatsapp` (route in `dartclaw_runtime`) → `WhatsAppChannel.handleWebhook(payload)` → parse (filters `is_from_me`, JID format check) → `ChannelMessage` → `ChannelManager` (in core) → `ChannelTaskBridge`.
 - **Subprocess lifecycle**: spawn, startup-health, teardown and restart policy live once in `SidecarProcessManager` (core) – change lifecycle behaviour there, not here. `GowaManager.start()` composes its own sequence from those primitives: it attaches to an already-running instance instead of spawning when one is reachable, `_ensureDevice()` provisions an `X-Device-Id`, and pairing capture watches stderr for `LOGIN_SUCCESS`. Two divergences are deliberately *not* shared and must stay in this file: `_stop()` clears `_usingExternalService` after the owned-process null check, and `scheduleRestart` defers the retry to a later event-loop turn (signal-cli starts it inline).
@@ -42,5 +43,5 @@
 - `lib/src/whatsapp_channel.dart` — `Channel` impl, webhook parsing, core `ChannelInboundGate` adoption, ban latch.
 - `lib/src/gowa_manager.dart` — subprocess lifecycle, REST client, device provisioning, JID capture.
 - `lib/src/whatsapp_config.dart` — typed config + `fromYaml`.
-- `lib/src/response_formatter.dart` — `*Model* — _Agent_` prefix + balanced native-markup chunking.
+- `lib/src/response_formatter.dart` — configured `response_prefix` + balanced native-markup chunking.
 - `lib/src/markdown_converter.dart` — thin WhatsApp link wrapper over core's shared Markdown converter.

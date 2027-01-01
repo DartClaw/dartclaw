@@ -17,6 +17,7 @@ if [ "$BACKEND" != postgres ]; then echo 'backend must be postgres' >&2; exit 2;
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 source "${SCRIPT_DIR}/temporary_history_checks.sh"
+source "${SCRIPT_DIR}/../postgres.sh"
 RUNTIME="${DARTCLAW_CONTAINER_RUNTIME:-docker}"
 DARTCLAW_EXECUTABLE="${DARTCLAW_EXECUTABLE:-${REPO_ROOT}/build/bin/dartclaw}"
 if ! command -v codex >/dev/null 2>&1 || ! codex login status >/dev/null 2>&1; then
@@ -47,8 +48,7 @@ rg -q -- '--source-dir' "${EVIDENCE}/serve-help.txt"
 DATA_DIR="$(mktemp -d "${EVIDENCE}/runtime-data-XXXXXX")"
 PORT="${DARTCLAW_TEMPORARY_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')}"
 BASE_URL="http://127.0.0.1:${PORT}"
-CONFIG="${DATA_DIR}/temporary.yaml"
-: "${DARTCLAW_POSTGRES_URL:?DARTCLAW_POSTGRES_URL is required}"
+CONFIG="${DATA_DIR}/dartclaw.yaml"
 {
   printf 'data_dir: %s\n' "$DATA_DIR"
   cat "${SCRIPT_DIR}/temporary_conversation.yaml"
@@ -57,6 +57,20 @@ cat >>"$CONFIG" <<'YAML'
 database:
   url: ${DARTCLAW_POSTGRES_URL}
 YAML
+SERVER_PID=""
+cleanup() {
+  agent-browser --session temporary-e2e close >/dev/null 2>&1 || true
+  [ -z "$SERVER_PID" ] || kill "$SERVER_PID" >/dev/null 2>&1 || true
+  [ -z "$SERVER_PID" ] || wait "$SERVER_PID" >/dev/null 2>&1 || true
+  profile_postgres_stop
+  rm -f "${DATA_DIR}/credentials/codex/auth.json"
+}
+trap cleanup EXIT
+# Every run is a new installation, which needs an empty database of its own. Hybrid search needs pgvector in it.
+unset DARTCLAW_POSTGRES_URL
+profile_postgres_start 'pgvector/pgvector:pg14@sha256:fb27b00a92028f4749bf18f3d31b18fc62510258326486fb8900653ab2701252'
+psql "$DARTCLAW_POSTGRES_URL" -X -q -c 'CREATE EXTENSION vector WITH SCHEMA public'
+profile_seed_tool "$DATA_DIR" --install-only >"${EVIDENCE}/install.log" 2>&1
 MODEL_CACHE="${REPO_ROOT}/.agent_temp/testing/temporary-conversation-model"
 MODEL_NAME='embeddinggemma-300M-Q8_0.gguf'
 mkdir -p "$MODEL_CACHE"
@@ -68,14 +82,6 @@ mkdir -p "$MODEL_CACHE"
 mkdir -p "${DATA_DIR}/models"
 ln "${MODEL_CACHE}/models/${MODEL_NAME}" "${DATA_DIR}/models/${MODEL_NAME}" 2>/dev/null || \
   cp "${MODEL_CACHE}/models/${MODEL_NAME}" "${DATA_DIR}/models/${MODEL_NAME}"
-SERVER_PID=""
-cleanup() {
-  agent-browser --session temporary-e2e close >/dev/null 2>&1 || true
-  [ -z "$SERVER_PID" ] || kill "$SERVER_PID" >/dev/null 2>&1 || true
-  [ -z "$SERVER_PID" ] || wait "$SERVER_PID" >/dev/null 2>&1 || true
-  rm -f "${DATA_DIR}/credentials/codex/auth.json"
-}
-trap cleanup EXIT
 mkdir -p "${DATA_DIR}/credentials/codex"
 chmod 700 "${DATA_DIR}/credentials" "${DATA_DIR}/credentials/codex"
 install -m 600 "${SEED_CODEX_HOME}/auth.json" "${DATA_DIR}/credentials/codex/auth.json"

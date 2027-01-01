@@ -292,11 +292,13 @@ ProcessFactory resultEmittingFactory({
 Future<List<String>> startHarnessAndCaptureArgs({
   Map<String, dynamic>? providerOptions,
   List<String>? declaredCanonicalTools,
+  HarnessLaunchOptions harnessConfig = const HarnessLaunchOptions(),
 }) async {
   List<String>? capturedArgs;
   final h = buildClaudeHarness(
     providerOptions: providerOptions,
     declaredCanonicalTools: declaredCanonicalTools,
+    harnessConfig: harnessConfig,
     processFactory: capturingInitFactory(onSpawn: (spawn) => capturedArgs = spawn.args),
   );
   addTearDown(h.dispose);

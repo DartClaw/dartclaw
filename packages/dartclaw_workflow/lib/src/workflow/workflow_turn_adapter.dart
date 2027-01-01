@@ -1,4 +1,3 @@
-import 'improvement_proposals.dart' show WorkflowRecordImprovementProposals;
 import 'workflow_definition.dart' show WorkflowDefinition;
 import 'workflow_pull_request.dart' show WorkflowPullRequest;
 import 'workflow_run.dart' show WorkflowWorktreeBinding;
@@ -79,6 +78,9 @@ class WorkflowGitPromotionSerializeRemaining extends WorkflowGitPromotionResult 
 /// Workflow publish status.
 enum WorkflowPublishStatus {
   success,
+
+  /// The branch adds nothing to its base, so nothing was pushed and no pull request opened.
+  unchanged,
   manual,
   held,
   failed;
@@ -307,10 +309,6 @@ class WorkflowTurnAdapter {
   final Future<T> Function<T>({required String projectId, required Future<T> Function() body})?
   runResolverAttemptUnderLock;
 
-  /// Hands a completing run's `improvement_proposals` to the host; null on a runtime with no proposal store, where
-  /// such a run fails at completion.
-  final WorkflowRecordImprovementProposals? recordImprovementProposals;
-
   const new({
     required this.reserveTurn,
     this.reserveTurnWithWorkflowWorkspaceDir,
@@ -331,6 +329,5 @@ class WorkflowTurnAdapter {
     this.captureWorkflowBranchSha,
     this.captureAndCleanWorktreeForRetry,
     this.runResolverAttemptUnderLock,
-    this.recordImprovementProposals,
   });
 }

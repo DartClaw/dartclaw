@@ -47,7 +47,7 @@ void main() {
   test('a step turn withholds the schema from a harness that cannot enforce it', () async {
     final deps = _buildRunner();
     final turn = StepTurnRunner(deps.runner)
-        .runStepTurn(sessionId: _sessionId, messages: _messages, outputSchema: _schema);
+        .runStepTurn(sessionId: _sessionId, admit: (_) async => _messages, outputSchema: _schema);
     await deps.harness.turnInvoked;
     deps.harness.completeSuccess();
 
@@ -58,7 +58,7 @@ void main() {
   test('a step turn forwards the schema to a harness that enforces it', () async {
     final deps = _buildRunner(supportsStructuredOutput: true);
     final turn = StepTurnRunner(deps.runner)
-        .runStepTurn(sessionId: _sessionId, messages: _messages, outputSchema: _schema);
+        .runStepTurn(sessionId: _sessionId, admit: (_) async => _messages, outputSchema: _schema);
     await deps.harness.turnInvoked;
     deps.harness.completeSuccess();
     await turn;
@@ -70,7 +70,7 @@ void main() {
     final deps = _buildRunner();
     final turn = StepTurnRunner(deps.runner).runStepTurn(
       sessionId: _sessionId,
-      messages: _messages,
+      admit: (_) async => _messages,
       allowedTools: const ['file_read', 'file_write'],
       readOnly: true,
     );
@@ -91,7 +91,7 @@ void main() {
 
   test('an external cancellation remains a cancelled outcome', () async {
     final deps = _buildRunner();
-    final turn = StepTurnRunner(deps.runner).runStepTurn(sessionId: _sessionId, messages: _messages);
+    final turn = StepTurnRunner(deps.runner).runStepTurn(sessionId: _sessionId, admit: (_) async => _messages);
     await deps.harness.turnInvoked;
     await deps.runner.cancelTurn(_sessionId);
 
@@ -100,7 +100,7 @@ void main() {
 
   test('a provider failure remains a failed outcome', () async {
     final deps = _buildRunner();
-    final turn = StepTurnRunner(deps.runner).runStepTurn(sessionId: _sessionId, messages: _messages);
+    final turn = StepTurnRunner(deps.runner).runStepTurn(sessionId: _sessionId, admit: (_) async => _messages);
     await deps.harness.turnInvoked;
     deps.harness.completeError(const ProcessOutputLimitException(streamName: 'stdout', maxBytes: 4096));
 

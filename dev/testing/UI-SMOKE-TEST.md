@@ -26,7 +26,7 @@ bash dev/testing/profiles/plain/run.sh
 | Token | `devtoken0` (`dev/testing/profiles/plain/data/gateway_token`) |
 | Auto-auth URL | `http://localhost:3335/?token=devtoken0` |
 | Pre-seeded | 1 pinned main session (Agent), 2 scheduled jobs (`daily-summary`, `test-job`), 1 scheduled task (`smoke-test-scheduled-task`), workspace behavior files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `USER.md`), guards on |
-| Not seeded | tasks, workflow runs, scheduled runs, improvement proposals, projects — the empty runs list, metrics range and improvement inbox are testable (TC-20, TC-33, TC-34); deeper TCs note when seeding is required |
+| Not seeded | tasks, workflow runs, scheduled runs, projects — the empty runs list and metrics range are testable (TC-20, TC-33); deeper TCs note when seeding is required |
 | Channels | all disabled |
 
 ### Generic dev server (no profile)
@@ -79,7 +79,7 @@ represent (e.g., truly empty initial state — see TC-04 note).
 **Pass:**
 - CRT mascot and `DartClaw` wordmark
 - Card with visible border/shadow
-- Token input (type=password), "Remember this device" checkbox, "Sign In ❯" button
+- Token input (type=password), "Sign In ❯" button
 - Footer hint with the `<code>`-styled `dartclaw token show` retrieval command
 
 **Fail:** Missing any of the above; hard-coded colors instead of tokens
@@ -94,8 +94,8 @@ represent (e.g., truly empty initial state — see TC-04 note).
 
 **Pass — sections appear in this order, with sections silently omitted when empty:**
 1. **Rail controls** — `Search` and a `New chat` icon button
-2. **Work** (`Work` label, whenever Runs or Workflows is registered) — `Runs`, `Workflows`, `Waiting on you`,
-   `Improvements`; see TC-32
+2. **Work** (`Work` label, whenever Runs or Workflows is registered) — `Runs`, `Workflows`, `Waiting on you`;
+   see TC-32
 3. **Pinned** (`Pinned` label) — single `Agent` entry linking to the main session
 4. **Channels** (only if any channel is enabled) — `DMs` and/or `Groups` subsections
 5. **Chats** — general chat rows or "No chats yet" placeholder when empty
@@ -201,7 +201,7 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 **Pass:**
 - Hero: `System health` eyebrow with a status headline (`All systems luminous`, `Running degraded`, or `Attention needed`)
 - KPI row: UPTIME, SESSIONS, TASK ARTIFACTS
-- Status card: health badge with `Version` and `Worker` rows; the Storage service card reports Database and Sessions storage, with optional Pub/Sub status when configured
+- Status card: health badge with `Version` and `Worker` rows; a **Services** section follows only when Pub/Sub or the content guard reports a status
 - Guard Activity table renders (rows or `No guard events recorded yet`); expandable rows for entries with detail
 - SYSTEM nav: **Health (active)** highlighted
 - No console errors
@@ -217,7 +217,7 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 **Pass:**
 - Tabbed editor with sections including: Agent, Workflows, Server, Sessions, Memory, Context,
   Scheduling, Channels, Providers, Security
-- Channel cards visible for WhatsApp, Signal, Google Chat (each links to `/settings/channels/<type>`)
+- Channel cards visible for WhatsApp, Signal, Google Chat, Slack (each links to `/settings/channels/<type>`)
 - Security card lists active guards
 - Providers section shows configured harnesses (Claude/Codex) with status
 - SYSTEM nav: **Settings (active)**
@@ -358,7 +358,7 @@ selection; unavailable approvals stay actionable; recovery duplicates work; cont
 **Pass — full SYSTEM nav (registration order, conditional items in italic):**
 Health → Settings → *Memory* → Knowledge → *Scheduling* → *Projects*
 
-Runs, Workflows, Waiting on you and Improvements are the rail's **Work** group (TC-32), between Search and the project
+Runs, Workflows and Waiting on you are the rail's **Work** group (TC-32), between Search and the project
 scope, not System items. Neither Tasks nor Workflows appears in the System menu.
 
 Timeline is nested under Knowledge: Knowledge → `/knowledge`, then its Timeline tab → `/knowledge/timeline`.
@@ -371,7 +371,7 @@ Conditional items appear when:
 - Projects — `projectService` is configured (any number of projects)
 
 Plain profile typically shows all 6. The closed trigger reads `System` on chat pages and `System · <active page>` on a
-System page. The popup opens above the footer and does not cover Extensions when that region exists.
+System page. The popup opens above the footer.
 
 The browser root stays exactly viewport-sized throughout the transition: no transient root scrollbar or horizontal
 layout jump. Long dashboards continue to scroll inside `#main-content`.
@@ -596,7 +596,7 @@ immediately after success (not on the next 30s poll)
 
 ### TC-31: Channel Detail (Unpaired State)
 **Steps:**
-1. From `/settings`, open the Channels tab and click **Configure** on the WhatsApp / Signal / Google Chat channel card
+1. From `/settings`, open the Channels tab and click **Configure** on the WhatsApp / Signal / Google Chat / Slack channel card
 
 **Pass:**
 - Loads `/settings/channels/<type>`
@@ -620,13 +620,13 @@ styled 404. Record it; it does not fail this case.
 ### TC-32: Work Navigation
 **Steps:**
 1. From a chat page, observe the rail's Work group at 1280px
-2. Click each Work entry in turn: **Runs**, **Workflows**, **Waiting on you**, **Improvements**
+2. Click each Work entry in turn: **Runs**, **Workflows**, **Waiting on you**
 3. On `/runs`, click the **Waiting on you** status chip, then **All**
 4. At 375px, open the drawer and repeat step 2 for **Runs**
 
 **Pass:**
-- `Work` label above four entries in this order: **Runs** → `/runs`, **Workflows** → `/workflows`, **Waiting on you** →
-  `/runs?status=waiting`, **Improvements** → `/improvements`
+- `Work` label above three entries in this order: **Runs** → `/runs`, **Workflows** → `/workflows`, **Waiting on you** →
+  `/runs?status=waiting`
 - On a chat page no Work entry is marked; on each Work page exactly one entry is marked active with
   `aria-current="page"`. **Waiting on you** is marked on `/runs?status=waiting`, **Runs** on `/runs` and
   `/runs/metrics`
@@ -668,30 +668,6 @@ Work entries inside the System menu; full page reload on navigation
 
 **Fail:** no tab bar or Metrics not current; empty range renders an empty table or zero cards instead of the empty
 state; a reversed range returns `200` or a 500; definitions missing from a card when rows exist; console errors
-
----
-
-### TC-34: Improvement Inbox
-**Steps:**
-1. Click **Improvements** in the rail's Work group
-2. Click the **Resolved** tab
-3. Click **Run the improvement workflow**
-4. Repeat step 1 at 375px
-
-**Pass:**
-- Lands on `/improvements`; topbar reads `Improvements` and the rail marks **Improvements**
-- Approval-rate strip reads `–`, `Approval rate` and `No resolved proposals yet`, with an empty meter
-- Tabs read `Needs review (0)` and `Resolved (0)`, with Needs review current
-- Empty state on both tabs: `No proposals yet` with `The improvement workflow raises a proposal when the same
-  correction shows up in 3 separate runs.` and a **Run the improvement workflow** action
-- Step 2 swaps the tab in place and updates the URL to `?tab=resolved`
-- Step 3 loads `/workflows` with **Workflows** marked in the Work group
-- No GitHub warning banner and no PR refresh note; mobile shows strip, tabs and empty state without horizontal
-  overflow
-- No console errors
-
-**Fail:** page missing or unstyled; tab counts wrong; empty state missing its action or the action leads elsewhere
-than `/workflows`; console errors
 
 ---
 

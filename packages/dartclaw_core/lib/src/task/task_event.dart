@@ -6,24 +6,12 @@ enum TaskEventKind {
   toolCalled,
   artifactCreated,
   structuredOutputFinalizerUsed,
-  // Retired in 0.25 with the legacy inline output channel. No producer remains;
-  // the value survives because `values.byName` throws on historical rows.
-  structuredOutputInlineUsed,
   structuredOutputFallbackUsed,
   structuredOutputValidationFailed,
   pushBack,
   tokenUpdate,
   taskError,
-  compaction;
-
-  /// Constructs a [TaskEventKind] from its persistence name.
-  ///
-  /// Handles the legacy wire value `'error'` (was `TaskErrorEvent.name`)
-  /// in addition to the current enum value names.
-  static TaskEventKind fromName(String name) => switch (name) {
-    'error' => taskError,
-    _ => values.byName(name),
-  };
+  compaction,
 }
 
 /// An append-only event recording something that happened during a task.
@@ -37,8 +25,6 @@ enum TaskEventKind {
 /// - `artifactCreated`: `{name, kind}`
 /// - `structuredOutputFinalizerUsed`: `{stepId, outputKey}` — the structured
 ///   finalization envelope supplied the declared outputs (standard path).
-/// - `structuredOutputInlineUsed`: `{stepId, outputKey}` — retired wire value;
-///   no producer since 0.25, kept so historical rows still deserialize.
 /// - `structuredOutputFallbackUsed`: `{stepId, outputKey, failureReason, ?providerSubtype}`
 /// - `structuredOutputValidationFailed`: `{stepId, outputKey, failureReason}` —
 ///   a required finalizer envelope was missing or malformed.
@@ -85,7 +71,7 @@ class TaskEvent {
     id: json['id'] as String,
     taskId: json['taskId'] as String,
     timestamp: DateTime.parse(json['timestamp'] as String),
-    kind: TaskEventKind.fromName(json['kind'] as String),
+    kind: TaskEventKind.values.byName(json['kind'] as String),
     details: (json['details'] as Map<String, dynamic>?) ?? const {},
   );
 

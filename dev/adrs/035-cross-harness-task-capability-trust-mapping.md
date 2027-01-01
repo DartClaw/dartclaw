@@ -8,7 +8,8 @@ Accepted — 2026-05-31 (implemented in 0.16.5, building on 0.16.4 workflow-exec
 
 The `_ClaudeTaskPolicy` settings renderer and the one-shot CLI providers described below were retired with their
 provider process path. Workflow tasks now execute through guarded harness workers: `TaskToolFilterGuard` enforces the
-canonical `allowedTools`/read-only policy before tool calls for both Claude and Codex. The historical Context, Decision,
+canonical `allowedTools`/read-only policy before each Claude tool call. Codex's native tools rely on its sandbox and
+approval policy, so the guard sees only the calls Codex asks approval for. The historical Context, Decision,
 and References below are superseded where they present the renderer or deleted files as live.
 
 **Related:** [ADR-016](016-multi-provider-harness-architecture.md) (multi-provider harness — this adds per-harness capability translation it did not specify), [ADR-001](001-sdk-integration-and-security-architecture.md) (security-by-design posture).

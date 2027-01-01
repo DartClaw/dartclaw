@@ -95,7 +95,6 @@ void main() {
               _ImmediateHarness(factoryConfig, duringTurn: (harness) async => await duringTurn?.call(harness)),
         ),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           searchIndexes.putIfAbsent(table, InMemoryFullTextIndex.new),
       stderrLine: (_) {},
@@ -1029,7 +1028,6 @@ Future<DartclawRuntime> _buildOpenGovernanceRuntime(Directory parent) async {
     port: 3000,
     harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         searchIndexes.putIfAbsent(table, InMemoryFullTextIndex.new),
     stderrLine: (_) {},

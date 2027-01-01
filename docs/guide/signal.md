@@ -44,7 +44,7 @@ channels:
     executable: signal-cli         # binary name or absolute path
     host: 127.0.0.1               # signal-cli daemon listen address
     port: 8080                    # signal-cli daemon listen port
-    dm_access: open               # allowlist | open | disabled
+    dm_access: pairing            # pairing | allowlist | open | disabled
     group_access: disabled        # allowlist | open | disabled
     require_mention: true         # groups: only respond when @mentioned
     mention_patterns:
@@ -81,16 +81,21 @@ Links DartClaw as a secondary device to your existing Signal account. Your phone
 
 | Mode | Behavior |
 |------|----------|
-| `open` | Anyone can DM the agent. |
+| `allowlist` | Only senders in `dm_allowlist` (E.164 numbers) are admitted. |
+| `pairing` | A new sender's first DM waits for approval at `/settings/channels/signal`. |
+| `open` | Anyone is admitted, but an unlisted sender can never chat. |
 | `disabled` | DMs ignored. |
-| `allowlist` | Only pre-approved phone numbers (E.164 format) can DM the agent. |
+
+Admission alone does not let anyone chat. A contact or group also needs [development access or a bound restricted agent](configuration.md#channel-development-access) on its allowlist row; without it every message is answered with a refusal.
+
+Approving a pairing asks whether to grant development access: chatting and starting work on the host. Granting it works at once. Without it, and without a bound restricted agent, the approved contact cannot chat.
 
 ### 4. Group Access Control
 
 | Mode | Behavior |
 |------|----------|
 | `disabled` (default) | Group messages ignored. |
-| `open` | Any group message processed (subject to mention gating). |
+| `open` | Any group is admitted (subject to mention gating), but an unlisted group can never chat. |
 | `allowlist` | Only messages from groups in `group_allowlist` processed. |
 
 In groups, the agent only responds when mentioned (default `require_mention: true`). Configure mention patterns in `dartclaw.yaml`. Mention detection uses regex matching against message text.
@@ -106,14 +111,14 @@ channels:
         model: haiku             # per-group model override
         effort: low
         project: proj-workshop-a # tasks from this group go to this project
-      - "anotherbase64id=="       # plain string — same as before
+      - "anotherbase64id=="       # plain string: admitted, but cannot chat
 ```
 
 See the [crowd coding recipe](recipes/08-crowd-coding.md#per-group-configuration) for full details.
 
 `dm_allowlist` takes the same structured entries as `group_allowlist`, and both accept `agent: <name>`, which binds that
 conversation to the `agent.agents.<name>` definition: its own tools, model, effort and `prompt`, on the owner's one
-workspace. Entries without `agent` keep talking to the primary agent.
+workspace. Entries without `agent` use the primary agent and need `development: true` to chat.
 
 ```yaml
 channels:
@@ -121,7 +126,8 @@ channels:
     dm_allowlist:
       - id: "+46701234567"
         agent: ana                # this contact talks to the `ana` persona
-      - "+46709876543"              # plain string — the primary agent, as before
+      - id: "+46709876543"
+        development: true         # this contact talks to the primary agent
     group_allowlist:
       - id: "base64groupid=="
         agent: ana
@@ -181,7 +187,8 @@ If `signal-cli` is not on PATH and `executable` is not a valid absolute path:
 | Daemon not reachable | Check port 8080 is free: `curl http://127.0.0.1:8080/api/v1/check` |
 | Registration fails | Signal rate-limits registration attempts. Wait and retry. |
 | Messages not delivered | Check DM access mode and verify the account is linked. Do not open a second `/api/v1/events` subscriber: it competes for events instead of observing a copy. |
-| Agent not responding in groups | Verify `group_access: open` and `mention_patterns` match your @mention format |
+| Every message is answered with "Channel chat requires development: true…" | The allowlist row grants neither development access nor a restricted agent; see [DM Access Control](#3-dm-access-control) |
+| Agent not responding in groups | Verify the group's `group_allowlist` row has `development: true` or a restricted agent, and `mention_patterns` match your @mention format |
 | SSE disconnects | DartClaw reconnects its SSE subscriber after 2s. Check DartClaw and signal-cli logs for errors. |
 | signal-cli crashes repeatedly | Check logs for restart attempts; max 5 retries with exponential backoff (2s, 4s, 8s, 16s, 30s cap) |
 
@@ -213,7 +220,7 @@ These tests verify the full Signal integration. Tests requiring a phone/number a
 
 ### T04: Group Mention Gating (requires phone)
 
-1. Add bot to Signal group, set `group_access: open` and `require_mention: true`
+1. Add bot to Signal group, set `group_access: allowlist`, list the group with `development: true` and set `require_mention: true`
 2. Send group message without mentioning bot -- verify: no response
 3. Send group message with `@DartClaw` -- verify: group typing appears, clears, and the bot responds
 4. Set `require_mention: false` -- verify: bot responds to all messages
@@ -222,19 +229,19 @@ These tests verify the full Signal integration. Tests requiring a phone/number a
 
 | Mode | Test | Expected |
 |------|------|----------|
-| `open` | Any phone DMs bot | Bot responds |
+| `open` | Unlisted phone DMs bot | Bot refuses and names the missing grant |
 | `disabled` | Any phone DMs bot | No response (log: "DM from unapproved sender") |
 | `allowlist` | Unlisted phone DMs | No response |
-| `allowlist` | Listed phone DMs | Bot responds |
+| `allowlist` | Phone listed with `development: true` DMs | Bot responds |
 
 ### T06: Group Access Control
 
 | Mode | Test | Expected |
 |------|------|----------|
 | `disabled` | Any group message | Dropped (log: "group access disabled") |
-| `open` | Any group message | Processed (subject to mention gating) |
+| `open` | Unlisted group message | Refused, naming the missing grant (subject to mention gating) |
 | `allowlist` | Group not in list | Dropped (log: "not in allowlist") |
-| `allowlist` | Group in list | Processed |
+| `allowlist` | Group listed with `development: true` | Processed |
 
 ### T07: Text Chunking (requires phone)
 

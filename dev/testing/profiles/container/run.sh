@@ -99,12 +99,8 @@ fi
 if [ -n "${DARTCLAW_CONTAINER_DATA_DIR:-}" ]; then
   DATA_DIR="${DARTCLAW_CONTAINER_DATA_DIR}"
   mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/${CONFIG_NAME}" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
 else
   DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dartclaw-container-XXXXXX")"
-  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
 fi
 
 CONFIG="${DATA_DIR}/${CONFIG_NAME}"
@@ -142,6 +138,7 @@ cleanup() {
 trap cleanup EXIT
 
 profile_postgres_start
+profile_install "${SEED_DIR}" "${DATA_DIR}"
 
 fail_with_log() {
   echo "FAIL: $1" >&2

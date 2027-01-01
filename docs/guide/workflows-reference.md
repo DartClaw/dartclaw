@@ -150,9 +150,7 @@ Compound expressions split on `||` into OR groups and on `&&` inside each group.
 | `task_list` | Listing tasks |
 | `review_list` | Listing the tasks awaiting review |
 | `feedback_list` | Listing review feedback rows |
-| `improvement_signals` | Reading the calling run's project's owner feedback and recorded failures, for improvement proposals |
-| `task_bind` | Associating a named channel thread with a task ID |
-| `task_unbind` | Removing a task's thread bindings |
+| `improvement_signals` | Reading the calling run's project's owner feedback and recorded failures, for `propose-improvements` |
 | `mcp_call` | Other tools routed through an MCP server |
 
 Omit `allowedTools` to inherit the harness default tool surface. Declaring it is a strict allowlist: any omitted category is blocked by the tool filter, and `allowedTools: []` denies ordinary tool calls. Read-only review/audit steps usually list `shell` and `file_read` while omitting write categories; implementation and remediation steps usually omit the field or explicitly include the write/edit categories they require.
@@ -168,7 +166,7 @@ declared in `providers.claude.permissions.allow` or its structured `settings` bl
 `mcp__github__*`; it never broadens the policy to the rejected `mcp__*` rule. User, project, and managed Claude settings
 still participate according to Claude's settings precedence.
 
-DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, `improvement_signals`, `task_bind`, or `task_unbind`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
+DartClaw's own fetch, configured search, memory, and task MCP tools are recognized by exact server/tool identity and evaluate as `web_fetch`, `web_search`, `memory_apply`, `memory_observe`, `memory_search`, `memory_read`, `task_create`, `task_review`, `task_list`, `review_list`, `feedback_list`, or `improvement_signals`. A step allowlist containing only `mcp_call` therefore does not admit them; list the required semantic categories explicitly.
 
 One Claude-specific gotcha: under the non-interactive permission mode workflow steps run with, Claude's `Edit` and `NotebookEdit` tools are hard-denied unless the step grants `file_edit` — `file_write` alone permits creating files but not in-place edits of existing ones.
 
@@ -302,7 +300,12 @@ restarts. Commands that require process-tree containment belong on POSIX.
 
 Resume restarts the failed step, loop body position, parallel member, or foreach child. Settled successful siblings and items keep their outputs and accounted usage. A failed attempt can have external side effects; resume does not undo them.
 
-A cancelled step pauses at its cursor ahead of either policy – cancellation is an interruption, never a failure.
+When a task is cancelled while its workflow is running, the workflow pauses at that step ahead of either policy.
+If the definition sets `maxTokens` and usage is incomplete, the run fails instead. This applies to individual steps,
+parallel groups, loops and `foreach` items. After a temporary read error, `workflow retry <runId>` checks the same
+task's usage and the remaining budget before repeating the interrupted step. Missing usage blocks further work.
+Recovering usage only advances past a successful task. A loop resumes inside the iteration it already entered,
+even if an earlier step changed the entry condition.
 
 For a host Claude workflow, `providers.claude.options.permissionMode: dontAsk` in the server configuration requests
 the no-prompt posture. DartClaw starts a compatible CLI with native prompts `none`, retains subprocess credential
@@ -399,7 +402,7 @@ First matching entry wins. `"*"` matches all steps and should appear last.
 | `publish.enabled` | bool | Publish the workflow branch when complete. The pull request targets the branch the run's `BASE_BRANCH` variable names; when it is empty or undeclared, the project's default branch (`branch:`, or the default branch `origin` names for a `localPath` project that sets none), or `tasks.worktree.base_ref` in a run with no registered project. When the run may publish, DartClaw writes that default to a declared `BASE_BRANCH` at start. Before any push, publish fails the run when the remote does not have the base, or when a handoff names another one ([Pull request handoff](workflows.md#pull-request-handoff)) |
 | `publish.when` | string | [Condition](#conditional-expressions) that decides whether a run publishes or [ends locally](workflows.md#publish-choice-and-local-ending). It may read a declared variable, a step output or `publish.local_ending`. DartClaw evaluates it once, as soon as every key it reads has a value, or at the first top-level step whose `entryGate` reads `publish.choice`, and records the result as `publish.choice` (`publish` or `local`). Without it every run publishes. Requires `publish.enabled: true` |
 | `publish.pullRequest` | string | Output key of a step whose value is either the absolute path of an AndThen `pull-request.json` handoff (`andthen:ship --no-push`; commit ID, title, body and attachments) or a `{title, body}` object; the pull request publish opens uses it in place of the last task's title and prompt. The body stays last, below DartClaw's notes. Publish validates a handoff before pushing and fails the run, naming the field, when it or the object is invalid; it uploads a handoff's attachments with `gh` 2.99+, and an attachment that does not upload is a `publish.warnings` entry, not a failure. The step that produces the output fails the run on `needsInput`, and an empty value fails the run before any push ([Pull request handoff](workflows.md#pull-request-handoff)). Requires `publish.enabled: true` |
-| `cleanup.enabled` | bool | Remove the run's worktrees, and its local branches that hold nothing undelivered, when it ends (default `true`) |
+| `cleanup.enabled` | bool | Remove worktrees and delivered local branches when the run ends (default `true`). [Failed runs](workflows.md) keep uncommitted work and server runs also keep checkouts and the integration branch for retry. |
 | `artifacts.commit` | bool | Commit artifacts produced by workflow steps onto the workflow branch |
 | `artifacts.commitMessage` / `commit_message` | string | Commit message for artifact commits |
 | `artifacts.project` | string | Project binding for artifact commits |
@@ -420,7 +423,6 @@ Use these by name in `schema:` or as string shorthand under `outputs:`. Defined 
 | `gating_findings_count` | Scalar integer `>= 0` | Count of findings at or above gating severity |
 | `findings_count` | Scalar integer `>= 0` | Total issue count |
 | `review_report_path` | Path string | Review report artifact path: the step's own path when it exists inside the workspace, otherwise captured from the step's artifacts directory |
-| `improvement_proposals` | `{proposals[]}`, each `{pattern, problem, fix, target: {kind, value}, cited_run_ids[], content?}`; `kind` is `project_file` or `andthen_skill`, and `content` (the full new file) is required for `project_file` | Host-consumed: binds its step read-only to the workflow project, and the completed run hands it to the [improvement intake](workflows.md#improvement-proposals). A preset rather than an inline schema because the host parses it, like `verdict` |
 
 Framework-specific output shapes are not engine presets. Built-in workflows declare them inline with generic fields such as `schema: narrative_text`, `description: ...`, `format: path`, and `pathPattern: ...`; determinable `format` and filesystem resolver values are inferred.
 

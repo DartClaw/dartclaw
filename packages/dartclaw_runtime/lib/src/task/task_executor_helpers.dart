@@ -227,23 +227,21 @@ extension _TaskExecutorHelpers on TaskExecutor {
     );
   }
 
-  Future<String> _composePendingMessage(
+  String _composePendingMessage(
     Task task, {
     required ExecutionPolicy? runnerPolicy,
     required TaskExecutionSite executionSite,
     String? workingDirectory,
-  }) async {
-    final goalContext = await _goalContextFor(task);
+  }) {
     final pushBackComment = TaskConfigView(task, log: TaskExecutor._log).pushBackComment;
     if (pushBackComment != null) {
-      return _pushBackPrompt(pushBackComment, goalContext: goalContext, workingDirectory: workingDirectory);
+      return _pushBackPrompt(pushBackComment, workingDirectory: workingDirectory);
     }
 
     return _initialPrompt(
       task,
       runnerPolicy: runnerPolicy,
       executionSite: executionSite,
-      goalContext: goalContext,
       workingDirectory: workingDirectory,
     );
   }
@@ -252,7 +250,6 @@ extension _TaskExecutorHelpers on TaskExecutor {
     Task task, {
     required ExecutionPolicy? runnerPolicy,
     required TaskExecutionSite executionSite,
-    String? goalContext,
     String? workingDirectory,
   }) {
     final buffer = StringBuffer();
@@ -320,12 +317,6 @@ extension _TaskExecutorHelpers on TaskExecutor {
         );
     }
 
-    if (goalContext != null && goalContext.isNotEmpty) {
-      buffer
-        ..writeln()
-        ..writeln(goalContext);
-    }
-
     final acceptanceCriteria = task.acceptanceCriteria?.trim();
     if (acceptanceCriteria != null && acceptanceCriteria.isNotEmpty) {
       buffer
@@ -337,13 +328,7 @@ extension _TaskExecutorHelpers on TaskExecutor {
     return buffer.toString().trimRight();
   }
 
-  Future<String?> _goalContextFor(Task task) async {
-    final goalId = task.goalId;
-    if (goalId == null || goalId.isEmpty) return null;
-    return _goals?.resolveGoalContext(goalId);
-  }
-
-  String _pushBackPrompt(String comment, {String? goalContext, String? workingDirectory}) {
+  String _pushBackPrompt(String comment, {String? workingDirectory}) {
     final lines = <String>[
       '## Push-back Feedback',
       '',
@@ -359,12 +344,6 @@ extension _TaskExecutorHelpers on TaskExecutor {
         ..add('`$workingDirectory`')
         ..add('')
         ..add('Continue using `$workingDirectory` as the only workspace for this task.');
-    }
-
-    if (goalContext != null && goalContext.isNotEmpty) {
-      lines
-        ..add('')
-        ..add(goalContext);
     }
 
     lines
@@ -385,10 +364,14 @@ extension _TaskExecutorHelpers on TaskExecutor {
 
   bool _isWorkflowOrchestrated(Task task) => TaskConfigView(task, log: TaskExecutor._log).isWorkflowOrchestrated;
 
-  /// Moves completed [task] to its post-completion status and returns it; an automatic accept commits its `system`
-  /// feedback row in the same transition, so a row that cannot be written leaves the task unaccepted.
-  Future<TaskStatus> _transitionAfterCompletion(Task task) async {
-    final postStatus = TaskConfigView(task, log: TaskExecutor._log).postCompletionStatus;
+  /// Moves completed [task] to its post-completion status and runs the accept path where its own review mode or the
+  /// deployment asks for one; the only place that decides so. A refused or failed accept leaves the task in review.
+  ///
+  /// A direct accept commits its `system` feedback row in the same transition, so a row that cannot be written leaves
+  /// the task unaccepted.
+  Future<void> _settleCompletion(Task task) async {
+    final view = TaskConfigView(task, log: TaskExecutor._log);
+    final postStatus = view.postCompletionStatus;
     final now = DateTime.now();
     await _tasks.transition(
       task.id,
@@ -399,7 +382,15 @@ extension _TaskExecutorHelpers on TaskExecutor {
           ? taskReviewFeedback(task, ReviewFeedbackResolution.accept, resolver: systemReviewResolver, at: now)
           : null,
     );
-    return postStatus;
+    final onAutoAccept = _onAutoAccept;
+    if (onAutoAccept == null || postStatus != TaskStatus.review || view.isWorkflowOrchestrated) return;
+    if (!_acceptOnCompletion && !view.autoAcceptsThroughReview) return;
+    TaskExecutor._log.info('Auto-accepting completed task ${task.id} after review transition');
+    try {
+      await onAutoAccept(task.id);
+    } catch (error, stackTrace) {
+      TaskExecutor._log.warning('Auto-accept failed for task ${task.id}: $error', error, stackTrace);
+    }
   }
 
   bool _taskNeedsWorktree(Task task) => TaskConfigView(task, log: TaskExecutor._log).needsWorktree;

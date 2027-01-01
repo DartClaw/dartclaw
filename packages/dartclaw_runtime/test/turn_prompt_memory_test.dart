@@ -101,10 +101,10 @@ void main() {
     final sessions = SessionService(baseDir: p.join(root.path, 'sessions'));
     final messages = MessageService(baseDir: p.join(root.path, 'sessions'));
     addTearDown(messages.dispose);
-    final ownerFile = MemoryFileService(baseDir: p.join(root.path, 'owner'));
-    final agentFile = MemoryFileService(baseDir: p.join(root.path, 'agent-a'));
-    addTearDown(ownerFile.dispose);
-    addTearDown(agentFile.dispose);
+    final ownerFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: p.join(root.path, 'owner')));
+    final agentFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: p.join(root.path, 'agent-a')));
+    addTearDown(ownerFile.corpusService.close);
+    addTearDown(agentFile.corpusService.close);
     final worker = FakeWorkerService();
     addTearDown(worker.dispose);
     final ineligible = <String>{};

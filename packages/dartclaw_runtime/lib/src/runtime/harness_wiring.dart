@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 
 import '../concurrency/session_lock_manager.dart' show SessionLockNow, SessionLockTimerFactory;
 import '../config/channel_config_resolver.dart' show channelAllowlists;
-import '../conversation/turn_completion.dart' show channelReplayScopeKey;
+import '../conversation/turn_completion.dart' show channelReplayScopeKey, TurnCompletion;
 import '../knowledge/knowledge_read_authority.dart';
 import '../memory/conversation_memory_audience.dart';
 import '../mcp/harness_mcp_bearers.dart';
@@ -22,11 +22,13 @@ import 'model_catalogue_discovery.dart';
 import 'storage_wiring.dart';
 import 'security_wiring.dart';
 import '../task/delegated_turn_provenance.dart';
+import '../turn_runner.dart' show CompactionCaptureStatus;
 import 'provider_resolution.dart'
     show
         codexGuardBypassApproval,
         collectRegisteredProviderEntries,
         logicalAgentProviderId,
+        maxTurnsIgnoredNotice,
         registrationOwning,
         sanitizeProviderRequestEnvironment,
         selectedCredentialRefusal;
@@ -154,9 +156,6 @@ class HarnessWiring {
   /// lookups below rather than snapshotted, because placement resolution runs
   /// before activation settles.
   List<HarnessRegistration> _registrations = const [];
-
-  String? _registrarContainerProfile(String providerId) =>
-      registrationOwning(_registrations, providerId)?.containerProfileFor?.call(providerId);
 
   /// The overlay a registration owning a provider presents, for the lanes that
   /// build a spawn or probe environment outside this class.
@@ -424,12 +423,12 @@ class HarnessWiring {
   ExecutionCoordinator get executions => _executions;
   ExecutionPolicyResolver get policyResolver => _policyResolver;
 
-  /// Whether this deployment places [providerId] on the host, the placement
+  /// Whether this deployment places the primary lane on the host, the placement
   /// credential admission is judged at — by [ProviderValidator] at startup and
   /// by the provider status surface after it.
-  bool isHostExecution(String providerId) {
+  bool get isHostExecution {
     try {
-      return !_policyResolver.resolveForPrimary(providerId: providerId).isContainer;
+      return !_policyResolver.resolveForPrimary().isContainer;
     } on ExecutionPolicyException {
       // A profile with no host equivalent under a host posture is refused at
       // authority registration; credential-wise it is the host.
@@ -449,13 +448,13 @@ class HarnessWiring {
     final container = _security.containersEnabled && _security.availableContainerProfiles.contains('workspace');
     final available = codex && support != null && verdict.isSupported && container;
     final reason = !codex
-        ? 'The effective interactive provider is not Codex'
+        ? 'Temporary chats need Codex as the chat provider'
         : support == null
         ? 'The effective provider has no executable built-in support row'
         : !verdict.isSupported
         ? verdict.message
         : !container
-        ? 'The workspace container profile is unavailable on this host'
+        ? 'Temporary chats need containers, which are off or unavailable on this host'
         : '';
     return TemporaryConversationCapability(
       providerId: providerId,
@@ -544,11 +543,7 @@ class HarnessWiring {
     final memoryCorpus = _storage.personalMemoryCorpus;
     if (memoryCorpus != null) {
       for (final context in _storage.memoryContexts) {
-        final selfImprovement = SelfImprovementService(
-          workspaceDir: context.directory,
-          corpusService: context.corpus,
-          principal: context.principal,
-        );
+        final selfImprovement = SelfImprovementService(corpusService: context.corpus, principal: context.principal);
         _selfImprovementByPrincipal[context.principal] = selfImprovement;
         if (context.principal == 'owner') _selfImprovement = selfImprovement;
         final handlers = createMemoryHandlers(
@@ -607,8 +602,6 @@ class HarnessWiring {
       'task_review': CanonicalTool.taskReview,
       'task_list': CanonicalTool.taskList,
       'review_list': CanonicalTool.reviewList,
-      'task_bind': CanonicalTool.taskBind,
-      'task_unbind': CanonicalTool.taskUnbind,
       'workflow_run': CanonicalTool.workflowRun,
       'workflow_list': CanonicalTool.workflowList,
       'workflow_resume': CanonicalTool.workflowResume,
@@ -695,7 +688,6 @@ class HarnessWiring {
     _policyResolver = ExecutionPolicyResolver(
       config: config,
       availableContainerProfiles: _security.availableContainerProfiles,
-      declaredContainerProfileFor: _registrarContainerProfile,
     );
     _harnessConfig = HarnessLaunchOptions(
       disallowedTools: mcpDisallowedTools(
@@ -759,6 +751,12 @@ class HarnessWiring {
       }
     }
     if (evidenceWithheldNotice(config, _harnessFactory) case final notice?) warn(notice);
+    final configuredProviderIds = {
+      defaultProviderId,
+      ...ProviderIdentity.normalizeKeys(config.providers.entries).keys,
+      ..._registrarProviderIds,
+    };
+    if (maxTurnsIgnoredNotice(config, _harnessFactory, configuredProviderIds) case final notice?) warn(notice);
 
     // Each runner gets its own TaskToolFilterGuard so per-task/per-turn
     // allowedTools enforcement is isolated across concurrent runners.
@@ -773,7 +771,7 @@ class HarnessWiring {
       providerEntries = _withRegistrarProviderEntries(_effectiveWorkerProviderEntries(config));
       _providerStatusEntries = providerEntries;
       providerProfiles = {for (final providerId in providerEntries.keys) providerId: profileIds};
-      _primaryPolicy = _policyResolver.resolveForPrimary(providerId: defaultProviderId);
+      _primaryPolicy = _policyResolver.resolveForPrimary();
       if (_primaryLaneEnabled) {
         final validationProviders = ProvidersConfig(
           entries: _effectiveValidationProviderEntries(
@@ -787,7 +785,7 @@ class HarnessWiring {
           registry: _credentialRegistry(),
           defaultProvider: defaultProviderId,
           credentialsDir: config.credentialsDir,
-          isHostExecution: isHostExecution,
+          isHostExecution: (_) => isHostExecution,
         );
         validation.warnings.forEach(warn);
         if (validation.errors.isNotEmpty) {
@@ -841,7 +839,6 @@ class HarnessWiring {
       }
     } catch (e, st) {
       _log.severe('Failed to start harness', e, st);
-      await _storage.personalMemoryFile?.dispose();
       await _storage.turnStateStore.dispose();
       await _releaseContainerQuietly(_primaryContainer);
       _primaryContainer = null;
@@ -900,8 +897,7 @@ class HarnessWiring {
     _usageTracker = UsageTracker(
       dataDir: _dataDir,
       kv: _storage.kvService,
-      budgetWarningTokens: config.usage.budgetWarningTokens,
-      maxFileSizeBytes: config.usage.maxFileSizeBytes,
+      dailyTokens: config.governance.budget.dailyTokens,
       timezone: config.governance.budget.timezone,
     );
 
@@ -910,7 +906,10 @@ class HarnessWiring {
         ? null
         : (HealthService(
             worker: primaryHarness,
-            sessionsDir: _storage.sessions.baseDir,
+            countSessions: () async {
+              final db = _storage.hostedTaskBackend!;
+              return (await db.query('SELECT count(*) AS total FROM sessions')).single['total']! as int;
+            },
             tasksDir: p.join(config.server.dataDir, 'tasks'),
             usageTracker: _usageTracker,
           )..contentGuardMonitor = _security.contentGuardMonitor);

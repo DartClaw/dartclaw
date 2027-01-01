@@ -2,6 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:shelf/shelf.dart';
 
@@ -42,15 +43,18 @@ const guardEditorConfigFields = {
   'guards.network.extra_exfil_patterns',
 };
 
+const _channelTypes = {'whatsapp', 'signal', 'google_chat', 'slack'};
+
+/// The registry fields the [type] channel page edits.
+///
+/// WhatsApp's page also holds the `channels.*` fields that belong to no channel type.
 List<FieldMeta> channelRegistryFields(String type) => [
   for (final meta in ConfigMeta.fields.values)
     if ((meta.yamlPath.startsWith('channels.$type.') &&
             !channelPurposeBuiltConfigFields.contains(meta.yamlPath.substring('channels.$type.'.length))) ||
         (type == 'whatsapp' &&
             meta.yamlPath.startsWith('channels.') &&
-            !meta.yamlPath.startsWith('channels.$type.') &&
-            !meta.yamlPath.startsWith('channels.signal.') &&
-            !meta.yamlPath.startsWith('channels.google_chat.')))
+            !_channelTypes.contains(meta.yamlPath.split('.')[1])))
       meta,
 ];
 
@@ -82,6 +86,7 @@ class SettingsPage extends DashboardPage {
     this.whatsAppChannel,
     this.signalChannel,
     this.googleChatChannel,
+    this.slackChannel,
     this.guardChain,
     this.providerStatus,
     this.settingsSurface,
@@ -94,6 +99,7 @@ class SettingsPage extends DashboardPage {
   final WhatsAppChannel? whatsAppChannel;
   final SignalChannel? signalChannel;
   final GoogleChatChannel? googleChatChannel;
+  final SlackChannel? slackChannel;
   final GuardChain? guardChain;
   final ProviderStatusService? providerStatus;
 
@@ -187,6 +193,7 @@ class SettingsPage extends DashboardPage {
         ? const GoogleChatConfig.disabled()
         : resolveChannelConfig<GoogleChatConfig>(pageConfig, ChannelType.googlechat);
     final googleChatConfigured = googleChatConfig.enabled;
+    final slackEnabled = pageConfig != null && resolveChannelConfig<SlackConfig>(pageConfig, ChannelType.slack).enabled;
 
     final page = settingsTemplate(
       sidebarData: sidebarData,
@@ -210,10 +217,14 @@ class SettingsPage extends DashboardPage {
       googleChatEnabled: googleChatConfigured,
       googleChatStatus: googleChatChannelStatus(googleChatChannel, enabledInConfig: googleChatConfigured),
       googleChatPendingCount: googleChatChannel?.dmAccess?.pendingPairings.length ?? 0,
+      slackEnabled: slackEnabled,
+      slackStatus: slackChannelStatus(slackChannel, enabledInConfig: slackEnabled),
+      slackPendingCount: slackChannel?.dmAccess.pendingPairings.length ?? 0,
       guardsEnabled: guardsEnabled,
       guardFailOpen: gc?.failOpen ?? false,
       guardConfigs: guardConfigs,
-      workspacePath: context.config?.workspaceDir,
+      authMode: (pageConfig?.gateway ?? const GatewayConfig.defaults()).authMode,
+      workspacePath: pageConfig?.workspaceDir,
       restartBannerHtml: context.restartBannerHtml(),
       appName: context.appName,
       sectionHtml: settingsSurface?.renderPanels() ?? const {},
@@ -238,7 +249,7 @@ class SettingsPage extends DashboardPage {
     bool includeDmOob = false,
     bool includeRestartOob = false,
   }) async {
-    if (!const {'whatsapp', 'signal', 'google_chat'}.contains(type)) {
+    if (!_channelTypes.contains(type)) {
       return Response.notFound(
         errorPageTemplate(404, 'Not Found', 'Unknown channel type: $type', appName: context.appName),
         headers: htmlHeaders,
@@ -313,6 +324,26 @@ class SettingsPage extends DashboardPage {
         requireMention: configured.requireMention,
         entryPlaceholder: '+15551234567 or UUID',
         groupPlaceholder: 'base64-group-id',
+        pendingPairings: channel == null ? const <Map<String, dynamic>>[] : pendingPairingsData(channel.dmAccess),
+      );
+    }
+    if (type == 'slack') {
+      final channel = slackChannel;
+      final configured = config == null
+          ? const SlackConfig.disabled()
+          : resolveChannelConfig<SlackConfig>(config, ChannelType.slack);
+      return (
+        type: type,
+        label: 'Slack',
+        status: slackChannelStatus(channel, enabledInConfig: configured.enabled),
+        phone: null,
+        dmAccessMode: configured.dmAccess.name,
+        dmAllowlist: dmAllowlist ?? configured.dmIds,
+        groupAccessMode: configured.groupAccess.name,
+        groupAllowlist: groupAllowlist ?? configured.groupIds,
+        requireMention: configured.requireMention,
+        entryPlaceholder: 'U0123ABCD',
+        groupPlaceholder: 'C0123ABCD',
         pendingPairings: channel == null ? const <Map<String, dynamic>>[] : pendingPairingsData(channel.dmAccess),
       );
     }
@@ -429,7 +460,7 @@ class SettingsPage extends DashboardPage {
 
   Future<Response> _handleChannelAccess(String type, Request request, PageContext context) async {
     if (!requestHasAdminAccess(request)) return errorResponse(403, 'FORBIDDEN', 'Config changes require an admin user');
-    if (!{'whatsapp', 'signal', 'google_chat'}.contains(type)) {
+    if (!_channelTypes.contains(type)) {
       return errorResponse(404, 'NOT_FOUND', 'Unknown channel type: $type');
     }
     final formResult = await _form(request);
@@ -500,14 +531,18 @@ class SettingsPage extends DashboardPage {
     final service = channelAccessService;
     if (service == null) return errorResponse(503, 'UNAVAILABLE', 'Channel access editing is unavailable');
     final result = action == 'confirm'
-        ? await service.confirmPairing(type, form['code'])
+        ? await service.confirmPairing(type, form['code'], development: form['development'] == 'true')
         : service.rejectPairing(type, form['code']);
     final refusal = result is ChannelAccessRefused ? result : null;
+    final notice = switch (result) {
+      ChannelAccessRefused(:final message) => message,
+      ChannelAccessApplied(:final body) => body['notice'] as String?,
+    };
     return _handleChannelDetail(
       type,
       context,
       fragment: 'pairings',
-      extraHeaders: refusal == null ? null : toastTriggerHeader('info', refusal.message),
+      extraHeaders: notice == null ? null : toastTriggerHeader('info', notice),
       includeDmOob: action == 'confirm' && refusal == null,
     );
   }

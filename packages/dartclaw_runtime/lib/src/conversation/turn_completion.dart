@@ -1,8 +1,11 @@
 import 'dart:convert';
 
+import 'package:uuid/uuid.dart';
+
 import 'package:crypto/crypto.dart' show sha256;
-import 'package:dartclaw_core/dartclaw_core.dart' show AllowlistRowRef, GroupEntry, MessageService, TurnStatus;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ExecutionMode, Message;
+import 'package:dartclaw_core/dartclaw_core.dart'
+    show AllowlistRowRef, ChannelMessage, GroupEntry, MessageService, TurnStatus;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ConversationRetention, ExecutionMode, Message;
 
 import '../concurrency/session_mutation_coordinator.dart';
 
@@ -15,6 +18,34 @@ final class TurnCompletion(
   final String? channelReplayScope,
   final String? workflowGrant,
 }) {
+  /// Direct and worker surfaces bind the original to their reserved turn.
+  static Future<Message> admit(
+    MessageService messages, {
+    required String sessionId,
+    required String? turnId,
+    required String content,
+    String? metadata,
+    String? submissionId,
+    String? replayScope,
+    List<ChannelMessage> channelInputs = const [],
+  }) {
+    if (turnId == null || messages.conversations == null) {
+      return messages.insertMessage(sessionId: sessionId, role: 'user', content: content, metadata: metadata);
+    }
+    const uuid = Uuid();
+    final intent = sha256.convert(utf8.encode(jsonEncode([content, metadata, replayScope]))).toString();
+    return messages.insertMessageWithIdentity(
+      role: 'user',
+      sessionId: sessionId,
+      messageId: uuid.v4(),
+      content: content,
+      metadata: metadata,
+      createdAt: DateTime.now(),
+      channelInputs: channelInputs,
+      admission: (turnId: turnId, submissionId: submissionId ?? uuid.v4(), revisionId: uuid.v4(), intent: intent),
+    );
+  }
+
   static const _key = 'turnCompletion';
 
   // All runners that write through the same message store share the completion sequence.
@@ -23,17 +54,79 @@ final class TurnCompletion(
   static Future<T> withSettlement<T>(MessageService messages, String sessionId, Future<T> Function() action) =>
       (_settlement[messages] ??= SessionMutationCoordinator()).run(sessionId, action);
 
+  static Future<Message> persistFailure(
+    MessageService messages, {
+    required String sessionId,
+    required String? requestId,
+    required String turnId,
+    required TurnStatus status,
+    required String content,
+    int? expectedLifetime,
+  }) => _terminal(messages, sessionId, requestId, turnId, content, status, expectedLifetime, null, null);
+
   static Future<Message> persistSuccess(
     MessageService messages, {
     required String sessionId,
     required String? requestId,
     required String turnId,
     required String answer,
+    int? expectedLifetime,
     String? channelReplayScope,
     String? workflowGrant,
-  }) async {
-    if (requestId == null) {
-      return messages.insertMessage(sessionId: sessionId, role: 'assistant', content: answer);
+  }) => _terminal(
+    messages,
+    sessionId,
+    requestId,
+    turnId,
+    answer,
+    TurnStatus.completed,
+    expectedLifetime,
+    channelReplayScope,
+    workflowGrant,
+  );
+
+  static Future<Message> _terminal(
+    MessageService messages,
+    String sessionId,
+    String? requestId,
+    String turnId,
+    String answer,
+    TurnStatus status,
+    int? expectedLifetime,
+    String? channelReplayScope,
+    String? workflowGrant,
+  ) async {
+    final success = status == TurnStatus.completed;
+    String? wire(int? position) => encode(
+      requestId,
+      turnId,
+      status,
+      position: position,
+      channelReplayScope: channelReplayScope,
+      workflowGrant: workflowGrant,
+    );
+    if (requestId == null || !success && messages.conversations == null) {
+      return messages.insertMessage(sessionId: sessionId, role: 'assistant', content: answer, metadata: wire(null));
+    }
+    Future<Message> store({int? position}) => messages.insertMessageWithIdentity(
+      sessionId: sessionId,
+      messageId: const Uuid().v4(),
+      role: 'assistant',
+      content: answer,
+      createdAt: DateTime.now(),
+      metadata: wire(position),
+      expectedLifetime: expectedLifetime,
+      settlement: (
+        turnId: turnId,
+        requestId: requestId,
+        completed: success,
+        findingsScope: success && workflowGrant == null ? channelReplayScope ?? 'personal' : null,
+        encode: wire,
+      ),
+    );
+    if (messages.conversations != null &&
+        (!success || await messages.retentionForSession?.call(sessionId) != ConversationRetention.process)) {
+      return store();
     }
     return withSettlement(messages, sessionId, () async {
       final originals = await messages.getMessages(sessionId);
@@ -57,19 +150,7 @@ final class TurnCompletion(
         final previous = completion.position;
         if (previous != null && previous > position) position = previous;
       }
-      return messages.insertMessage(
-        sessionId: sessionId,
-        role: 'assistant',
-        content: answer,
-        metadata: encode(
-          requestId,
-          turnId,
-          TurnStatus.completed,
-          position: position + 1,
-          channelReplayScope: channelReplayScope,
-          workflowGrant: workflowGrant,
-        ),
-      );
+      return store(position: position + 1);
     });
   }
 

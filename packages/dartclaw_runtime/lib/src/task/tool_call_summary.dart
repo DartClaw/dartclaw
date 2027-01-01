@@ -29,8 +29,11 @@ String? summarizeToolInput(String toolName, Map<String, dynamic> input, {int max
     return null;
   }
 
-  if (normalizedTool == 'bash' || normalizedTool == 'shell') {
-    return formatValue(input['command']) ?? formatValue(input['cmd']);
+  if (const {'bash', 'shell', 'monitor', 'powershell'}.contains(normalizedTool)) {
+    final webSocket = input['ws'];
+    return formatValue(input['command']) ??
+        formatValue(input['cmd']) ??
+        formatValue(webSocket is Map ? webSocket['url'] : null);
   }
 
   if (normalizedTool == 'read' || normalizedTool == 'edit' || normalizedTool == 'write') {
@@ -80,7 +83,8 @@ String formatToolActivity(String toolName, {String? context, int maxLength = 100
     'Read' || 'read' => 'Reading',
     'Edit' || 'edit' => 'Editing',
     'Write' || 'write' => 'Writing',
-    'Bash' || 'bash' || 'Shell' || 'shell' => 'Running',
+    'Bash' || 'bash' || 'Shell' || 'shell' || 'PowerShell' => 'Running',
+    'Monitor' => 'Monitoring',
     'Grep' || 'grep' || 'Search' || 'search' => 'Searching',
     'Glob' || 'glob' => 'Finding files',
     'LSP' || 'lsp' => 'Analyzing',

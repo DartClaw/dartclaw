@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 
@@ -31,7 +33,6 @@ class WhatsAppChannel extends Channel {
   final DmAccessController dmAccess;
   final MentionGating mentionGating;
   final ChannelManager? _channelManager;
-  final String _model;
   final String _agentName;
   late final TypingLeaseTracker _typing = TypingLeaseTracker(
     send: gowa.sendChatPresence,
@@ -47,10 +48,8 @@ class WhatsAppChannel extends Channel {
     required this.dmAccess,
     required this.mentionGating,
     ChannelManager? channelManager,
-    String model = 'Claude',
     String agentName = 'DartClaw',
   }) : _channelManager = channelManager,
-       _model = model,
        _agentName = agentName;
 
   @override
@@ -76,8 +75,14 @@ class WhatsAppChannel extends Channel {
   }
 
   @override
+  bool get sendsFiles => true;
+
+  @override
   Future<void> sendMessage(String recipientJid, ChannelResponse response) async {
-    if (_disabled) return;
+    if (_disabled) {
+      if (response.mediaAttachments.isNotEmpty) throw StateError('WhatsApp channel is disabled');
+      return;
+    }
 
     // Send media attachments first
     for (final path in response.mediaAttachments) {
@@ -86,6 +91,7 @@ class WhatsAppChannel extends Channel {
         await gowa.sendMedia(recipientJid, path);
       } catch (e) {
         _log.warning('Failed to send media $path to $recipientJid', e);
+        rethrow;
       }
     }
 
@@ -168,7 +174,11 @@ class WhatsAppChannel extends Channel {
 
   @override
   List<ChannelResponse> formatResponse(String text) {
-    return fmt.formatResponse(text, model: _model, agentName: _agentName, maxChunkSize: config.maxChunkSize);
+    return fmt.formatResponse(
+      text,
+      prefix: config.responsePrefix.replaceAll('{agent.identity.name}', _agentName),
+      maxChunkSize: config.maxChunkSize,
+    );
   }
 
   /// Parse GOWA v8 webhook envelope: `{event, device_id, payload: {...}}`.
@@ -191,6 +201,7 @@ class WhatsAppChannel extends Channel {
     final isGroup = chatId != null && chatId.endsWith('@g.us');
     final groupJid = isGroup ? chatId : null;
 
+    final nativeId = inner['message_id'] ?? inner['id'];
     return ChannelMessage(
       channelType: ChannelType.whatsapp,
       senderJid: senderJid,
@@ -198,6 +209,8 @@ class WhatsAppChannel extends Channel {
       text: text,
       mentionedJids: const [],
       metadata: {
+        if (nativeId is String && nativeId.isNotEmpty)
+          'eventId': jsonEncode([envelope['device_id'], senderJid, chatId, nativeId]),
         if (inner['from_name'] != null) 'pushname': inner['from_name'],
         if (inner['replied_to_id'] != null) 'repliedToId': inner['replied_to_id'],
       },

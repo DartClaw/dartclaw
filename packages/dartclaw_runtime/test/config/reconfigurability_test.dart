@@ -67,7 +67,7 @@ void main() {
 
     // The defect: an operator turned push off through the ephemeral toggle, an
     // unrelated persisted `workspace.*` write turned it back on behind the
-    // applier's back, and `GET /api/settings/runtime` went on reporting `false`
+    // applier's back, and the runtime read surface went on reporting `false`
     // — the value the applier had recorded, not the one in force. The revert is
     // intended (an ephemeral toggle does not outlive a persisted write); the
     // surface lying about it was not.
@@ -87,7 +87,7 @@ void main() {
       expect(
         w.runtime.gitSyncPushEnabled,
         isTrue,
-        reason: 'and the value the runtime endpoint reports moves with it, because one authority wrote both',
+        reason: 'and the value `GET /api/config` reports moves with it, because one authority wrote both',
       );
     });
   });

@@ -1,5 +1,5 @@
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ChannelNotification, ChannelResponse, ThreadedNotifications, ThreadedPost, threadIdMetadataKey;
+    show ChannelClaims, ChannelNotification, ChannelResponse, ThreadedNotifications, ThreadedPost, threadIdMetadataKey;
 import 'package:logging/logging.dart';
 
 import 'slack_markdown.dart';
@@ -146,6 +146,7 @@ class SlackThreadedNotifications implements ThreadedNotifications {
       _noteParticipation(recipientId, threadTs ?? ts);
       return ts;
     } on SlackApiException catch (error) {
+      if (error.statusCode == 200 && error.errorCode != null) ChannelClaims.rejected();
       _log.warning('Could not post a Slack notification to $recipientId (${error.runtimeType})');
       return null;
     }

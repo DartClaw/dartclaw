@@ -41,6 +41,14 @@ final class _FakeContainerExecutor implements ContainerExecutor {
 
 void main() {
   group('HarnessFactory', () {
+    test('only Claude honours a turn ceiling', () {
+      final factory = HarnessFactory();
+
+      expect(factory.supportsMaxTurnsFor('claude'), isTrue);
+      expect(factory.supportsMaxTurnsFor('codex'), isFalse);
+      expect(factory.supportsMaxTurnsFor('unknown'), isFalse);
+    });
+
     test('probes no-work-tools capability without starting a harness and refreshes replacement registrations', () {
       final factory = HarnessFactory();
       var constructions = 0;

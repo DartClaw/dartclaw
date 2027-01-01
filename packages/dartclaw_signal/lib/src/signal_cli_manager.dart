@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show SidecarProcessManager;
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelClaims, SidecarProcessManager;
 import 'package:logging/logging.dart';
 
 /// Result of querying signal-cli for a registered account.
@@ -503,6 +503,11 @@ class SignalCliManager extends SidecarProcessManager {
         if (decoded.containsKey('error')) {
           final error = decoded['error'];
           throw HttpException('signal-cli RPC $method error: ${error is Map ? error['message'] : error}');
+        }
+        if (method == 'send') {
+          if (decoded['result'] case {'timestamp': final Object timestamp}) {
+            ChannelClaims.received(timestamp.toString());
+          }
         }
         return decoded['result'];
       }()).timeout(

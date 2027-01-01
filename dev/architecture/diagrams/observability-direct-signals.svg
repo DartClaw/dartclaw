@@ -95,13 +95,13 @@
   <text class="title" x="24" y="58">Usage, capacity and log signals</text>
   <text class="lede" x="24" y="80">Three signals with one collector each. Only runner_state returns to the EventBus.</text>
 
-  <g class="k-neu"><rect class="band" x="16" y="104" width="968" height="126" rx="14"/><text class="kick" x="32" y="126">USAGE · PER COMPLETED TURN</text></g>
+  <g class="k-neu"><rect class="band" x="16" y="104" width="968" height="126" rx="14"/><text class="kick" x="32" y="126">VERIFIED SERVER · PER ADMITTED ATTEMPT</text></g>
   <g class="k-neu"><rect class="band" x="16" y="244" width="968" height="126" rx="14"/><text class="kick" x="32" y="266">CAPACITY · PER RUNNER</text></g>
   <g class="k-neu"><rect class="band" x="16" y="384" width="968" height="126" rx="14"/><text class="kick" x="32" y="406">LOGS · PER RECORD</text></g>
 
   <g class="edges">
-    <g class="e  f-tr t-ut"><path d="M222,167 H288"/><text class="el" x="256" y="161" text-anchor="middle">record()</text></g>
-    <g class="e  f-ut t-jsonl"><path d="M510,167 H540 V139 H668"/><text class="el" x="548" y="133" text-anchor="start">append, rotate</text></g>
+    <g class="e  f-tr t-ut"><path d="M222,167 H288"/><text class="el" x="256" y="161" text-anchor="middle">admit()</text></g>
+    <g class="e  f-ut t-jsonl"><path d="M510,167 H540 V139 H668"/><text class="el" x="548" y="133" text-anchor="start">settle once</text></g>
     <g class="e  f-ut t-kv"><path d="M540,167 V195 H668"/><text class="el" x="548" y="189" text-anchor="start">daily aggregate</text></g>
     <g class="e  f-ec t-ro"><path d="M222,307 H288"/><text class="el" x="256" y="301" text-anchor="middle">events</text></g>
     <g class="e  f-ro t-runners"><path d="M510,307 H540 V279 H668"/><text class="el" x="548" y="273" text-anchor="start">metrics, capacity</text></g>
@@ -114,28 +114,28 @@
   <a href="../observability-operations-architecture.md#5-usage-and-token-accounting"><g class="n line k-host" id="tr">
     <rect class="box" x="32" y="132" width="190" height="70" rx="9"/>
     <text class="name mono-name" x="44" y="155">TurnRunner</text>
-    <text class="sub" x="44" y="173">after each completed turn</text>
+    <text class="sub" x="44" y="173">before provider dispatch</text>
     <g class="chip k-store"><rect x="44" y="178" width="132" height="16" rx="8"/><text x="51" y="190">→ session_cost:&lt;id&gt;</text></g>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">TurnRunner</tspan> · calls UsageTracker.record(UsageEvent) unawaited, a failure only logs</text><text class="p2" x="36" y="616">turn_runner_execution_loop.dart records the turn; turn_runner_execution.dart writes the cumulative KV session_cost:&lt;sessionId&gt; itself.</text></g>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">TurnRunner</tspan> · admits a stable ID for each metered turn, including isolated evidence</text><text class="p2" x="36" y="616">Admission fixes the budget day and agent. Temporary work contributes to daily totals with no session link.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#5-usage-and-token-accounting"><g class="n solid k-host" id="ut">
     <rect class="box" x="290" y="129" width="220" height="76" rx="9"/>
     <text class="name mono-name" x="302" y="152">UsageTracker</text>
-    <text class="sub" x="302" y="170">record(): append, aggregate,</text>
-    <text class="sub" x="302" y="186">rotate, budget log</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">UsageTracker</tspan> · four steps, each in its own try, so one failure skips only that step</text><text class="p2" x="36" y="616">observability/usage_tracker.dart. usage.budget_warning_tokens only logs a warning per record; the governance budget is separate.</text></g>
+    <text class="sub" x="302" y="170">One writer transaction for</text>
+    <text class="sub" x="302" y="186">event, totals and warning</text>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">UsageTracker</tspan> · settles only the first provider reading against an admitted ID</text><text class="p2" x="36" y="616">observability/usage_tracker.dart. The governance budget reads the daily totals it writes.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#5-usage-and-token-accounting"><g class="n tint k-store" id="jsonl">
     <rect class="box" x="670" y="116" width="300" height="46" rx="9"/>
-    <text class="name mono-name" x="682" y="135">usage.jsonl</text>
-    <text class="sub" x="682" y="151">one line per turn; rotates at 10 MB</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage.jsonl</tspan> · timestamp, session_id, agent_name, token counts, token_usage_complete, duration_ms</text><text class="p2" x="36" y="616">Past usage.max_file_size_bytes it is renamed to usage.jsonl.1, replacing an earlier backup.</text></g>
+    <text class="name mono-name" x="682" y="135">usage_events</text>
+    <text class="sub" x="682" y="151">attempt ID · day · optional reading</text>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_events</tspan> · the stored admission remains visible when a reading is missing</text><text class="p2" x="36" y="616">An interrupted reading leaves a gap. Recover the original receipt before settling.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#5-usage-and-token-accounting"><g class="n tint k-store" id="kv">
     <rect class="box" x="670" y="172" width="300" height="46" rx="9"/>
     <text class="name mono-name" x="682" y="191">usage_daily:YYYY-MM-DD</text>
-    <text class="sub" x="682" y="207">KV aggregate; /health, BudgetEnforcer</text>
-    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">Holds budget_warning_posted_at, so the once-per-day warning survives a restart. Dated by the day in governance.budget.timezone (default UTC).</text></g>
+    <text class="sub" x="682" y="207">server_kv · BudgetEnforcer</text>
+    <g class="d"><text class="p1" x="36" y="596"><tspan class="b">usage_daily:YYYY-MM-DD</tspan> · daily input and output totals, per-agent split, token_usage_complete</text><text class="p2" x="36" y="616">The installed /health reads these totals. The 0.33 serving probe skips usage so it can return while the writer is busy.</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#runner-and-capacity-observability"><g class="n line k-host" id="ec">
     <rect class="box" x="32" y="272" width="190" height="70" rx="9"/>

@@ -96,6 +96,7 @@ void main() {
         'content_types',
       ]);
       expect(_node(schema, 'container.registries.<entry>').containsKey('required'), isFalse);
+      expect(_node(schema, 'harness.acp.agents.<entry>')['required'], ['binary', 'runs_unguarded_on_host']);
       final required = [
         for (final position in positions)
           if (position['required'] case final List<Object?> names) names.join(','),
@@ -106,7 +107,7 @@ void main() {
         reason: 'allowlist and Slack feed rows require id',
       );
       expect(_node(schema, 'github.triggers.[]')['required'], ['workflow']);
-      expect(required, hasLength(12));
+      expect(required, hasLength(13));
     });
 
     test('every read-only field describes itself as file-only', () {
@@ -182,6 +183,7 @@ void main() {
     test('an operator-named entry is typed while a shapeless sub-map stays open', () {
       final entry = _node(schema, 'mcp_servers.<entry>');
       expect(entry['additionalProperties'], false);
+      expect(_node(schema, 'providers.<entry>')['additionalProperties'], isNull, reason: 'provider entries are open');
       expect(_node(schema, 'mcp_servers.<entry>.network_class')['enum'], ['local', 'private', 'public']);
       expect(_node(schema, 'mcp_servers.<entry>.rate_limit.calls')['type'], 'integer');
     });
@@ -259,7 +261,7 @@ void main() {
     });
 
     test('the divergence this story declines to widen is untouched', () {
-      expect(ConfigMeta.fields['channels.google_chat.quote_reply']!.allowedValues, ['disabled', 'sender', 'native']);
+      expect(ConfigMeta.fields['channels.google_chat.quote_reply']!.allowedValues, ['disabled', 'sender']);
       expect(_node(schema, 'channels.google_chat.quote_reply')['type'], 'string');
     });
 

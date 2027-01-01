@@ -54,7 +54,8 @@ Future<String?> _resolveSymbolicHeadBranch(String workingDirectory) async {
 /// the run's outcome. [restoreFromKeptBranch] moves a checkout the run left standing on a kept branch back to the
 /// base; only the run's own end does that, since later the user may have checked the branch out.
 ///
-/// A worktree is removed unless a failed run left uncommitted changes in it ([WorkflowGitCleanupPlan.keptWorktrees]).
+/// A failed run keeps worktrees with uncommitted changes. A server retry also needs its recorded worktrees and
+/// integration branch because it validates every binding and reuses the confirmed branch initialization.
 /// The branch checked out in a kept one stays too, whatever it holds.
 ///
 /// Tolerant of a `ProcessException` throughout: teardown runs while the
@@ -65,6 +66,7 @@ Future<void> _runWorkflowGitCleanupPlan(
   required WorkflowRun? run,
   Set<String> remoteBranchesToDelete = const {},
   bool restoreFromKeptBranch = false,
+  bool keepForRetry = false,
 }) async {
   final cleanupLog = _cleanupLog;
   final projectDir = cleanupPlan.projectDir;
@@ -82,12 +84,10 @@ Future<void> _runWorkflowGitCleanupPlan(
     final detail = result.exitCode == 0 ? 'succeeded' : 'failed: ${(result.stderr as String).trim()}';
     cleanupLog.info('Remote workflow branch cleanup for "$branch" $detail');
   }
-  final keptWorktrees = await cleanupPlan.keptWorktrees(run);
+  final keptWorktrees = await cleanupPlan.keptWorktrees(run, keepForRetry: keepForRetry);
   for (final worktreePath in cleanupPlan.worktreePaths) {
-    if (keptWorktrees.contains(worktreePath)) {
-      cleanupLog.info(
-        'Kept workflow worktree "$worktreePath": it holds changes that are not committed, or Git cannot read it',
-      );
+    if (keptWorktrees[worktreePath] case final reason?) {
+      cleanupLog.info('Kept workflow worktree "$worktreePath": $reason');
       continue;
     }
     final result = await _runCleanupGit(
@@ -109,10 +109,13 @@ Future<void> _runWorkflowGitCleanupPlan(
       if (await _localBranchExists(projectDir, branch)) branch,
   };
   final deliveredRefs = await _deliveredWorkflowRefs(run, base, projectDir: projectDir, branches: cleanupPlan.branches);
-  final heldBranches = await _branchesOfKeptWorktrees(cleanupPlan, keptWorktrees);
+  final heldBranches = await _branchesOfKeptWorktrees(cleanupPlan, keptWorktrees.keys);
+  final integrationBranch = keepForRetry && run != null ? workflowIntegrationBranch(run) : null;
   final deletable = <String>{};
   for (final branch in localBranches) {
-    if (heldBranches.contains(branch)) {
+    if (branch == integrationBranch) {
+      cleanupLog.info('Kept workflow branch "$branch" for retry');
+    } else if (heldBranches.contains(branch)) {
       cleanupLog.info('Kept workflow branch "$branch": it is checked out in a kept worktree');
     } else if (await _holdsUndeliveredCommits(projectDir, branch, deliveredRefs)) {
       cleanupLog.info(
@@ -190,7 +193,7 @@ Future<List<String>> _deliveredWorkflowRefs(
   ];
 }
 
-Future<Set<String>> _branchesOfKeptWorktrees(WorkflowGitCleanupPlan plan, List<String> keptWorktrees) async {
+Future<Set<String>> _branchesOfKeptWorktrees(WorkflowGitCleanupPlan plan, Iterable<String> keptWorktrees) async {
   if (keptWorktrees.isEmpty) return const {};
   try {
     return await plan.branchesCheckedOutIn(keptWorktrees);

@@ -191,10 +191,10 @@ List<Object?>? _enumOf(_Declaration leaf) {
 }
 
 Map<String, Object?> _entrySchema(ConfigEntryShape? shape, String tierSuffix) => switch (shape) {
-  ObjectEntry(:final fields, :final requiredFields) => {
+  ObjectEntry(:final fields, :final requiredFields, :final isOpen) => {
     ..._objectSchema({for (final field in fields.entries) field.key: _entryDeclarationOf(field.value, tierSuffix)}),
     if (requiredFields.isNotEmpty) 'required': requiredFields,
-  },
+  }..removeWhere((keyword, _) => isOpen && keyword == 'additionalProperties'),
   ValueEntry(:final value) => _nodeSchema(_entryDeclarationOf(value, tierSuffix), null),
   // Keys defined outside this registry: described as an object and nothing more.
   OpaqueEntry() || null => {'type': 'object'},

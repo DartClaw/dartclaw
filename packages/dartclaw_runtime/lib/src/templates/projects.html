@@ -27,7 +27,7 @@
           <span tl:if="${project.isDefault}" class="type-badge">Default</span>
         </div>
         <div class="card-header-actions">
-          <button class="btn btn-sm" type="button"
+          <button tl:if="${project.hasRemote}" class="btn btn-sm" type="button"
                   hx-target="#projects-content" hx-swap="outerHTML"
                   tl:attr="hx-post=${project.fetchUrl}">Fetch</button>
           <button tl:if="${project.isEditable}" class="btn btn-ghost btn-sm" type="button"

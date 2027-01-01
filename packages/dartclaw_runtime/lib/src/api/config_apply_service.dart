@@ -94,6 +94,7 @@ final class ConfigApplyService {
     final freshConfig = this.freshConfig();
 
     final errors = validator.validate(updates, currentValues: currentConfigValues(freshConfig));
+    if (errors.isEmpty) errors.addAll(await _loadRefusal(updates));
     if (errors.isNotEmpty) {
       return ConfigApplyResult(errors: errors, applied: const [], pendingRestart: const []);
     }
@@ -169,6 +170,22 @@ final class ConfigApplyService {
       applied: appliedFields.keys.toList(),
       pendingRestart: pendingRestartFields.keys.toList(),
     );
+  }
+
+  /// The refusal the edited file would meet at every later load.
+  ///
+  /// Writing such a file would stop the next start and take away the settings
+  /// page that could correct it. Rules that span sections, such as Slack's,
+  /// live in the loader alone.
+  Future<List<ValidationError>> _loadRefusal(Map<String, dynamic> updates) async {
+    if (updates.isEmpty) return const [];
+    final edited = await writer.previewFields(updates);
+    try {
+      loadDartclawConfig(configPath: writer.configPath, fileReader: (_) => edited);
+      return const [];
+    } on FormatException catch (e) {
+      return [ValidationError(field: updates.keys.first, message: e.message)];
+    }
   }
 }
 

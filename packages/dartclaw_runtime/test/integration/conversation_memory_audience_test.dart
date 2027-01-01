@@ -672,8 +672,8 @@ void main() {
     final recall = toolResult(await callTool(owner, 'memory_search', arguments: {'query': 'thread-alpha-private'}));
     expect(resultPayload(recall)['results'], isEmpty);
 
-    final memory = MemoryFileService(baseDir: config.workspaceDir, corpusService: corpus);
-    addTearDown(memory.dispose);
+    final memory = MemoryFileService(corpusService: corpus);
+    addTearDown(memory.corpusService.close);
     await memory.appendDailyLog(
       'owner-scheduled-source',
       source: MemorySourceRef(
@@ -928,8 +928,8 @@ Future<void> verifyAdmittedDurableCapture() async {
   final volatileWorker = FakeAgentHarness();
   addTearDown(volatileWorker.dispose);
   // Retention is decided by the session store independently of the provider container.
-  final volatileMemory = MemoryFileService(baseDir: config.workspaceDir);
-  addTearDown(volatileMemory.dispose);
+  final volatileMemory = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: config.workspaceDir));
+  addTearDown(volatileMemory.corpusService.close);
   final volatileRunner = implementation.TurnRunner(
     harness: volatileWorker,
     messages: runtime.messageService,
@@ -1027,13 +1027,13 @@ Future<StorageWiring> _openHybrid(
 }) async {
   final bus = EventBus();
   addTearDown(bus.dispose);
+  final indices = {PostgresFtsTable.memoryChunks: ?memoryIndex};
   final wiring = StorageWiring(
     config: config,
     eventBus: bus,
-    taskBackendFactory: (_) async => PostgresVectorTestBackend(),
-    taskBackendIsPrepared: true,
+    taskBackendFactory: (_) async => PostgresVectorTestBackend(lexicalIndexes: indices),
     searchIndexFactory: (_, table, {required withinTransaction}) =>
-        table == PostgresFtsTable.memoryChunks && memoryIndex != null ? memoryIndex : InMemoryFullTextIndex(),
+        indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     embeddingProviderFactory: () => CallbackEmbeddingProvider(
       embedDocuments: (documents) async {
         embedded.addAll(documents);
@@ -1097,7 +1097,6 @@ Future<DartclawRuntime> _openRuntime(
         return harness;
       }),
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     resolvedAssets: const ResolvedAssets.embedded(),

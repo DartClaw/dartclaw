@@ -48,7 +48,7 @@ void main() {
     }
 
     test('a start the server refuses as a precondition exits non-zero with its message', () async {
-      const message = 'Project "acme" already has an active improvement run: run-r1 (running).';
+      const message = 'A project this run needs is not ready';
       final transport = FakeApiTransport(
         sendResponses: [
           _jsonResponse(409, {
@@ -69,10 +69,10 @@ void main() {
           ),
         );
       await expectLater(
-        runner.run(['run', 'propose-improvements', '--var', 'PROJECT=acme']),
+        runner.run(['run', 'demo-workflow']),
         throwsA(isA<FakeExit>().having((e) => e.code, 'code', isNot(0))),
       );
-      expect(errors.join('\n'), contains('run-r1'));
+      expect(errors.join('\n'), contains(message));
       expect(transport.requests, hasLength(1));
     });
 

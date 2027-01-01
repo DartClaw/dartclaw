@@ -96,7 +96,7 @@
 
   <text class="kick" x="24" y="32">DATA FLOW · CANONICAL SOURCES TO SEARCH ROWS</text>
   <text class="title" x="24" y="58">Derived search projections</text>
-  <text class="lede" x="24" y="80">Memory and chat project files into search rows. Evidence projects live records and keeps their attribution.</text>
+  <text class="lede" x="24" y="80">Workspace documents and eligible PostgreSQL originals feed search. Every hit reopens its authorized source.</text>
 
   <g class="k-store"><rect class="band" x="16" y="104" width="312" height="422" rx="14"/><text class="kick" x="32" y="126">MEMORY · OWNER OR NAMED AGENT</text></g>
   <g class="k-store"><rect class="band" x="344" y="104" width="312" height="422" rx="14"/><text class="kick" x="360" y="126">CONVERSATION · DURABLE CHAT SESSIONS</text></g>
@@ -146,20 +146,20 @@
     <text class="sub" x="44" y="505">fingerprint, dimension</text>
     <g class="d"><text class="p1" x="36" y="748"><tspan class="b">memory_vectors</tspan> · PostgresVectorIndex: transactional mutations; ranking scoped by user_id and filtered to the query fingerprint and dimension</text><text class="p2" x="36" y="768">VectorSynchronizer reuses a vector only if content hash and provider fingerprint match, and refuses a late result whose source changed.</text></g>
   </g></a>
-  <a href="../data-model.md#sessions-and-messages"><g class="n tint k-store" id="cmsgs">
+  <a href="../data-model.md#epoch-2-conversation-records"><g class="n tint k-store" id="cmsgs">
     <rect class="box" x="360" y="136" width="280" height="64" rx="9"/>
-    <text class="name mono-name" x="372" y="159">messages.ndjson</text>
-    <g class="badge"><rect x="541" y="147" width="89" height="16" rx="8"/><text x="586" y="159">FILE BACKUP</text></g>
-    <text class="sub" x="372" y="177">durable conversation originals</text>
+    <text class="name mono-name" x="372" y="159">messages</text>
+    <g class="badge"><rect x="541" y="147" width="89" height="16" rx="8"/><text x="586" y="159">PG_DUMP</text></g>
+    <text class="sub" x="372" y="177">durable PostgreSQL originals</text>
     <text class="sub" x="372" y="193">user, main or channel origin</text>
-    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">messages.ndjson</tspan> · durable user and assistant originals with a proven conversation origin</text><text class="p2" x="36" y="768">Only user and assistant messages the ConversationState shows are projected; queued, held or removed input is excluded.</text></g>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">messages</tspan> · The durable conversation owner stores ordered user and assistant originals under their admitted lifetime.</text><text class="p2" x="36" y="768">Only originals visible under current rights enter search. Queued, held and removed inputs stay excluded.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="cproj">
     <rect class="box" x="360" y="240" width="280" height="64" rx="9"/>
     <text class="name mono-name" x="372" y="263">ConversationIndexProjection</text>
     <text class="sub" x="372" y="281">document id = session/lifetime/message</text>
-    <text class="sub" x="372" y="297">one chunk per message</text>
-    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">ConversationIndexProjection</tspan> · one chunk per visible original, keyed by principal, session, lifetime and message</text><text class="p2" x="36" y="768">ConversationIndexer, an observer of MessageService and SessionService, maintains the rows on a serialized chain; archival preserves the origin.</text></g>
+    <text class="sub" x="372" y="297">one chunk per visible original</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">ConversationIndexProjection</tspan> · Original admission and eligible lexical rows commit in the same writer transaction.</text><text class="p2" x="36" y="768">The document identity keeps branches independent and rejects delayed updates to an old lifetime.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="cchunks">
     <rect class="box" x="360" y="344" width="280" height="64" rx="9"/>
@@ -210,9 +210,9 @@
     <rect class="box" x="32" y="576" width="296" height="76" rx="9"/>
     <text class="name mono-name" x="44" y="599">live writes</text>
     <text class="sub" x="44" y="616">memory: post-commit corpus hook</text>
-    <text class="sub" x="44" y="630">chat: ConversationIndexer, one queue</text>
-    <text class="sub" x="44" y="644">evidence: lexical in the apply transaction</text>
-    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">live writes</tspan> · memory writes re-project through a post-commit hook; conversation rows follow MessageService and SessionService</text><text class="p2" x="36" y="768">A failed projection marks the index degraded or is logged; it never fails the write or message persistence. Later rebuilds reconcile missed work.</text></g>
+    <text class="sub" x="44" y="630">conversation: original transaction</text>
+    <text class="sub" x="44" y="644">evidence: same ingest transaction</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">live writes</tspan> · The memory owner tracks post-commit projection health. Conversation and evidence originals commit with their lexical rows.</text><text class="p2" x="36" y="768">Hybrid search reconciles vectors separately. Embedding failure leaves lexical hits available.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n tint k-host" id="startup">
     <rect class="box" x="352" y="576" width="296" height="76" rx="9"/>
@@ -227,9 +227,9 @@
     <text class="name mono-name" x="684" y="599">dartclaw rebuild-index</text>
     <g class="badge"><rect x="897" y="587" width="61" height="16" rx="8"/><text x="928" y="599">STOPPED</text></g>
     <text class="sub" x="684" y="616">memory: one transaction per principal</text>
-    <text class="sub" x="684" y="630">conversation: clear, then repopulate</text>
-    <text class="sub" x="684" y="644">evidence chunks: maintained by ingestion</text>
-    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">dartclaw rebuild-index</tspan> · run with DartClaw stopped: each principal's memory rows are populated, validated and swapped in one transaction</text><text class="p2" x="36" y="768">Conversation rows are cleared, then repopulated, so a crash can leave them partial until rerun. NDJSON, wiki pages and KG facts are never changed.</text></g>
+    <text class="sub" x="684" y="630">chat: visible PostgreSQL originals</text>
+    <text class="sub" x="684" y="644">evidence: live permitted records</text>
+    <g class="d"><text class="p1" x="36" y="748"><tspan class="b">dartclaw rebuild-index</tspan> · Run offline. Acquire the serving writer lock and verify the installation before rebuilding.</text><text class="p2" x="36" y="768">Rebuild uses canonical Markdown and authorized originals. Both installed command names use the same stores.</text></g>
   </g></a>
   <g transform="translate(24,674)">
     <g class="tint k-store"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">canonical source</text>

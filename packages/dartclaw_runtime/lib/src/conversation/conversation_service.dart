@@ -64,6 +64,7 @@ final class ConversationAdmission {
 /// Owns recoverable ordinary-conversation admission and serialized queue/control transitions.
 final class ConversationService {
   static const _uuid = Uuid();
+
   static final _log = Logger('ConversationService');
   static final _attachmentIdPattern = RegExp(r'^[0-9a-fA-F-]{36}$');
   static const _maxDisplayPayloadChars = 64 * 1024;
@@ -158,7 +159,10 @@ final class ConversationService {
     return session;
   }
 
-  Future<ConversationState> snapshot(String sessionId) => _snapshot(sessionId);
+  /// With [currentOnly], reads just the live work and pending approvals instead of the whole history.
+  /// A file-backed or process-retained session still returns everything it holds.
+  Future<ConversationState> snapshot(String sessionId, {bool currentOnly = false}) =>
+      _snapshot(sessionId, currentOnly: currentOnly);
 
   Future<EffectiveConversationContext> newChatContext(String? projectId) => _newChatContext(projectId);
 
@@ -313,7 +317,7 @@ final class ConversationService {
   /// Builds export data from the same bounded, visible history projection served to the UI.
   Future<Map<String, Object?>> preparedExport(
     String sessionId, {
-    required Map<String, Object?> Function(ConversationAttachmentManifest attachment) attachmentAvailability,
+    required FutureOr<Map<String, Object?>> Function(ConversationAttachmentManifest attachment) attachmentAvailability,
   }) async {
     final pages = <Map<String, Object?>>[];
     int? before;
@@ -324,19 +328,34 @@ final class ConversationService {
       before = page['earliest_cursor'] as int?;
     } while (before != null);
     final state = await snapshot(sessionId);
+    final server = messages.conversations?.attachments;
+    final durable = server != null && (await sessions.getSession(sessionId))?.retention.isDurable == true;
+    final visible = pages.reversed
+        .expand((page) => page['messages']! as List)
+        .cast<Map<String, Object?>>()
+        .toList(growable: false);
+    final visibleIds = visible.map((message) => message['id']! as String).toSet();
+    final accepted = durable
+        ? (await server.manifest(sessionId, visibleMessages: visibleIds)).map(ConversationAttachmentManifest.fromJson)
+        : state.submissions
+              .where((submission) => visibleIds.contains(submission.messageId))
+              .expand((submission) => submission.attachments);
     final recordIds = <String>{};
     return {
-      'messages': pages.reversed.expand((page) => page['messages']! as List).toList(growable: false),
+      'messages': visible,
       'records': pages.reversed
           .expand((page) => page['records']! as List)
           .where((record) => record is Map && record['id'] is String && recordIds.add(record['id'] as String))
           .toList(growable: false),
       'branches': pages.reversed.expand((page) => page['branches']! as List).toSet().toList(growable: false),
-      'attachments': state.submissions
-          .expand((submission) => submission.attachments)
-          .toSet()
-          .map((attachment) => {...attachment.toJson(), ...attachmentAvailability(attachment)})
-          .toList(growable: false),
+      'attachments': [
+        for (final attachment in accepted.toSet())
+          {
+            ...attachment.toJson(),
+            'filename': _redactor.redact(attachment.filename),
+            ...await attachmentAvailability(attachment),
+          },
+      ],
     };
   }
 
@@ -351,10 +370,36 @@ final class ConversationService {
     Object? result,
     int? elapsedMs,
   }) => mutations.run(sessionId, () async {
-    var snapshot = await sessions.getConversationState(sessionId);
+    final snapshot = await sessions.getDispatchState(sessionId, turnId: turnId, recordIds: [toolId]);
     _requireAttempt(snapshot, attemptId, turnId);
+    return _recordToolTransition(
+      sessionId,
+      snapshot,
+      attemptId: attemptId,
+      turnId: turnId,
+      toolId: toolId,
+      toolName: toolName,
+      state: state,
+      arguments: arguments,
+      result: result,
+      elapsedMs: elapsedMs,
+    );
+  });
+
+  Future<ConversationDisplayRecord> _recordToolTransition(
+    String sessionId,
+    ConversationState snapshot, {
+    required String attemptId,
+    required String turnId,
+    required String toolId,
+    required String toolName,
+    required ConversationRecordState state,
+    Object? arguments,
+    Object? result,
+    int? elapsedMs,
+  }) async {
     final existing = snapshot.findRecord(toolId);
-    final redactedToolName = _redactor.redact(toolName);
+    final redactedToolName = _displayText(toolName);
     if (existing != null &&
         (existing.kind != ConversationRecordKind.tool ||
             existing.attemptId != attemptId ||
@@ -396,38 +441,42 @@ final class ConversationService {
             elapsedMs: elapsedMs,
             updatedAt: now,
           );
-    snapshot = snapshot.putRecord(record);
-    await _persistSnapshot(sessionId, snapshot);
+    await _persistSnapshot(sessionId, snapshot.putRecord(record));
     return record;
-  });
+  }
 
   Future<void> retainRuntimeToolEvent(String sessionId, String turnId, BridgeEvent event) async {
-    final state = await snapshot(sessionId);
-    final claim = _submissionForTurn(state, turnId);
-    if (claim?.attemptId == null) return;
-    if (event is ToolUseEvent) {
-      await recordToolTransition(
-        sessionId: sessionId,
-        attemptId: claim!.attemptId!,
-        turnId: turnId,
-        toolId: event.toolId,
-        toolName: event.toolName,
-        state: ConversationRecordState.running,
-        arguments: event.input,
-      );
-    } else if (event is ToolResultEvent) {
-      final latest = await snapshot(sessionId);
-      final existing = latest.findRecord(event.toolId);
-      await recordToolTransition(
-        sessionId: sessionId,
-        attemptId: claim!.attemptId!,
-        turnId: turnId,
-        toolId: event.toolId,
-        toolName: existing?.label ?? 'tool',
-        state: event.isError ? ConversationRecordState.failed : ConversationRecordState.succeeded,
-        result: event.output,
-      );
-    }
+    final toolId = switch (event) {
+      ToolUseEvent(:final toolId) || ToolResultEvent(:final toolId) => toolId,
+      _ => null,
+    };
+    if (toolId == null) return;
+    await _runCallback(sessionId, turnId, toolId, (snapshot, attemptId) async {
+      if (attemptId == null) return;
+      if (event is ToolUseEvent) {
+        await _recordToolTransition(
+          sessionId,
+          snapshot,
+          attemptId: attemptId,
+          turnId: turnId,
+          toolId: event.toolId,
+          toolName: event.toolName,
+          state: ConversationRecordState.running,
+          arguments: event.input,
+        );
+      } else if (event is ToolResultEvent) {
+        await _recordToolTransition(
+          sessionId,
+          snapshot,
+          attemptId: attemptId,
+          turnId: turnId,
+          toolId: event.toolId,
+          toolName: snapshot.findRecord(event.toolId)?.label ?? 'tool',
+          state: event.isError ? ConversationRecordState.failed : ConversationRecordState.succeeded,
+          result: event.output,
+        );
+      }
+    });
   }
 
   Future<ConversationDisplayRecord> recordApprovalRequest({
@@ -439,15 +488,37 @@ final class ConversationService {
     required Object target,
     required DateTime expiresAt,
   }) => mutations.run(sessionId, () async {
-    var snapshot = await sessions.getConversationState(sessionId);
+    final snapshot = await sessions.getDispatchState(sessionId, turnId: turnId, recordIds: [requestId]);
     _requireAttempt(snapshot, attemptId, turnId);
+    return _recordApprovalRequest(
+      sessionId,
+      snapshot,
+      attemptId: attemptId,
+      turnId: turnId,
+      requestId: requestId,
+      action: action,
+      target: target,
+      expiresAt: expiresAt,
+    );
+  });
+
+  Future<ConversationDisplayRecord> _recordApprovalRequest(
+    String sessionId,
+    ConversationState snapshot, {
+    required String attemptId,
+    required String turnId,
+    required String requestId,
+    required String action,
+    required Object target,
+    required DateTime expiresAt,
+  }) async {
     final existing = snapshot.findRecord(requestId);
     if (existing != null) {
       final redactedTarget = _displayPayload(target).text;
       if (existing.kind == ConversationRecordKind.approval &&
           existing.attemptId == attemptId &&
           existing.turnId == turnId &&
-          existing.label == _redactor.redact(action) &&
+          existing.label == _displayText(action) &&
           existing.arguments == redactedTarget &&
           existing.expiresAt == expiresAt.toUtc()) {
         return existing;
@@ -461,46 +532,44 @@ final class ConversationService {
       turnId: turnId,
       kind: ConversationRecordKind.approval,
       state: ConversationRecordState.pending,
-      label: _redactor.redact(action),
+      label: _displayText(action),
       arguments: _displayPayload(target).text,
       expiresAt: expiresAt.toUtc(),
       createdAt: now,
       updatedAt: now,
     );
-    snapshot = snapshot.putRecord(record);
-    await _persistSnapshot(sessionId, snapshot);
+    await _persistSnapshot(sessionId, snapshot.putRecord(record));
     final observer = _inputRequestedObserver;
     if (observer != null) unawaited(_trackWork(observer(sessionId)));
     return record;
-  });
-
-  Future<void> retainRuntimeApproval(RuntimeToolApprovalRequest request) => _trackWork(_retainRuntimeApproval(request));
-
-  Future<void> _retainRuntimeApproval(RuntimeToolApprovalRequest request) async {
-    final state = await snapshot(request.sessionId);
-    final claim = _submissionForTurn(state, request.turnId);
-    if (claim?.attemptId == null) {
-      throw const ConversationMutationException(
-        409,
-        'APPROVAL_ATTEMPT_UNAVAILABLE',
-        'Approval request has no owning attempt',
-      );
-    }
-    await recordApprovalRequest(
-      sessionId: request.sessionId,
-      attemptId: claim!.attemptId!,
-      turnId: request.turnId,
-      requestId: request.requestId,
-      action: request.action,
-      target: request.target,
-      expiresAt: request.expiresAt,
-    );
   }
+
+  Future<void> retainRuntimeApproval(RuntimeToolApprovalRequest request) => _trackWork(
+    _runCallback(request.sessionId, request.turnId, request.requestId, (snapshot, attemptId) async {
+      if (attemptId == null) {
+        throw const ConversationMutationException(
+          409,
+          'APPROVAL_ATTEMPT_UNAVAILABLE',
+          'Approval request has no owning attempt',
+        );
+      }
+      await _recordApprovalRequest(
+        request.sessionId,
+        snapshot,
+        attemptId: attemptId,
+        turnId: request.turnId,
+        requestId: request.requestId,
+        action: request.action,
+        target: request.target,
+        expiresAt: request.expiresAt,
+      );
+    }),
+  );
 
   Future<void> closeRuntimeApproval(String sessionId, String turnId, String requestId, bool approved, bool expired) =>
       _trackWork(
         mutations.run(sessionId, () async {
-          var state = await sessions.getConversationState(sessionId);
+          var state = await sessions.getDispatchState(sessionId, recordIds: [requestId]);
           final request = state.findRecord(requestId);
           if (request == null || request.kind != ConversationRecordKind.approval || request.turnId != turnId) return;
           if (request.state != ConversationRecordState.pending && request.state != ConversationRecordState.resolving) {
@@ -527,14 +596,9 @@ final class ConversationService {
     required bool approved,
     int? expectedRevision,
   }) => mutations.run(sessionId, () async {
-    var snapshot = await sessions.getConversationState(sessionId);
+    var snapshot = await sessions.getDispatchState(sessionId, turnId: turnId, recordIds: [requestId]);
     if (expectedRevision != null && snapshot.revision != expectedRevision) {
-      throw ConversationMutationException(
-        409,
-        'STALE_CONVERSATION_REVISION',
-        'Conversation state changed',
-        current: snapshot,
-      );
+      throw ConversationMutationException(409, 'STALE_CONVERSATION_REVISION', 'Conversation state changed');
     }
     _requireAttempt(snapshot, attemptId, turnId);
     final request = snapshot.findRecord(requestId);
@@ -622,42 +686,37 @@ final class ConversationService {
     if (source == null) {
       throw const ConversationMutationException(404, 'ATTEMPT_NOT_FOUND', 'Source attempt is unavailable');
     }
-    if (source.workState != ConversationWorkState.failed && source.workState != ConversationWorkState.cancelled) {
+    final failedOrCancelled =
+        source.workState == ConversationWorkState.failed || source.workState == ConversationWorkState.cancelled;
+    final retryable = switch ((messages.conversations, source.turnId)) {
+      (final store?, final turn?) when failedOrCancelled || source.workState == ConversationWorkState.uncertain =>
+        await store.canRetryProvider(turn, failedOrCancelled: failedOrCancelled),
+      _ => failedOrCancelled,
+    };
+    if (!retryable) {
       throw const ConversationMutationException(
         409,
         'ATTEMPT_NOT_RETRYABLE',
         'Only failed or cancelled attempts can retry',
       );
     }
-    final admission = await submit(
-      sessionId: sessionId,
-      submissionId: mutationId,
-      revisionId: '$mutationId-retry',
-      message: source.message,
-      attachments: source.attachments.map((attachment) => {'id': attachment.id}).toList(growable: false),
-      references: source.references,
-      retainedContext: source.admittedContext,
-      expectedLifetime: sourceState.lifetime,
+    await _revalidateContext(source.admittedContext!);
+    return mutations.run(
+      sessionId,
+      () => _submitLocked(
+        sessionId: sessionId,
+        submissionId: mutationId,
+        revisionId: '$mutationId-retry',
+        message: source.message,
+        attachments: [
+          for (final attachment in source.attachments) {'id': attachment.id},
+        ],
+        references: source.references,
+        retainedContext: source.admittedContext,
+        expectedLifetime: sourceState.lifetime,
+        retryOf: source,
+      ),
     );
-    await mutations.run(sessionId, () async {
-      var current = await sessions.getConversationState(sessionId);
-      if (current.lifetime != sourceState.lifetime || current.findBranch(mutationId) != null) return;
-      current = current.putBranch(
-        ConversationBranchLink(
-          mutationId: mutationId,
-          kind: ConversationBranchKind.retry,
-          sourceSessionId: sessionId,
-          sourceMessageId: source.messageId,
-          sourceAttemptId: source.attemptId,
-          destinationSessionId: sessionId,
-          destinationMessageId: admission.submission.messageId,
-          destinationAttemptId: admission.submission.attemptId,
-          createdAt: clock().toUtc(),
-        ),
-      );
-      await _persistSnapshot(sessionId, current);
-    });
-    return admission;
   }
 
   Future<Map<String, Object?>> branchFromMessage({
@@ -672,9 +731,13 @@ final class ConversationService {
       throw const ConversationMutationException(400, 'INVALID_BRANCH_KIND', 'Retry uses an attempt boundary');
     }
     var sourceState = await sessions.getConversationState(sessionId);
+    final intent = sha256
+        .convert(utf8.encode(jsonEncode([kind.name, sourceMessageId, editedMessage?.trim()])))
+        .toString();
     final repeated = sourceState.findBranch(mutationId);
     if (repeated != null) {
-      if (repeated.kind != kind ||
+      if (repeated.intent != intent ||
+          repeated.kind != kind ||
           repeated.sourceSessionId != sessionId ||
           repeated.sourceMessageId != sourceMessageId) {
         throw const ConversationMutationException(
@@ -683,7 +746,20 @@ final class ConversationService {
           'Mutation identity belongs to a different recovery action',
         );
       }
-      if (repeated.completed) return repeated.toJson();
+      if (repeated.completed) {
+        final destination = await sessions.getSession(repeated.destinationSessionId);
+        if (destination == null ||
+            destination.type == SessionType.archive ||
+            (await sessions.getConversationState(destination.id)).lifetime != 0) {
+          throw const ConversationMutationException(
+            409,
+            'STALE_CONVERSATION_LIFETIME',
+            'The destination has been retired',
+          );
+        }
+        await _revalidateContext((await sessions.getConversationState(destination.id)).nextContext!);
+        return repeated.toJson();
+      }
     }
     if (repeated == null && expectedRevision != null && sourceState.revision != expectedRevision) {
       throw ConversationMutationException(
@@ -718,7 +794,7 @@ final class ConversationService {
     final ownerClaim = boundaryExchange == null
         ? sourceClaim
         : _submissionForTurn(sourceState, boundaryExchange.completion.turnId);
-    if (ownerClaim != null && !_isTerminal(ownerClaim.workState)) {
+    if (ownerClaim != null && !ownerClaim.workState.isTerminal) {
       throw const ConversationMutationException(409, 'MESSAGE_NOT_COMPLETE', 'Active history cannot be branched');
     }
     if (kind == ConversationBranchKind.edit && sourceMessage.role != 'user') {
@@ -751,6 +827,7 @@ final class ConversationService {
         repeated ??
         ConversationBranchLink(
           mutationId: mutationId,
+          intent: intent,
           kind: kind,
           sourceSessionId: sessionId,
           sourceMessageId: sourceMessageId,
@@ -761,6 +838,19 @@ final class ConversationService {
           completed: false,
           createdAt: clock().toUtc(),
         );
+    if (await _usesPostgres(sessionId)) {
+      return _commitBranch(
+        sourceSession,
+        sourceState,
+        branch,
+        context,
+        prefix,
+        sourceMessage,
+        sourceClaim,
+        editedReferences,
+        text,
+      );
+    }
     if (repeated == null) {
       sourceState = sourceState.putBranch(branch);
       await _persistSnapshot(sessionId, sourceState);
@@ -805,6 +895,9 @@ final class ConversationService {
         throw const ConversationMutationException(400, 'UNKNOWN_ATTACHMENT', 'Attachment was not uploaded');
       }
       return resolved;
+    }
+    if (messages.conversations?.attachments case final store?) {
+      return readProtectedAttachment(store, sessionId, attachmentId);
     }
     return readStagedAttachment(_attachmentsDir(sessionId), attachmentId);
   }
@@ -876,11 +969,13 @@ final class ConversationService {
     EffectiveConversationContext? retainedContext,
     int? expectedLifetime,
     String? steerTurnId,
+    ConversationSubmissionClaim? retryOf,
     int? expectedRevision,
   }) async {
     _requireAdmission();
     requireSession(await sessions.getSession(sessionId), writable: true);
-    var state = await sessions.getConversationState(sessionId);
+    // A refused steer returns the current state to its caller. An ordinary submission returns only its revision.
+    var state = await sessions.getConversationState(sessionId, withRecords: steerTurnId != null);
     if (expectedLifetime != null && state.lifetime != expectedLifetime) {
       throw ConversationMutationException(
         409,
@@ -929,6 +1024,13 @@ final class ConversationService {
       references: references,
     );
     final existing = state.findSubmission(submissionId);
+    if (retryOf != null && state.findBranch(submissionId)?.sourceAttemptId != retryOf.attemptId && existing != null) {
+      throw const ConversationMutationException(
+        409,
+        'HISTORY_IDENTITY_CONFLICT',
+        'Retry identity already belongs to another operation',
+      );
+    }
     if (existing != null) {
       if (existing.revisionId != revisionId || existing.payloadDigest != payloadDigest) {
         throw ConversationMutationException(
@@ -947,24 +1049,35 @@ final class ConversationService {
 
     final now = clock().toUtc();
     final queued = turns.isActive(sessionId) || _hasBlockingDispatch(state) || _hasQueuedWork(state);
-    var submission = ConversationSubmissionClaim(
+    var submission = _claim(
       submissionId: submissionId,
       revisionId: revisionId,
       messageId: _uuid.v4(),
-      attemptId: queued ? null : _uuid.v4(),
-      queueId: queued ? _uuid.v4() : null,
-      payloadDigest: payloadDigest,
       message: message,
+      queued: queued,
+      payloadDigest: payloadDigest,
       references: references,
-      attachments: manifests,
-      commitState: SubmissionCommitState.preparing,
-      workState: queued ? ConversationWorkState.queued : ConversationWorkState.accepted,
-      createdAt: now,
-      updatedAt: now,
+      manifests: manifests,
       admittedContext: admittedContext,
+      now: now,
     );
+    if (retryOf != null) {
+      state = state.putBranch(
+        ConversationBranchLink(
+          mutationId: submissionId,
+          kind: ConversationBranchKind.retry,
+          sourceSessionId: sessionId,
+          sourceMessageId: retryOf.messageId,
+          sourceAttemptId: retryOf.attemptId,
+          destinationSessionId: sessionId,
+          destinationMessageId: submission.messageId,
+          destinationAttemptId: submission.attemptId,
+          createdAt: now,
+        ),
+      );
+    }
     var next = state.put(submission);
-    await _persist(sessionId, next, submission, 'preparing_claim');
+    if (!await _usesPostgres(sessionId)) await _persist(sessionId, next, submission, 'preparing_claim');
     final committed = await _completeDurableSequence(sessionId, next, submission);
     submission = committed.submission;
     next = committed.snapshot;
@@ -972,6 +1085,35 @@ final class ConversationService {
     if (queued) return ConversationAdmission(submission: submission, snapshot: next, replayed: false);
     return _dispatch(sessionId, next, submission, replayed: false);
   }
+
+  ConversationSubmissionClaim _claim({
+    required String submissionId,
+    required String revisionId,
+    required String messageId,
+    required String message,
+    required bool queued,
+    required String payloadDigest,
+    required List<Map<String, dynamic>> references,
+    required List<ConversationAttachmentManifest> manifests,
+    required EffectiveConversationContext admittedContext,
+    required DateTime now,
+    SubmissionCommitState commitState = SubmissionCommitState.preparing,
+  }) => ConversationSubmissionClaim(
+    submissionId: submissionId,
+    revisionId: revisionId,
+    messageId: messageId,
+    attemptId: queued ? null : _uuid.v4(),
+    queueId: queued ? _uuid.v4() : null,
+    payloadDigest: payloadDigest,
+    message: message,
+    references: references,
+    attachments: manifests,
+    commitState: commitState,
+    workState: queued ? ConversationWorkState.queued : ConversationWorkState.accepted,
+    createdAt: now,
+    updatedAt: now,
+    admittedContext: admittedContext,
+  );
 
   Future<ConversationAdmission> editQueueItem({
     required String sessionId,
@@ -1014,7 +1156,7 @@ final class ConversationService {
         updatedAt: clock().toUtc(),
       );
       final next = state.put(updated);
-      await _persist(sessionId, next, updated, 'queue_edit_preparing');
+      if (!await _usesPostgres(sessionId)) await _persist(sessionId, next, updated, 'queue_edit_preparing');
       return _completeDurableSequence(sessionId, next, updated);
     }),
   );
@@ -1067,6 +1209,14 @@ final class ConversationService {
               current: state,
             );
           }
+          if (current.commitState != SubmissionCommitState.committed) {
+            throw ConversationMutationException(
+              409,
+              'SUBMISSION_INTEGRITY_FAILED',
+              'Held work failed verification',
+              current: state,
+            );
+          }
           final released = current.copyWith(
             attemptId: _uuid.v4(),
             workState: ConversationWorkState.accepted,
@@ -1107,7 +1257,7 @@ final class ConversationService {
       if (outcome != null) return state;
       throw ConversationMutationException(404, 'TURN_NOT_FOUND', 'Turn not found', current: state);
     }
-    if (current.workState == ConversationWorkState.stopping || _isTerminal(current.workState)) return state;
+    if (current.workState == ConversationWorkState.stopping || current.workState.isTerminal) return state;
     var stopping = current.copyWith(workState: ConversationWorkState.stopping, updatedAt: clock().toUtc());
     state = state.put(stopping);
     await _writeWorkRecords(sessionId, stopping, allowUpdate: true);
@@ -1176,12 +1326,19 @@ final class ConversationService {
       );
     }
     await _cleanupAttachmentPartials(sessionId, state);
-    final completed = state.submissions.any((claim) => claim.turnId != null && !_isTerminal(claim.workState))
-        ? {
+    final interrupted = state.submissions.where((claim) => claim.turnId != null && !claim.workState.isTerminal);
+    final completed = interrupted.isEmpty
+        ? const <String, String>{}
+        : await _usesPostgres(sessionId)
+        ? await messages.conversations!.settledRequests(
+            sessionId,
+            state.lifetime,
+            interrupted.map((claim) => claim.turnId!).toList(),
+          )
+        : {
             for (final pair in selectAdmittedExchanges(await messages.getMessages(sessionId)))
               pair.completion.turnId: pair.request.id,
-          }
-        : const <String, String>{};
+          };
     for (final current in List<ConversationSubmissionClaim>.of(state.submissions)) {
       var updated = current;
       if (current.commitState == SubmissionCommitState.preparing) {
@@ -1232,15 +1389,16 @@ final class ConversationService {
     final context = submission.admittedContext ?? state.nextContext;
     if (context == null) throw StateError('Submission has no admitted context');
     final Message original;
+    final Map<String, dynamic> input;
     try {
       await _revalidateContext(context);
       await _validateReferences(context, submission.references);
-      original = await _verifyCommittedSubmission(sessionId, submission);
+      (original, input) = await _verifyCommittedSubmission(sessionId, submission);
     } catch (error) {
       final failed = submission.copyWith(
         commitState: SubmissionCommitState.integrityFailed,
         workState: ConversationWorkState.held,
-        detail: '$error',
+        detail: error is ConversationMutationException ? error.message : '$error',
         updatedAt: clock().toUtc(),
       );
       final failedState = state.put(failed);
@@ -1314,7 +1472,7 @@ final class ConversationService {
     if (observer != null) unawaited(_trackWork(observer(sessionId)));
     try {
       messages.publishMessage(original);
-      turns.executeTurn(sessionId, turnId, [await messageForTurn(original)], source: 'web');
+      turns.executeTurn(sessionId, turnId, [input], source: 'web');
       await _hit('turn_execute', dispatching);
       unawaited(_trackWork(_observeOutcome(sessionId, turnId)));
     } catch (_) {
@@ -1371,7 +1529,11 @@ final class ConversationService {
         for (final attachment in attachments.whereType<Map<String, dynamic>>())
           if (attachment['id'] case final String id) {...await resolveAttachment(sessionId, id), ...attachment},
     ];
-    final images = await turnImages(_attachmentsDir(sessionId), staged);
+    return _turnEntry(active, staged);
+  }
+
+  Future<Map<String, dynamic>> _turnEntry(Message active, List<Map<String, dynamic>> staged) async {
+    final images = await turnImages(_attachmentsDir(active.sessionId), staged);
     return {
       ..._messageJson(active),
       ...admittedUserEntry(active, staged: staged),
@@ -1405,12 +1567,6 @@ Object? _tryJson(String value) {
     return value;
   }
 }
-
-bool _isTerminal(ConversationWorkState state) =>
-    state == ConversationWorkState.completed ||
-    state == ConversationWorkState.failed ||
-    state == ConversationWorkState.cancelled ||
-    state == ConversationWorkState.removed;
 
 bool _sameContext(EffectiveConversationContext left, EffectiveConversationContext right) =>
     left.projectId == right.projectId &&

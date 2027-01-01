@@ -209,23 +209,8 @@ void main() {
     final fixture = await ReviewFixture.open();
     for (var index = 1; index <= 32; index++) {
       await fixture.exchange('Decision $index');
-      final next = await fixture.service.prepare(
-        fixture.sessionId,
-        scheduled: true,
-        scheduledExtract: (session, state, input, provenance, check) async {
-          final reply = await fixture.service.extract(session, state, input, provenance, check);
-          final changes = (reply.payload!['changes'] as List).cast<Map<String, dynamic>>();
-          changes.first['after'] = 'Decision $index';
-          return FindingsExtraction(
-            payload: {
-              ...reply.payload!,
-              'changes': [changes.first],
-            },
-          );
-        },
-      );
-      final current = await fixture.service.reviewDetail(fixture.sessionId, next.summary!.reviewId!);
-      expect((await fixture.decide(current!)).json['status'], 'saved', reason: 'decision $index');
+      final current = await fixture.scheduledDecision(index);
+      expect((await fixture.decide(current)).json['status'], 'saved', reason: 'decision $index');
     }
     await fixture.exchange('Another decision');
     final next = await fixture.service.prepare(fixture.sessionId, scheduled: true);

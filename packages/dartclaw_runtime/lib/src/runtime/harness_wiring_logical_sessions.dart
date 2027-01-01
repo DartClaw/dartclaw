@@ -23,7 +23,7 @@ extension on HarnessWiring {
             if (createSession) {
               origin = callerOrigin;
               if (_workRefusal?.call(origin) case final refusal?) throw StateError(refusal);
-              final policy = _policyResolver.resolveForAgent(definition, providerId: agentProviderId);
+              final policy = _policyResolver.resolveForAgent(definition);
               session = await _storage.sessions.getOrCreateByKey(
                 sessionId,
                 type: SessionType.logicalAgent,
@@ -94,9 +94,11 @@ extension on HarnessWiring {
               provenance: turnProvenance,
             );
             try {
-              final active = await _storage.messages.insertMessage(
+              final active = await TurnCompletion.admit(
+                _storage.messages,
+                turnId: turnId,
+                replayScope: replayScope,
                 sessionId: session.id,
-                role: 'user',
                 content: message,
                 metadata: createSession ? jsonEncode({'logicalAgentOrigin': origin.toJson()}) : null,
               );

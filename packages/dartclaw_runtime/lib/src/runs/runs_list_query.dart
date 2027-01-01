@@ -11,7 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         Task,
         TaskEventService;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Project, WorkflowRunStatus;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRun, WorkflowService, workflowRunProjectId;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunSummary, WorkflowService;
 
 import '../scheduling/dreaming_policy.dart';
 import '../task/task_project_ref.dart' show taskProjectId;
@@ -41,6 +41,7 @@ final class RunsListRow {
     this.approvalStepId,
     this.stepProgress,
     this.dreamingRun,
+    this.undelivered = false,
   });
 
   final RunKind kind;
@@ -83,6 +84,9 @@ final class RunsListRow {
   final ({int current, int total})? stepProgress;
 
   final PromptJobRun? dreamingRun;
+
+  /// Whether a scheduled run finished with nobody there to receive its result.
+  final bool undelivered;
 }
 
 /// One page of the runs list.
@@ -150,10 +154,10 @@ final class RunsListQuery {
   Future<int> waitingCount() async {
     var count = 0;
     for (final status in waitingOnYouTaskStatuses) {
-      count += (await _tasks?.list(status: status))?.length ?? 0;
+      count += (await _tasks?.summaries(status: status))?.length ?? 0;
     }
     for (final status in waitingOnYouWorkflowRunStatuses) {
-      count += (await _workflows?.list(status: status))?.length ?? 0;
+      count += (await _workflows?.summaries(status: status))?.length ?? 0;
     }
     return count;
   }
@@ -197,6 +201,7 @@ final class RunsListQuery {
           promptFilter,
           limit: math.min(_promptChunk, wanted - fires.length),
           offset: fires.length,
+          summary: true,
         );
         if (chunk.isEmpty) break;
         fires.addAll(chunk);
@@ -226,7 +231,7 @@ final class RunsListQuery {
         for (final candidate in slice)
           switch (candidate.record) {
             final Task task => _taskRow(task, candidate, firstRunning[task.id], runsById, projectNames, now),
-            final WorkflowRun run => _runRow(run, candidate, projectNames, now),
+            final WorkflowRunSummary run => _runRow(run, candidate, projectNames, now),
             final PromptJobRun fire => _promptJobRow(fire, candidate, now),
             _ => throw StateError('Unlisted record ${candidate.record.runtimeType}'),
           },
@@ -239,10 +244,10 @@ final class RunsListQuery {
     );
   }
 
-  Future<(List<Task>, List<WorkflowRun>)> _readTasksAndRuns() async =>
-      (await _tasks?.list() ?? const <Task>[], await _workflows?.list() ?? const <WorkflowRun>[]);
+  Future<(List<Task>, List<WorkflowRunSummary>)> _readTasksAndRuns() async =>
+      (await _tasks?.summaries() ?? const <Task>[], await _workflows?.summaries() ?? const <WorkflowRunSummary>[]);
 
-  static int _waitingCount(List<Task> tasks, List<WorkflowRun> runs) =>
+  static int _waitingCount(List<Task> tasks, List<WorkflowRunSummary> runs) =>
       [...tasks, ...runs].where((record) => runStatusBucket(record) == RunStatusBucket.waitingOnYou).length;
 
   static bool _matches(_Candidate candidate, {required RunStatusBucket? status, required bool background}) =>
@@ -258,20 +263,22 @@ final class RunsListQuery {
   static int _listOrder(_Candidate a, _Candidate b) {
     if (a.isWaiting != b.isWaiting) return a.isWaiting ? -1 : 1;
     final byStart = b.startedAt.compareTo(a.startedAt);
-    return byStart != 0 ? byStart : b.id.compareTo(a.id);
+    if (byStart != 0) return byStart;
+    final byKind = a.kind.index.compareTo(b.kind.index);
+    return byKind != 0 ? byKind : b.id.compareTo(a.id);
   }
 
   static RunsListRow _taskRow(
     Task task,
     _Candidate candidate,
     DateTime? firstRunning,
-    Map<String, WorkflowRun> runsById,
+    Map<String, WorkflowRunSummary> runsById,
     Map<String, String> projectNames,
     DateTime now,
   ) {
     final runId = task.workflowRunId;
     final run = runId == null ? null : runsById[runId];
-    final projectId = taskProjectId(task) ?? (run == null ? null : workflowRunProjectId(run));
+    final projectId = taskProjectId(task) ?? run?.projectId;
     final ({Duration? duration, bool ongoing}) timing = switch ((firstRunning, task.status.terminal)) {
       (null, _) => (duration: null, ongoing: false),
       (final DateTime start, false) => (duration: now.difference(start), ongoing: true),
@@ -296,9 +303,13 @@ final class RunsListQuery {
     );
   }
 
-  static RunsListRow _runRow(WorkflowRun run, _Candidate candidate, Map<String, String> projectNames, DateTime now) {
-    final steps = run.definitionJson['steps'];
-    final approvalStepId = run.contextJson['_approval.pending.stepId'];
+  static RunsListRow _runRow(
+    WorkflowRunSummary run,
+    _Candidate candidate,
+    Map<String, String> projectNames,
+    DateTime now,
+  ) {
+    final steps = run.stepCount;
     return RunsListRow(
       kind: RunKind.workflowRun,
       id: run.id,
@@ -312,12 +323,10 @@ final class RunsListQuery {
       startedAt: run.startedAt,
       duration: _span(run.startedAt, run.completedAt, finished: run.status.terminal, now: now),
       ongoing: run.completedAt == null && !run.status.terminal,
-      projectName: _projectName(workflowRunProjectId(run), projectNames),
-      approvalStepId: run.status == WorkflowRunStatus.awaitingApproval && approvalStepId is String
-          ? approvalStepId
-          : null,
-      stepProgress: run.status == WorkflowRunStatus.running && steps is List && steps.isNotEmpty
-          ? (current: math.min(run.currentStepIndex + 1, steps.length), total: steps.length)
+      projectName: _projectName(run.projectId, projectNames),
+      approvalStepId: run.status == WorkflowRunStatus.awaitingApproval ? run.approvalStepId : null,
+      stepProgress: run.status == WorkflowRunStatus.running && steps != null && steps > 0
+          ? (current: math.min(run.currentStepIndex + 1, steps), total: steps)
           : null,
     );
   }
@@ -329,8 +338,13 @@ final class RunsListQuery {
       kind: RunKind.scheduledRun,
       id: fire.id,
       title: isDreaming ? 'Dreaming' : fire.jobId,
-      // A fire has no detail page of its own; its job lives on the Scheduling page.
-      href: isDreaming ? '/scheduling#dreaming' : '/scheduling',
+      // A fire has no detail page of its own. Its conversation holds the result, and only this row links to it.
+      href: switch (fire.sessionId) {
+        _ when isDreaming => '/scheduling#dreaming',
+        final sessionId? => '/sessions/${Uri.encodeComponent(sessionId)}',
+        null => '/scheduling',
+      },
+      undelivered: fire.undelivered,
       dreamingRun: isDreaming ? fire : null,
       status: fire.status,
       bucket: candidate.bucket,
@@ -360,6 +374,13 @@ final class _Candidate {
   final DateTime startedAt;
   final bool background;
   final RunStatusBucket? bucket;
+
+  RunKind get kind => switch (record) {
+    Task() => RunKind.task,
+    WorkflowRunSummary() => RunKind.workflowRun,
+    PromptJobRun() => RunKind.scheduledRun,
+    _ => throw StateError('Unknown run kind'),
+  };
 
   bool get isWaiting => bucket == RunStatusBucket.waitingOnYou;
 }

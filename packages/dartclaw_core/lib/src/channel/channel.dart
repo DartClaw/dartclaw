@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'threaded_notifications.dart';
+import 'channel_claims.dart';
 
 /// A file an inbound message carried, already downloaded by the channel adapter.
 class ChannelAttachment {
@@ -103,9 +104,6 @@ class ChannelResponse {
   /// Opaque metadata preserved between formatting and delivery.
   final Map<String, dynamic> metadata;
 
-  /// Optional channel-specific message name to reply to.
-  final String? replyToMessageId;
-
   /// Optional channel-specific structured payload.
   ///
   /// Channels that support structured rendering can prefer this over [text].
@@ -118,14 +116,13 @@ class ChannelResponse {
   final bool Function()? _canDeliver;
 
   /// Whether this reply can still be emitted to its admitted destination.
-  bool get mayDeliver => _canDeliver?.call() ?? true;
+  bool get mayDeliver => ChannelClaims.writerCurrent && (_canDeliver?.call() ?? true);
 
   /// Creates a channel response chunk ready for delivery.
   const new({
     required this.text,
     this.mediaAttachments = const [],
     this.metadata = const {},
-    this.replyToMessageId,
     this.structuredPayload,
     bool Function()? canDeliver,
   }) : _canDeliver = canDeliver;
@@ -182,6 +179,12 @@ abstract class Channel {
   /// Its presence is the only answer to whether the channel can hold a thread
   /// binding; it does not depend on the channel being connected.
   ThreadedNotifications? get threadedNotifications => null;
+
+  /// Whether [sendMessage] delivers [ChannelResponse.mediaAttachments].
+  ///
+  /// Callers with a file to send skip a channel that answers `false`. A channel
+  /// that answers `true` throws from [sendMessage] when a file does not send.
+  bool get sendsFiles => false;
 
   /// Format raw agent output for this channel's delivery requirements.
   /// Default: wrap in a single [ChannelResponse].

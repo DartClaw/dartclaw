@@ -38,6 +38,85 @@ extension _ConversationServiceBranching on ConversationService {
     }
   }
 
+  Future<Map<String, Object?>> _commitBranch(
+    Session source,
+    ConversationState state,
+    ConversationBranchLink branch,
+    EffectiveConversationContext context,
+    List<AdmittedExchange> prefix,
+    Message original,
+    ConversationSubmissionClaim? sourceClaim,
+    List<Map<String, dynamic>> references,
+    String? text,
+  ) async {
+    final resolved = _resolveBranchDestination(source);
+    final id = branch.destinationSessionId;
+    final destination = Session(
+      id: id,
+      type: SessionType.user,
+      retention: source.retention,
+      provider: resolved.provider,
+      securityProfile: resolved.securityProfile,
+      executionMode: resolved.executionMode,
+      workspace: resolved.workspace,
+      createdAt: branch.createdAt,
+      updatedAt: branch.createdAt,
+    );
+    final copies = [
+      for (final pair in prefix) ...[pair.request, pair.answer],
+    ];
+    final files = {
+      for (final pair in prefix)
+        for (final ref in originalAttachments(pair.request)) ref.id,
+    };
+    var child = ConversationState().stageContext(context);
+    String? wire;
+    ConversationSubmissionClaim? edited;
+    if (branch.kind == ConversationBranchKind.edit) {
+      final manifests = sourceClaim?.attachments ?? originalAttachments(original);
+      files.addAll(manifests.map((a) => a.id));
+      final revision = '${branch.mutationId}-edit';
+      edited = _claim(
+        submissionId: branch.mutationId,
+        revisionId: revision,
+        messageId: branch.destinationMessageId,
+        message: text!,
+        queued: false,
+        payloadDigest: _payloadDigest(
+          revisionId: revision,
+          message: text,
+          attachments: manifests,
+          references: references,
+        ),
+        references: references,
+        manifests: manifests,
+        admittedContext: context,
+        now: branch.createdAt,
+        commitState: SubmissionCommitState.committed,
+      );
+      wire = jsonEncode(await _metadataFor(source.id, edited));
+      child = child.put(edited);
+    }
+    final link = branch.copyWith(
+      destinationMessageId: edited?.messageId ?? copies.last.id,
+      destinationAttemptId: edited?.attemptId,
+      creationPending: false,
+      completed: true,
+    );
+    await messages.conversations!.branch(
+      destination: destination,
+      link: link,
+      source: state,
+      child: child,
+      copies: copies,
+      files: files,
+      editedMetadata: wire,
+    );
+    _broadcast(source.id, state.putBranch(link).revision);
+    if (edited != null) await mutations.run(id, () => _dispatch(id, child.putBranch(link), edited!, replayed: false));
+    return link.toJson();
+  }
+
   Future<void> _ensureBranchDestination(Session sourceSession, String id) async {
     if (await sessions.getSession(id) != null) return;
     final resolved = _resolveBranchDestination(sourceSession);
@@ -94,6 +173,7 @@ extension _ConversationServiceBranching on ConversationService {
         for (final message in [exchange.request, exchange.answer]) {
           await messages.insertMessageWithIdentity(
             sessionId: destination.id,
+            expectedLifetime: destinationStateBeforeCopy.lifetime,
             messageId: message.id,
             role: message.role,
             content: message.content,
@@ -146,6 +226,14 @@ extension _ConversationServiceBranching on ConversationService {
     List<ConversationAttachmentManifest> attachments,
   ) async {
     if (attachments.isEmpty) return;
+    if (messages.conversations?.attachments case final store?
+        when (await sessions.getSession(sourceSessionId))?.retention.isDurable == true) {
+      for (final ref in attachments) {
+        await store.metadata(sourceSessionId, ref.id);
+      }
+      await store.share(sourceSessionId, destinationSessionId, attachments.map((item) => item.id));
+      return;
+    }
     if (!await _usesDurableFiles(sourceSessionId)) {
       final copier = processAttachmentCopier;
       if (copier == null) throw StateError('Process attachment copier is unavailable');

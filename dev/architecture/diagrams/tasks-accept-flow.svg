@@ -149,7 +149,7 @@
     <text class="name mono-name" x="506" y="157">MergeExecutor.merge</text>
     <text class="sub" x="506" y="175">invariants, stash, squash</text>
     <text class="sub" x="506" y="191">or --no-ff, restore</text>
-    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">MergeExecutor.merge</tspan> · clean index, no untracked files overlapping the stash, an unmoved target when expectedBaseSha is given</text><text class="p2" x="36" y="686">On conflict a squash resets hard and a merge aborts; the original branch and the stash are always restored.</text></g>
+    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">MergeExecutor.merge</tspan> · clean index, no untracked files overlapping the stash, an unmoved target when expectedBaseSha is given</text><text class="p2" x="36" y="686">Pending worktree changes are committed first. On conflict a squash resets hard and a merge aborts; branch and stash are restored.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#54-mergeexecutor-local-projects"><g class="n tint k-sec" id="conflict">
     <rect class="box" x="740" y="134" width="224" height="70" rx="9"/>
@@ -176,16 +176,16 @@
   <a href="../task-execution-architecture.md#55-remotepushservice-and-prcreator-external-projects"><g class="n tint k-host" id="push">
     <rect class="box" x="494" y="380" width="190" height="70" rx="9"/>
     <text class="name mono-name" x="506" y="403">RemotePushService</text>
-    <text class="sub" x="506" y="421">git push origin &lt;branch&gt;</text>
-    <text class="sub" x="506" y="437">in an isolate</text>
-    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">RemotePushService</tspan> · credentials resolve at push time from credentialsRef; results: PushSuccess, PushAuthFailure, PushRejected, PushError</text><text class="p2" x="36" y="686">Every failure writes push-error.txt and returns ReviewActionFailed; nothing was transitioned.</text></g>
+    <text class="sub" x="506" y="421">pin revision and remote</text>
+    <text class="sub" x="506" y="437">record push receipt</text>
+    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">RemotePushService</tspan> · credentials resolve at push time from credentialsRef; results: PushSuccess, PushAuthFailure, PushRejected, PushError</text><text class="p2" x="36" y="686">The confirmed revision survives a later PR failure. An uncertain push needs evidence before another dispatch.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#55-remotepushservice-and-prcreator-external-projects"><g class="n tint k-host" id="pr">
     <rect class="box" x="740" y="380" width="224" height="70" rx="9"/>
     <text class="name" x="752" y="403">PrCreator or branch</text>
     <text class="sub" x="752" y="421">githubPr: REST pull request;</text>
     <text class="sub" x="752" y="437">else the branch is recorded</text>
-    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">PrCreator or branch</tspan> · PrCreated stores a pr artifact with the URL; branch-only stores the branch; a stored one is reused</text><text class="p2" x="36" y="686">PrCreationFailed stores an error artifact and fails the review action even though the branch was pushed.</text></g>
+    <g class="d"><text class="p1" x="36" y="666"><tspan class="b">PrCreator or branch</tspan> · PrCreated stores a pr artifact with the URL; branch-only stores the branch; a stored one is reused</text><text class="p2" x="36" y="686">The PR URL is recorded before labels are applied. A lost label response leaves that URL available.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#62-accept-flow"><g class="n tint k-sec" id="failed">
     <rect class="box" x="244" y="490" width="720" height="60" rx="9"/>

@@ -45,12 +45,6 @@ void main() {
     return Session.fromJson(json);
   }
 
-  /// Helper: write dummy data into session dir to occupy disk space.
-  void fillSessionDir(String sessionId, int bytes) {
-    final dataFile = File(p.join(sessionsDir, sessionId, 'data.bin'));
-    dataFile.writeAsBytesSync(List.filled(bytes, 0));
-  }
-
   Future<Task> createTaskWithStatus({
     required String id,
     required TaskStatus status,
@@ -147,7 +141,6 @@ void main() {
       activeChannelKeys: activeChannelKeys,
       activeJobIds: activeJobIds,
       isSessionActive: activeSessionIds.contains,
-      sessionsDir: sessionsDir,
       taskService: taskServiceOverride ?? taskService,
       artifactRetentionDays: artifactRetentionDays,
       dataDir: dataDirOverride ?? dataDir,
@@ -197,7 +190,6 @@ void main() {
         activeChannelKeys: const {},
         activeJobIds: const {},
         isSessionActive: active.contains,
-        sessionsDir: sessionsDir,
       );
 
       final activeReport = await service.run();
@@ -455,109 +447,11 @@ void main() {
     });
   });
 
-  group('Disk budget', () {
-    test('under budget: no action', () async {
-      final s = await sessions.createSession();
-      fillSessionDir(s.id, 100); // 100 bytes, well under any budget
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 1, pruneAfterDays: 0),
-      );
-
-      final report = await service.run();
-      expect(report.actions.where((a) => a.reason == 'disk_budget'), isEmpty);
-    });
-
-    test('over 80%: oldest archived sessions deleted in enforce mode', () async {
-      // Create archived sessions with data
-      final s1 = await createAgedSession(age: const Duration(days: 10));
-      await sessions.updateSessionType(s1.id, SessionType.archive);
-      fillSessionDir(s1.id, 500 * 1024); // 500KB
-
-      final s2 = await createAgedSession(age: const Duration(days: 5));
-      await sessions.updateSessionType(s2.id, SessionType.archive);
-      fillSessionDir(s2.id, 500 * 1024); // 500KB
-
-      // maxDiskMb=1 means budget=1MB, threshold=80%=~819KB
-      // Total ~1MB > 819KB threshold
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 1, pruneAfterDays: 0),
-      );
-
-      final report = await service.run();
-      final diskActions = report.actions.where((a) => a.reason == 'disk_budget').toList();
-      expect(diskActions, isNotEmpty);
-      expect(diskActions.every((a) => a.actionType == 'delete'), isTrue);
-    });
-
-    test('only archived sessions deleted for disk (never active)', () async {
-      // Create a user session with data (should NOT be deleted)
-      final userSession = await sessions.createSession();
-      fillSessionDir(userSession.id, 800 * 1024);
-
-      // Create an archived session (CAN be deleted)
-      final archSession = await createAgedSession(age: const Duration(days: 10));
-      await sessions.updateSessionType(archSession.id, SessionType.archive);
-      fillSessionDir(archSession.id, 200 * 1024);
-
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 1, pruneAfterDays: 0),
-      );
-
-      final report = await service.run();
-      final diskActions = report.actions.where((a) => a.reason == 'disk_budget').toList();
-      // Only the archived session can be deleted
-      for (final a in diskActions) {
-        expect(a.sessionId, isNot(userSession.id));
-      }
-    });
-
-    test('disk cleanup does not delete an archived session with an active turn', () async {
-      final active = await createAgedSession(type: SessionType.logicalAgent, age: const Duration(days: 10));
-      await sessions.updateSessionType(active.id, SessionType.archive);
-      fillSessionDir(active.id, 900 * 1024);
-
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 1, pruneAfterDays: 0),
-        activeSessionIds: {active.id},
-      );
-
-      final report = await service.run();
-
-      expect(report.actions.where((action) => action.sessionId == active.id), isEmpty);
-      expect(await sessions.getSession(active.id), isNotNull);
-    });
-
-    test('warning if still over after all archives deleted', () async {
-      // Create a large user session that pushes over budget
-      final userSession = await sessions.createSession();
-      fillSessionDir(userSession.id, 900 * 1024); // 900KB, no archives to delete
-
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 1, pruneAfterDays: 0),
-      );
-
-      final report = await service.run();
-      expect(report.warnings, contains(contains('Still over disk budget')));
-    });
-
-    test('maxDiskMb: 0 disables disk budget', () async {
-      final s = await sessions.createSession();
-      fillSessionDir(s.id, 10 * 1024 * 1024); // 10MB
-      final service = createService(
-        config: const SessionMaintenanceConfig(mode: MaintenanceMode.enforce, maxDiskMb: 0, pruneAfterDays: 0),
-      );
-
-      final report = await service.run();
-      expect(report.actions.where((a) => a.reason == 'disk_budget'), isEmpty);
-    });
-  });
-
   group('Artifact retention', () {
     const artifactOnlyConfig = SessionMaintenanceConfig(
       mode: MaintenanceMode.enforce,
       pruneAfterDays: 0,
       maxSessions: 0,
-      maxDiskMb: 0,
       cronRetentionHours: 0,
     );
 
@@ -588,7 +482,6 @@ void main() {
         config: artifactOnlyConfig,
         activeChannelKeys: const {},
         activeJobIds: const {},
-        sessionsDir: sessionsDir,
         taskService: null,
         artifactRetentionDays: 30,
         dataDir: dataDir,
@@ -669,7 +562,6 @@ void main() {
           mode: MaintenanceMode.warn,
           pruneAfterDays: 0,
           maxSessions: 0,
-          maxDiskMb: 0,
           cronRetentionHours: 0,
         ),
         artifactRetentionDays: 30,
@@ -686,11 +578,37 @@ void main() {
       expect(Directory(p.join(dataDir, 'tasks', task.id, 'artifacts')).existsSync(), isTrue);
     });
 
-    test('partial failure: one task fails, others continue', () async {
-      final failingTasks = _FailingArtifactDeleteTaskService(
-        InMemoryTaskRepository(),
-        failingArtifactId: 'task-fail-artifact-0',
+    test('moving the task root during metadata removal cannot redirect the unlink', () async {
+      if (Platform.isWindows) return;
+      final path = Directory(p.join(dataDir, 'tasks', 'moving'));
+      final outside = Directory(p.join(dataDir, 'workspace', 'artifacts'))..createSync(recursive: true);
+      final copy = File(p.join(outside.path, 'independent'))..writeAsStringSync('retained');
+      final tasks = _InterceptArtifactDeletion(InMemoryTaskRepository(), (id) {
+        path.renameSync('${path.path}-held');
+        Link(path.path).createSync(outside.parent.path);
+      });
+      addTearDown(tasks.dispose);
+      await createTaskWithStatus(
+        id: 'moving',
+        status: TaskStatus.accepted,
+        age: const Duration(days: 45),
+        tasks: tasks,
       );
+      await createArtifacts('moving', {'report.md': 'done'}, tasks: tasks);
+      final report = await createService(
+        config: artifactOnlyConfig,
+        taskServiceOverride: tasks,
+        artifactRetentionDays: 30,
+      ).run();
+      expect(copy.readAsStringSync(), 'retained');
+      expect(report.warnings, contains(contains('moving')));
+      expect(report.artifactDiskReclaimedBytes, 0);
+    });
+
+    test('partial failure: one task fails, others continue', () async {
+      final failingTasks = _InterceptArtifactDeletion(InMemoryTaskRepository(), (id) {
+        if (id == 'task-fail-artifact-0') throw StateError('delete failed for $id');
+      });
       addTearDown(failingTasks.dispose);
 
       final failedTask = await createTaskWithStatus(
@@ -703,7 +621,7 @@ void main() {
 
       final okTask = await createTaskWithStatus(
         id: 'task-ok',
-        status: TaskStatus.failed,
+        status: TaskStatus.cancelled,
         age: const Duration(days: 45),
         tasks: failingTasks,
       );
@@ -801,11 +719,9 @@ void main() {
       expect(report.mode, MaintenanceMode.warn);
       expect(report.sessionsArchived, 0);
       expect(report.sessionsDeleted, 0);
-      expect(report.diskReclaimedBytes, 0);
       expect(report.artifactsDeleted, 0);
       expect(report.artifactDiskReclaimedBytes, 0);
       expect(report.totalSessions, 0);
-      expect(report.totalDiskBytes, 0);
       expect(report.warnings, isEmpty);
       expect(report.actions, isEmpty);
     });
@@ -822,16 +738,14 @@ void main() {
   });
 }
 
-class _FailingArtifactDeleteTaskService extends TaskService {
-  new(super.repo, {required this.failingArtifactId});
+class _InterceptArtifactDeletion extends TaskService {
+  new(super.repo, this.beforeDelete);
 
-  final String failingArtifactId;
+  final void Function(String) beforeDelete;
 
   @override
   Future<void> deleteArtifact(String id) async {
-    if (id == failingArtifactId) {
-      throw StateError('delete failed for $id');
-    }
+    beforeDelete(id);
     return super.deleteArtifact(id);
   }
 }

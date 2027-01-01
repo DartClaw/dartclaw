@@ -95,7 +95,7 @@ class FeedbackListTool extends ContextualMcpTool {
       scope = (
         taskIds: {for (final task in visible) task.id},
         runIds: {
-          for (final run in await workflows.list())
+          for (final run in await workflows.summaries())
             if (_authority.allows(run.origin, origin)) run.id,
         },
       );

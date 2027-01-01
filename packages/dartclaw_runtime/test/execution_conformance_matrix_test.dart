@@ -33,16 +33,7 @@ void main() {
 
   HarnessFactory factoryWithAcp() {
     final factory = HarnessFactory();
-    factory.registerAcpAgent(
-      'goose',
-      const AcpAgentConfig(
-        binary: 'goose',
-        args: ['acp'],
-        topology: AcpAgentTopology.direct,
-        modelProvider: 'anthropic',
-        verification: 'a0_1_goose_direct',
-      ),
-    );
+    factory.registerAcpAgent('goose', const AcpAgentConfig(binary: 'goose', args: ['acp'], runsUnguardedOnHost: true));
     return factory;
   }
 
@@ -58,7 +49,7 @@ void main() {
         final (ContainerExecutor? container, String executable) = switch (harness) {
           ClaudeCodeHarness() => (harness.containerManager, harness.claudeExecutable),
           CodexHarness() => (harness.containerManager, harness.executable),
-          AcpHarness() => (harness.containerManager, harness.executable),
+          AcpHarness() => (null, harness.executable),
           _ => fail('unexpected harness type for $providerId'),
         };
         expect(container, isNull);

@@ -9,6 +9,7 @@ final class PostgresConnectionPosture {
     required this.sslMode,
     required this.databaseIdentity,
     required this.credentialRef,
+    this.namespace,
   });
 
   /// Driver endpoint containing the in-memory connection credential.
@@ -22,6 +23,9 @@ final class PostgresConnectionPosture {
 
   /// Configuration reference name, never the resolved credential value.
   final String credentialRef;
+
+  /// Validated search path for pooled and lock-owning sessions.
+  final String? namespace;
 }
 
 /// Parses [dsn] and applies the PostgreSQL TLS posture before any connection is opened.
@@ -93,6 +97,7 @@ PostgresConnectionPosture evaluatePostgresConnectionPosture(
     sslMode: sslMode,
     databaseIdentity: identity,
     credentialRef: credentialRef,
+    namespace: namespace,
   );
 }
 

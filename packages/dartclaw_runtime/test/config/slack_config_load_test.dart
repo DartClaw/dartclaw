@@ -87,7 +87,7 @@ void main() {
       for (final disabled in [
         yaml(slack: false, feed: false),
         yaml(inbox: false, feed: false),
-        yaml(feed: false, channels: '[D0123, D0123, {id: C0ENG, domain: [eng]}, {id: C0ENG, domains: eng}]'),
+        yaml(feed: false, channels: '[D0123, D0123, {id: C0ENG, domains: eng}]'),
       ]) {
         expect(resolveChannelConfig<SlackConfig>(_load(disabled), ChannelType.slack).historyFeed.enabled, isFalse);
       }

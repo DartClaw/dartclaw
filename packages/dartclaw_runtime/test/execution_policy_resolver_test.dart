@@ -1,10 +1,7 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show ProviderExecutionInventory;
-import 'package:dartclaw_acp/dartclaw_acp.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:test/test.dart';
-
-import 'acp_section_fixture.dart';
 
 /// Precedence, default, and fail-closed matrix for the one resolution
 /// authority shared by every execution entry point.
@@ -40,13 +37,10 @@ void main() {
     test('containers enabled: every omitted setting resolves to container execution', () {
       final resolver = resolverFor(agents: const [ordinaryAgent, searchAgent]);
 
-      expect(resolver.resolveForPrimary(providerId: 'claude'), const ExecutionPolicy.container('workspace'));
+      expect(resolver.resolveForPrimary(), const ExecutionPolicy.container('workspace'));
+      expect(resolver.resolveForAgent(ordinaryAgent), const ExecutionPolicy.container('workspace'));
       expect(
-        resolver.resolveForAgent(ordinaryAgent, providerId: 'claude'),
-        const ExecutionPolicy.container('workspace'),
-      );
-      expect(
-        resolver.resolveForAgent(searchAgent, providerId: 'claude'),
+        resolver.resolveForAgent(searchAgent),
         const ExecutionPolicy.container('restricted'),
         reason: 'the built-in search profile default is unchanged',
       );
@@ -63,7 +57,7 @@ void main() {
       );
 
       expect(
-        () => resolver.resolveForPrimary(providerId: 'claude'),
+        () => resolver.resolveForPrimary(),
         throwsA(isA<ExecutionPolicyException>()),
         reason: 'container execution is never replaced by host execution',
       );
@@ -72,8 +66,8 @@ void main() {
     test('containers disabled: neutral-profile contexts resolve to host with no profile', () {
       final resolver = resolverFor(containersEnabled: false, agents: const [ordinaryAgent]);
 
-      expect(resolver.resolveForPrimary(providerId: 'claude'), const ExecutionPolicy.host());
-      expect(resolver.resolveForAgent(ordinaryAgent, providerId: 'claude'), const ExecutionPolicy.host());
+      expect(resolver.resolveForPrimary(), const ExecutionPolicy.host());
+      expect(resolver.resolveForAgent(ordinaryAgent), const ExecutionPolicy.host());
       expect(resolver.resolveForTask(), const ExecutionPolicy.host());
       expect(resolver.deploymentDefault, const ExecutionPolicy.host());
     });
@@ -82,7 +76,7 @@ void main() {
       final resolver = resolverFor(containersEnabled: false, agents: const [searchAgent]);
 
       expect(
-        () => resolver.resolveForAgent(searchAgent, providerId: 'claude'),
+        () => resolver.resolveForAgent(searchAgent),
         throwsA(
           isA<ExecutionPolicyException>().having(
             (error) => error.message,
@@ -107,7 +101,7 @@ void main() {
       );
       final resolver = resolverFor(containersEnabled: false, agents: const [explicitHostSearch]);
 
-      expect(resolver.resolveForAgent(explicitHostSearch, providerId: 'claude'), const ExecutionPolicy.host());
+      expect(resolver.resolveForAgent(explicitHostSearch), const ExecutionPolicy.host());
       expect(
         resolverFor(containersEnabled: false, taskExecution: ExecutionMode.host).resolveForTask(),
         const ExecutionPolicy.host(),
@@ -135,7 +129,7 @@ void main() {
           );
 
           expect(
-            () => resolver.resolveForAgent(configuredRestricted, providerId: 'claude'),
+            () => resolver.resolveForAgent(configuredRestricted),
             throwsA(
               isA<ExecutionPolicyException>().having(
                 (error) => error.message,
@@ -162,7 +156,7 @@ void main() {
       // choice, so `agent.execution: host` legitimately places it on the host.
       final resolver = resolverFor(primary: ExecutionMode.host, agents: const [searchAgent]);
 
-      expect(resolver.resolveForAgent(searchAgent, providerId: 'claude'), const ExecutionPolicy.host());
+      expect(resolver.resolveForAgent(searchAgent), const ExecutionPolicy.host());
       expect(resolver.hostOverrideWarnings().where((warning) => warning.contains('agent.execution')), hasLength(1));
     });
 
@@ -171,7 +165,7 @@ void main() {
         resolverFor(
           primary: ExecutionMode.container,
           agents: const [configuredRestricted],
-        ).resolveForAgent(configuredRestricted, providerId: 'claude'),
+        ).resolveForAgent(configuredRestricted),
         const ExecutionPolicy.container('restricted'),
       );
     });
@@ -193,15 +187,12 @@ void main() {
     );
 
     test('an explicit logical-agent host override wins over the inherited mode', () {
-      expect(resolver.resolveForAgent(hostAgent, providerId: 'claude'), const ExecutionPolicy.host());
+      expect(resolver.resolveForAgent(hostAgent), const ExecutionPolicy.host());
     });
 
     test('an agent without an explicit setting inherits the primary agent mode', () {
-      expect(
-        resolver.resolveForAgent(inheritingAgent, providerId: 'claude'),
-        const ExecutionPolicy.container('workspace'),
-      );
-      expect(resolver.resolveForPrimary(providerId: 'claude'), const ExecutionPolicy.container('workspace'));
+      expect(resolver.resolveForAgent(inheritingAgent), const ExecutionPolicy.container('workspace'));
+      expect(resolver.resolveForPrimary(), const ExecutionPolicy.container('workspace'));
     });
 
     test('the task-lane override does not infer placement from the security profile', () {
@@ -212,7 +203,7 @@ void main() {
     test('identityless contexts follow the deployment default, not agent.execution', () {
       final hostPrimary = resolverFor(primary: ExecutionMode.host);
 
-      expect(hostPrimary.resolveForPrimary(providerId: 'claude'), const ExecutionPolicy.host());
+      expect(hostPrimary.resolveForPrimary(), const ExecutionPolicy.host());
       expect(
         hostPrimary.deploymentDefault,
         const ExecutionPolicy.container('workspace'),
@@ -241,7 +232,7 @@ void main() {
       final resolver = resolverFor(containersEnabled: false, primary: ExecutionMode.container);
 
       expect(
-        () => resolver.resolveForPrimary(providerId: 'claude'),
+        () => resolver.resolveForPrimary(),
         throwsA(
           isA<ExecutionPolicyException>().having(
             (error) => error.message,
@@ -254,122 +245,13 @@ void main() {
 
     test('host policies never carry a container profile', () {
       final policies = [
-        resolverFor(containersEnabled: false).resolveForPrimary(providerId: 'claude'),
-        resolverFor(primary: ExecutionMode.host).resolveForPrimary(providerId: 'claude'),
+        resolverFor(containersEnabled: false).resolveForPrimary(),
+        resolverFor(primary: ExecutionMode.host).resolveForPrimary(),
       ];
 
       for (final policy in policies) {
         expect(policy.containerProfile, isNull);
         expect(policy.mode, ExecutionMode.host);
-      }
-    });
-  });
-
-  group('provider-declared container profiles resolve through the shared resolver', () {
-    ExecutionPolicyResolver acpResolver(AcpContainerProfile profile, {ExecutionMode? primary}) {
-      final config = DartclawConfig.defaults().copyWith(
-        container: const ContainerConfig(enabled: true),
-        agent: AgentConfig(execution: primary),
-        harness: acpHarnessConfig({
-          'goose': AcpAgentConfig(binary: 'goose', containerIsolationRequired: true, containerProfile: profile),
-        }),
-      );
-      return ExecutionPolicyResolver(
-        config: config,
-        availableContainerProfiles: workspaceAndRestricted,
-        declaredContainerProfileFor: (providerId) => acpDeclaredContainerProfileFor(config, providerId),
-      );
-    }
-
-    test('an ACP declared restricted profile is applied without a local mapping', () {
-      expect(
-        acpResolver(AcpContainerProfile.restricted).resolveForPrimary(providerId: 'goose'),
-        const ExecutionPolicy.container('restricted'),
-      );
-    });
-
-    test('an ACP declared workspace profile resolves to workspace', () {
-      expect(
-        acpResolver(AcpContainerProfile.workspace).resolveForPrimary(providerId: 'goose'),
-        const ExecutionPolicy.container('workspace'),
-      );
-    });
-
-    test('a logical agent overrides its provider declaration with its own profile', () {
-      const restrictedAgent = AgentDefinition(
-        id: 'search',
-        description: 'searches',
-        prompt: 'search',
-        securityProfile: 'restricted',
-      );
-
-      expect(
-        acpResolver(AcpContainerProfile.workspace).resolveForAgent(restrictedAgent, providerId: 'goose'),
-        const ExecutionPolicy.container('restricted'),
-      );
-    });
-
-    test('providers without a declaration fall back to the neutral profile', () {
-      expect(
-        acpResolver(AcpContainerProfile.restricted).resolveForPrimary(providerId: 'claude'),
-        const ExecutionPolicy.container('workspace'),
-      );
-    });
-
-    test('an inherited host mode is rejected rather than discarding the ACP declared profile', () {
-      // `harness.acp.<id>.container_profile` is operator YAML exactly as an
-      // agent's own `security_profile` is, so inheriting host must fail the
-      // same way instead of silently dropping the boundary.
-      const inheritingAgent = AgentDefinition(id: 'search', description: 'searches', prompt: 'search');
-
-      expect(
-        () => acpResolver(
-          AcpContainerProfile.restricted,
-          primary: ExecutionMode.host,
-        ).resolveForAgent(inheritingAgent, providerId: 'goose'),
-        throwsA(
-          isA<ExecutionPolicyException>().having(
-            (error) => error.message,
-            'message',
-            allOf(contains('search'), contains('restricted'), contains('agent.execution: host')),
-          ),
-        ),
-      );
-    });
-
-    test('a composer-supplied registration declares a profile for a provider the config never names', () {
-      final resolver = ExecutionPolicyResolver(
-        config: DartclawConfig.defaults().copyWith(container: const ContainerConfig(enabled: true)),
-        availableContainerProfiles: workspaceAndRestricted,
-        declaredContainerProfileFor: (providerId) => providerId == 'acme' ? 'restricted' : null,
-      );
-
-      expect(resolver.resolveForPrimary(providerId: 'acme'), const ExecutionPolicy.container('restricted'));
-      expect(
-        resolver.resolveForPrimary(providerId: 'claude'),
-        const ExecutionPolicy.container('workspace'),
-        reason: 'a provider no registration owns keeps the neutral profile',
-      );
-    });
-
-    test('a lookup that owns nothing resolves exactly as no lookup does', () {
-      // The empty-registrar default is not a null argument: the composition
-      // root always passes its lookup, and with no registration it answers null
-      // for every provider. That shape must produce what no lookup produces.
-      final config = DartclawConfig.defaults().copyWith(container: const ContainerConfig(enabled: true));
-      final ownsNothing = ExecutionPolicyResolver(
-        config: config,
-        availableContainerProfiles: workspaceAndRestricted,
-        declaredContainerProfileFor: (_) => null,
-      );
-      final noLookup = ExecutionPolicyResolver(config: config, availableContainerProfiles: workspaceAndRestricted);
-
-      for (final providerId in const ['claude', 'codex', 'unregistered']) {
-        expect(
-          ownsNothing.resolveForPrimary(providerId: providerId),
-          noLookup.resolveForPrimary(providerId: providerId),
-          reason: providerId,
-        );
       }
     });
   });
@@ -605,7 +487,7 @@ void main() {
 
       expect(compatibilityWarnings(resolver, 'goose'), isNotEmpty);
       expect(
-        resolver.resolveForPrimary(providerId: 'goose'),
+        resolver.resolveForPrimary(),
         const ExecutionPolicy.container('workspace'),
         reason: 'an unavailable combination is reported, not replaced',
       );

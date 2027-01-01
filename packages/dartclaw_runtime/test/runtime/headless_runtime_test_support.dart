@@ -3,14 +3,16 @@ import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, HeadlessRuntimeStaging, ResolvedAssets;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show DartclawRuntime, HeadlessRuntimeStaging, ResolvedAssets, TaskService;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        FileWorkflowRunRepository,
         ProviderAuthPreflight,
         SkillIntrospector,
         WorkflowDefinition,
-        WorkflowRunRepository,
+        WorkflowRun,
         WorkflowStep,
         WorkflowTaskType,
         WorkflowVariable;
@@ -20,6 +22,28 @@ import 'package:test/test.dart';
 
 Never unexpectedExit(int code) {
   throw StateError('Unexpected exit($code) during headless runtime test');
+}
+
+/// Seed an orphan before startup so the sweep can find its worktree even without a run.
+Future<void> seedOrphanTask(
+  DartclawConfig config, {
+  required String taskId,
+  required String runId,
+  String? projectId,
+}) async {
+  final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+  try {
+    await TaskService(FileTaskRepository(store)).create(
+      id: taskId,
+      title: 'Workflow step',
+      description: 'Cleanup worktree',
+      configJson: const {'needsWorktree': true},
+      projectId: projectId,
+      workflowRunId: runId,
+    );
+  } finally {
+    await store.close();
+  }
 }
 
 HarnessFactory harnessFactoryFor(AgentHarness Function() builder) {
@@ -149,6 +173,16 @@ Future<void> waitFor(bool Function() predicate, {Duration timeout = const Durati
 final class HeadlessRuntimeFixture {
   new(this.tempDir);
 
+  /// A later process can edit its saved run only after the standalone owner shuts down.
+  Future<void> updateSavedRun(WorkflowRun run) async {
+    final store = await FileExecutionStore.open(config().standaloneExecutionPath);
+    try {
+      await FileWorkflowRunRepository(store).update(run);
+    } finally {
+      await store.close();
+    }
+  }
+
   /// The data directory of every config this fixture builds.
   final Directory tempDir;
 
@@ -192,8 +226,6 @@ final class HeadlessRuntimeFixture {
     ProviderAuthPreflight? providerAuthPreflight,
     String? runtimeCwd,
     bool autoDispose = true,
-    TaskRepository? taskRepository,
-    WorkflowRunRepository? workflowRunRepository,
     ResolvedAssets? resolvedAssets,
     bool preferSourceTreeAssets = false,
     void Function(String)? stderrLine,
@@ -204,13 +236,6 @@ final class HeadlessRuntimeFixture {
       environment: {'HOME': p.join(tempDir.path, 'fake-home')},
       runtimeCwd: runtimeCwd,
       harnessFactory: harnessFactory ?? harnessFactoryFor(() => FakeAgentHarness()),
-      taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
-      taskRepositoryFactory: (_) => taskRepository ?? InMemoryTaskRepository(),
-      workflowRunRepositoryFactory: (_) => workflowRunRepository ?? InMemoryWorkflowRunRepository(),
-      agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
-      workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
-      executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
       stderrLine: stderrLine ?? (_) {},
       exitFn: unexpectedExit,
       skillIntrospector: skillIntrospector,
@@ -236,8 +261,6 @@ final class HeadlessRuntimeFixture {
     String? runtimeCwd,
     bool autoDispose = true,
     Set<String>? providers,
-    TaskRepository? taskRepository,
-    WorkflowRunRepository? workflowRunRepository,
   }) async {
     final staging = await stage(
       config,
@@ -246,8 +269,6 @@ final class HeadlessRuntimeFixture {
       providerAuthPreflight: providerAuthPreflight,
       runtimeCwd: runtimeCwd,
       autoDispose: false,
-      taskRepository: taskRepository,
-      workflowRunRepository: workflowRunRepository,
     );
     final wired = await staging.completeForExecution(providers ?? {config.agent.provider});
     if (autoDispose) {
@@ -260,18 +281,11 @@ final class HeadlessRuntimeFixture {
     DartclawConfig config, {
     required String runtimeCwd,
     HarnessFactory? harnessFactory,
-    TaskRepository? taskRepository,
     required Future<T> Function(DartclawRuntime runtime) body,
   }) async {
     DartclawRuntime? wired;
     try {
-      wired = await runtime(
-        config,
-        runtimeCwd: runtimeCwd,
-        harnessFactory: harnessFactory,
-        autoDispose: false,
-        taskRepository: taskRepository,
-      );
+      wired = await runtime(config, runtimeCwd: runtimeCwd, harnessFactory: harnessFactory, autoDispose: false);
       return await body(wired);
     } finally {
       if (wired != null) {
@@ -353,7 +367,7 @@ WorkflowDefinition branchGuardDefinition({
       'BRANCH': WorkflowVariable(required: branchRequired, description: 'Requested branch'),
     },
     steps: const [
-      WorkflowStep(id: 'check', name: 'Check', taskType: WorkflowTaskType.agent, prompts: ['Say OK']),
+      WorkflowStep(id: 'check', name: 'Check', taskType: WorkflowTaskType.approval, prompts: ['Continue?']),
     ],
   );
 }

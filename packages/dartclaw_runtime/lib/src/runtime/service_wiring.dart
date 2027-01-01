@@ -16,6 +16,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         ProviderProbeEnvironment,
         SkillIntrospector,
         WorkflowAssetSourceResolver,
+        WorkflowCheckpointOwnership,
         WorkflowPreflightException,
         WorkflowDefinitionParser,
         WorkflowDefinitionSource,
@@ -37,6 +38,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         workflowBlockedOutcomeSummary,
         workflowApprovedCandidate,
         workflowCleanupEnabledForRun,
+        workflowIntegrationBranch,
         WorkflowServiceOptions,
         WorkflowStartResolution,
         WorkflowTurnAdapter,
@@ -55,7 +57,6 @@ import '../conversation/turn_completion.dart' show channelReplayScopeKey;
 import '../knowledge/knowledge_read_authority.dart';
 import '../knowledge/publication_graph_store.dart';
 import '../knowledge/source_link_sharing.dart';
-import '../improvement/improvement_inbox.dart' show ImprovementInbox;
 import '../memory/memory_admin_service.dart';
 import '../mcp/context_research_tool.dart' show sourceLinkerFor;
 import '../mcp/conversation_lookup_tool.dart';
@@ -73,7 +74,6 @@ import 'channel_agent_binding.dart';
 import 'channel_development_admission.dart';
 import 'channel_wiring.dart';
 import 'harness_wiring.dart';
-import 'improvement_wiring.dart';
 import 'model_resolver.dart' show resolveChannelTurnOverrides;
 import 'provider_resolution.dart' show collectRegisteredProviderEntries, contextResearchSynthesisToolless;
 import 'scheduling_wiring.dart';
@@ -252,14 +252,12 @@ class DartclawRuntime {
     required String dataDir,
     required HarnessFactory harnessFactory,
     DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
     SearchIndexFactory? searchIndexFactory,
     TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
     WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
     AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
     WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
     ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
-    PostgresInterlock Function()? postgresInterlockFactory,
     required WriteLine stderrLine,
     required ExitFn exitFn,
     required int port,
@@ -285,14 +283,12 @@ class DartclawRuntime {
     port: port,
     harnessFactory: harnessFactory,
     taskBackendFactory: taskBackendFactory,
-    taskBackendIsPrepared: taskBackendIsPrepared,
     searchIndexFactory: searchIndexFactory,
     taskRepositoryFactory: taskRepositoryFactory,
     workflowRunRepositoryFactory: workflowRunRepositoryFactory,
     agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
     workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
     executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
-    postgresInterlockFactory: postgresInterlockFactory,
     stderrLine: stderrLine,
     exitFn: exitFn,
     resolvedConfigPath: resolvedConfigPath,
@@ -328,14 +324,6 @@ class DartclawRuntime {
     DartclawConfig config, {
     required String dataDir,
     required HarnessFactory harnessFactory,
-    DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
-    SearchIndexFactory? searchIndexFactory,
-    TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
-    WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
-    AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
-    WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
-    ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
     required WriteLine stderrLine,
     required ExitFn exitFn,
     String? runtimeCwd,
@@ -359,14 +347,6 @@ class DartclawRuntime {
       dataDir: dataDir,
       port: 0,
       harnessFactory: harnessFactory,
-      taskBackendFactory: taskBackendFactory,
-      taskBackendIsPrepared: taskBackendIsPrepared,
-      searchIndexFactory: searchIndexFactory,
-      taskRepositoryFactory: taskRepositoryFactory,
-      workflowRunRepositoryFactory: workflowRunRepositoryFactory,
-      agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
-      workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
-      executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
       stderrLine: stderrLine,
       exitFn: exitFn,
       resolvedConfigPath: '',
@@ -393,15 +373,13 @@ class DartclawRuntime {
     required String dataDir,
     required int port,
     required HarnessFactory harnessFactory,
-    required DatabaseBackendFactory? taskBackendFactory,
-    required bool taskBackendIsPrepared,
-    required SearchIndexFactory? searchIndexFactory,
-    required TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
-    required WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
-    required AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
-    required WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
-    required ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
-    PostgresInterlock Function()? postgresInterlockFactory,
+    DatabaseBackendFactory? taskBackendFactory,
+    SearchIndexFactory? searchIndexFactory,
+    TaskRepository Function(DatabaseBackend)? taskRepositoryFactory,
+    WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory,
+    AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory,
+    WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory,
+    ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory,
     required WriteLine stderrLine,
     required ExitFn exitFn,
     required String resolvedConfigPath,
@@ -427,14 +405,12 @@ class DartclawRuntime {
     port: port,
     harnessFactory: harnessFactory,
     taskBackendFactory: taskBackendFactory,
-    taskBackendIsPrepared: taskBackendIsPrepared,
     searchIndexFactory: searchIndexFactory,
     taskRepositoryFactory: taskRepositoryFactory,
     workflowRunRepositoryFactory: workflowRunRepositoryFactory,
     agentExecutionRepositoryFactory: agentExecutionRepositoryFactory,
     workflowStepExecutionRepositoryFactory: workflowStepExecutionRepositoryFactory,
     executionRepositoryTransactorFactory: executionRepositoryTransactorFactory,
-    postgresInterlockFactory: postgresInterlockFactory,
     stderrLine: stderrLine,
     exitFn: exitFn,
     resolvedConfigPath: resolvedConfigPath,
@@ -463,6 +439,7 @@ class DartclawRuntime {
   /// prepare-shutdown or the server shutdown propagates to the caller, which
   /// owns the overall shutdown deadline.
   Future<void> shutdown() async {
+    server?.closeAdmission();
     Object? failure;
     StackTrace? failureStack;
     try {
@@ -552,14 +529,12 @@ class _RuntimeAssembly {
   final bool headless;
   final List<HarnessRegistrar> harnessRegistrars;
   final DatabaseBackendFactory? taskBackendFactory;
-  final bool taskBackendIsPrepared;
   final SearchIndexFactory? searchIndexFactory;
   final TaskRepository Function(DatabaseBackend)? taskRepositoryFactory;
   final WorkflowRunRepository Function(DatabaseBackend)? workflowRunRepositoryFactory;
   final AgentExecutionRepository Function(DatabaseBackend)? agentExecutionRepositoryFactory;
   final WorkflowStepExecutionRepository Function(DatabaseBackend)? workflowStepExecutionRepositoryFactory;
   final ExecutionRepositoryTransactor Function(DatabaseBackend)? executionRepositoryTransactorFactory;
-  final PostgresInterlock Function()? postgresInterlockFactory;
   final WriteLine stderrLine;
   final ExitFn exitFn;
   final String resolvedConfigPath;
@@ -647,14 +622,12 @@ class _RuntimeAssembly {
     required this.port,
     required this.harnessFactory,
     required this.taskBackendFactory,
-    required this.taskBackendIsPrepared,
     required this.searchIndexFactory,
     required this.taskRepositoryFactory,
     required this.workflowRunRepositoryFactory,
     required this.agentExecutionRepositoryFactory,
     required this.workflowStepExecutionRepositoryFactory,
     required this.executionRepositoryTransactorFactory,
-    this.postgresInterlockFactory,
     required this.stderrLine,
     required this.exitFn,
     required this.resolvedConfigPath,
@@ -758,17 +731,6 @@ class _RuntimeAssembly {
     final agentDefs = config.agent.definitions.isNotEmpty ? config.agent.definitions : [AgentDefinition.searchAgent()];
     final security = await _wireSecurity(ctx, agentDefs);
     final harness = await _wireHarness(ctx, storage, security, workflowProviderScope);
-    // Only the serving process holds the database interlock. Reconcile before channel admission or workflow recovery.
-    if (!headless) {
-      for (final orphan in await storage.taskService.list(status: TaskStatus.running)) {
-        await storage.taskService.transition(
-          orphan.id,
-          TaskStatus.interrupted,
-          expectedVersion: orphan.version,
-          trigger: 'restart',
-        );
-      }
-    }
     final task = await _wirePreServerTasks(ctx, storage, project);
     late final ChannelWiring? channel;
     // ChannelWiring.wire captures the review handler by value. Install delivery before it
@@ -804,7 +766,8 @@ class _RuntimeAssembly {
             workAuthority: _workAuthority,
           );
     if (runControl != null) channel!.bindRunApprovals(runControl.handleApproval);
-    final lifecycleManager = channel == null ? null : await _wireThreadBinding(ctx, storage, workflowService, channel);
+    final runThreads = channel?.runThreadBindings;
+    if (runThreads != null) await reconcileRunThreads(runThreads, workflows: workflowService);
     final runNotifications = channel == null
         ? null
         : wireRunNotifications(
@@ -812,7 +775,7 @@ class _RuntimeAssembly {
             eventBus: ctx.eventBus,
             lookupRun: workflowService.get,
             channelManager: channel.channelManager,
-            threadBindings: channel.threadBindingStore,
+            threadBindings: runThreads,
             issueInteraction: workflowService.issueApprovalInteraction,
             bindPost: workflowService.bindApprovalPost,
             workAuthority: _workAuthority,
@@ -845,7 +808,6 @@ class _RuntimeAssembly {
       server = (serverFactory ?? _identityServerFactory)(
         _composeRuntimeServer(
           config,
-          resolvedConfigPath,
           ctx,
           storage,
           task,
@@ -862,7 +824,6 @@ class _RuntimeAssembly {
           configWriter,
           harnessFactory,
           skillIntrospector,
-          prCreatorOverride,
         ),
       );
       ctx.bindServer(server);
@@ -874,8 +835,6 @@ class _RuntimeAssembly {
         storage,
         security,
         task,
-        channel.taskThreadBindingStore,
-        channel.channelManager,
         scheduling,
         workflowRegistry,
         workflowService,
@@ -905,7 +864,6 @@ class _RuntimeAssembly {
       workflowRegistry,
       workflowService,
       alertRouter,
-      lifecycleManager,
       runNotifications,
       channel?.scopeReconciler,
       groupSessionInit,
@@ -922,6 +880,7 @@ class _RuntimeAssembly {
       if (channel != null) await postMcpStartupHook(channel);
       runtime.taskExecutor?.start();
       runtime.scheduleService?.start();
+      await runtime.scheduleService?.recoverQueued();
       return runtime;
     } catch (error, stackTrace) {
       try {
@@ -981,7 +940,6 @@ class _RuntimeAssembly {
       config: config,
       eventBus: ctx.eventBus,
       taskBackendFactory: taskBackendFactory,
-      taskBackendIsPrepared: taskBackendIsPrepared,
       searchIndexFactory: searchIndexFactory,
       taskRepositoryFactory: taskRepositoryFactory,
       workflowRunRepositoryFactory: workflowRunRepositoryFactory,
@@ -993,12 +951,10 @@ class _RuntimeAssembly {
       exitFn: exitFn,
       personalMemoryEnabled: !headless,
       serving: !headless,
-      postgresInterlockFactory: postgresInterlockFactory,
       workRefusal: _channelDevelopment.workRefusal,
     );
     await storage.wire();
     _ownedStorage = storage;
-    if (!headless) await _dropLegacySessionCostEntries(storage.kvService);
     return storage;
   }
 
@@ -1108,7 +1064,6 @@ class _RuntimeAssembly {
       ),
     );
     await channel.wire(
-      serverRefGetter: ctx.composedServerGetter,
       turnManagerGetter: ctx.turnManagerGetter,
       sseBroadcast: harness.sseBroadcast!,
       messageRedactor: ctx.messageRedactor,
@@ -1259,7 +1214,6 @@ class _RuntimeAssembly {
         stopWorkflowTask: headless ? null : task.taskExecutor.stopWorkflowTask,
         isWorkflowTaskStopConfirmed: headless ? null : task.taskExecutor.isWorkflowTaskStopConfirmed,
         bashStepEnvAllowlist: config.security.bashStep.envAllowlist,
-        bashStepExtraStripPatterns: config.security.bashStep.extraStripPatterns,
         roleDefaults: workflowRoleDefaults,
         approvalPolicyDefault: config.workflow.approvals,
         structuredOutputFallbackRecorder:
@@ -1371,6 +1325,7 @@ class _RuntimeAssembly {
       configWriter: configWriter,
       projects: _project.projectService,
     );
+    harness.resetService.canRotateScheduled = scheduling.scheduleService?.canRotate;
     return scheduling;
   }
 
@@ -1435,7 +1390,6 @@ class _RuntimeAssembly {
       _project,
       _workflowRegistry,
       workflowService,
-      null,
       null,
       null,
       null,

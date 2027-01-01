@@ -218,5 +218,5 @@ class _ThrowingMessageService implements MessageService {
 
 class _EmptyHistory extends _ThrowingMessageService {
   @override
-  Future<List<Message>> getMessages(String sessionId) async => [];
+  Future<List<Message>> getMessagesPrefix(String sessionId, {required int count}) async => [];
 }

@@ -60,8 +60,6 @@ final class TaskActionService {
     final result = await _transition(
       taskId,
       TaskStatus.queued,
-      'INVALID_TRANSITION',
-      'user',
       'start task',
       configJson: restart ? _withoutFailureMarkers(previous.configJson) : null,
     );
@@ -74,13 +72,10 @@ final class TaskActionService {
     }
   }
 
-  Future<TaskActionResult> checkout(String taskId) =>
-      _transition(taskId, TaskStatus.running, 'CHECKOUT_CONFLICT', 'system', 'checkout task');
-
   Future<TaskActionResult> cancel(String taskId) async {
     try {
       final task = await tasks.get(taskId);
-      final result = await _transition(taskId, TaskStatus.cancelled, 'INVALID_TRANSITION', 'user', 'cancel task');
+      final result = await _transition(taskId, TaskStatus.cancelled, 'cancel task');
       if (result is! TaskActionSuccess) return result;
 
       if (task?.worktreeJson != null) {
@@ -149,8 +144,6 @@ final class TaskActionService {
   Future<TaskActionResult> _transition(
     String taskId,
     TaskStatus targetStatus,
-    String errorCode,
-    String trigger,
     String actionLabel, {
     Map<String, dynamic>? configJson,
   }) async {
@@ -160,9 +153,7 @@ final class TaskActionService {
 
       final oldStatus = task.status;
       try {
-        return TaskActionSuccess(
-          await tasks.transition(taskId, targetStatus, trigger: trigger, configJson: configJson),
-        );
+        return TaskActionSuccess(await tasks.transition(taskId, targetStatus, trigger: 'user', configJson: configJson));
       } on ArgumentError {
         return _notFound;
       } on WorkAdmissionRefused catch (error) {
@@ -178,7 +169,7 @@ final class TaskActionService {
         final current = await tasks.get(taskId);
         return TaskActionRefused(
           statusCode: 409,
-          code: errorCode,
+          code: 'INVALID_TRANSITION',
           message: 'Cannot transition from ${oldStatus.name} to ${targetStatus.name}',
           details: {'currentStatus': current?.status.name ?? task.status.name},
         );

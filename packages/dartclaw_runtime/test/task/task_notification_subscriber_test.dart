@@ -265,7 +265,12 @@ void main() {
         description: 'Description',
         status: TaskStatus.running,
         configJson: const {
-          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:contact:alice', 'recipientId': 'alice'},
+          'origin': {
+            'surface': 'whatsapp',
+            'channelType': 'bogus',
+            'sessionKey': 'agent:main:dm:contact:alice',
+            'recipientId': 'alice',
+          },
         },
         createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
       ),
@@ -306,41 +311,6 @@ void main() {
     await flushAsync();
 
     expect(channel.sentMessages, isEmpty);
-  });
-
-  test('a task stored by 0.28.1 with a chat origin still posts to its recipient', () async {
-    await repo.insert(
-      Task(
-        id: 'task-legacy',
-        title: 'Legacy',
-        description: 'Legacy',
-        status: TaskStatus.running,
-        configJson: const {
-          'origin': {
-            'channelType': 'whatsapp',
-            'sessionKey': 'agent:main:dm:whatsapp:sender%40s.whatsapp.net',
-            'recipientId': 'sender@s.whatsapp.net',
-            'contactId': 'sender@s.whatsapp.net',
-            'senderId': 'sender@s.whatsapp.net',
-            'senderDisplayName': 'Ada',
-          },
-        },
-        createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
-      ),
-    );
-    eventBus.fire(
-      TaskStatusChangedEvent(
-        taskId: 'task-legacy',
-        oldStatus: TaskStatus.queued,
-        newStatus: TaskStatus.running,
-        trigger: 'system',
-        timestamp: DateTime.now(),
-      ),
-    );
-    await flushAsync();
-
-    expect(channel.sentMessages.single.$1, 'sender@s.whatsapp.net');
-    expect(channel.sentMessages.single.$2.text, "Task 'Legacy' is now running.");
   });
 
   test('formats failure notifications with error summaries when present', () async {

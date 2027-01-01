@@ -63,6 +63,13 @@ void main() {
         TaskConfigView(_task(configJson: {'reviewMode': 'auto-accept'})).postCompletionStatus,
         TaskStatus.accepted,
       );
+      const autoAcceptWorktree = {'reviewMode': 'auto-accept', 'needsWorktree': true};
+      expect(TaskConfigView(_task(configJson: autoAcceptWorktree)).postCompletionStatus, TaskStatus.review);
+      expect(
+        TaskConfigView(_task(configJson: autoAcceptWorktree, workflowStepExecution: _workflowStepExecution()))
+            .postCompletionStatus,
+        TaskStatus.accepted,
+      );
       expect(TaskConfigView(_task(configJson: {'reviewMode': 'mandatory'})).postCompletionStatus, TaskStatus.review);
       expect(
         TaskConfigView(_task(configJson: {'reviewMode': 'worktree-only', 'needsWorktree': false})).postCompletionStatus,

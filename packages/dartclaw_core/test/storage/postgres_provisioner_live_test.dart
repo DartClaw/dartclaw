@@ -70,11 +70,12 @@ void main() {
       expect(identity.single, containsPair('d', name));
       expect(identity.single, containsPair('s', name));
       expect(identity.single, containsPair('owner', name));
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: result.databaseIdentity);
-      await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: result.databaseIdentity);
     } finally {
       await backend.close();
     }
+    final root = await Directory.systemTemp.createTemp('provisioned-');
+    addTearDown(() => root.delete(recursive: true));
+    await (await _install(result.runtimeDsn, root, initialize: true)).close();
 
     final inDatabase = await Connection.openFromUrl(Uri.parse(adminUrl).replace(path: '/$name').toString());
     try {
@@ -118,6 +119,31 @@ void main() {
       throwsA(isA<StorageException>().having((error) => error.message, 'message', contains('already exists'))),
     );
     expect((await roleRow(name))!['rolpassword'], verifier);
+  });
+
+  test('fresh provisioning refuses an existing installation before resetting its role', () async {
+    final name = uniqueName();
+    addTearDown(() => drop(name));
+    final admin = PostgresAdminConnection.fromUrl(adminUrl);
+    final old = await PostgresProvisioner.provision(admin, name: name);
+    final root = await Directory.systemTemp.createTemp('provisioned-');
+    addTearDown(() => root.delete(recursive: true));
+    await (await _install(old.runtimeDsn, root, initialize: true)).close();
+    final verifier = (await roleRow(name))!['rolpassword'];
+    for (final reset in [true, false]) {
+      await expectLater(
+        PostgresProvisioner.provision(
+          admin,
+          name: name,
+          requireFresh: true,
+          storedRuntimeDsn: old.runtimeDsn,
+          resetPassword: reset,
+        ),
+        throwsA(isA<StorageException>().having((e) => e.message, 'recovery', contains('separate'))),
+      );
+      expect((await roleRow(name))!['rolpassword'], verifier);
+      await (await _install(old.runtimeDsn, root)).close();
+    }
   });
 
   test('an explicit reset gives an existing role a new working password', () async {
@@ -172,3 +198,13 @@ void main() {
     expect(await roleRow(name), isNull, reason: 'the role created before the failure is dropped again');
   });
 }
+
+Future<PostgresBackend> _install(String dsn, Directory root, {bool initialize = false}) => PostgresBackend.open(
+  dsn: dsn,
+  poolSize: 1,
+  credentialRef: 'test',
+  writer: PostgresInterlock(),
+  installation: PostgresInstallation(root),
+  initialize: initialize,
+  onFatalLoss: (error) => throw error,
+);

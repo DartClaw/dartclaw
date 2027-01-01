@@ -4,7 +4,6 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
@@ -16,9 +15,6 @@ import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
-import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
-
-const _injectedDsn = 'postgresql://runtime:PostgresProbeSecretX9@injected.invalid/dartclaw';
 const _webhookSecret = 'signed-webhook-probe-secret';
 
 void main() {
@@ -26,102 +22,98 @@ void main() {
   tearDownAll(resetTemplates);
 
   test('PostgreSQL serve interrupts killed work and handles a turn and webhook without local databases', () async {
-    await withPostgresBackend((backend, namespace) async {
-      final dataDir = Directory.systemTemp.createTempSync('postgres_serve_probe_');
-      DartclawRuntime? runtime;
-      try {
-        final harness = FakeAgentHarness();
-        final config = _config(dataDir);
-        await seedCanonicalMemory(config.workspaceDir);
-        final configFile = File(p.join(dataDir.path, 'dartclaw.yaml'))..writeAsStringSync('# PostgreSQL probe\n');
-        final key = 1000000 + Random.secure().nextInt(1000000000);
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    await (await fixture.open(initialize: true)).close();
+    final backend = await fixture.observe();
+    final dataDir = fixture.root;
+    DartclawRuntime? runtime;
+    try {
+      final harness = FakeAgentHarness();
+      final config = _config(dataDir, fixture.dsn);
+      await seedCanonicalMemory(config.workspaceDir);
+      final configFile = File(p.join(dataDir.path, 'dartclaw.yaml'))..writeAsStringSync('# PostgreSQL probe\n');
 
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-        final timeline = TaskEventService(backend);
-        await _killAfterCheckout(namespace);
-        expect((await DatabaseTaskRepository(backend).getById('orphan'))?.status, TaskStatus.running);
+      final timeline = TaskEventService(backend);
+      await _killAfterCheckout(fixture.dsn);
+      expect((await DatabaseTaskRepository(backend).getById('orphan'))?.status, TaskStatus.running);
 
-        runtime = await DartclawRuntime.build(
-          config,
-          dataDir: dataDir.path,
-          port: 0,
-          harnessFactory: HarnessFactory()..register('claude', (_) => harness),
-          taskBackendFactory: (_) async => backend,
-          stderrLine: (_) {},
-          exitFn: (code) => throw StateError('Unexpected serve exit($code)'),
-          resolvedConfigPath: configFile.path,
-          messageRedactor: MessageRedactor(),
-          resolvedAssets: const ResolvedAssets.embedded(),
-          postgresInterlockFactory: () => PostgresInterlock(key: key),
-          providerAuthPreflight: FakeProviderAuthPreflight(),
-        );
-        final recovered = (await runtime.taskService.get('orphan'))!;
-        expect(recovered.status, TaskStatus.interrupted);
-        expect(recovered.version, 3);
-        expect(recovered.completedAt, isNull);
-        expect(recovered.agentExecution?.startedAt, isNotNull);
-        expect(recovered.agentExecution?.completedAt, isNull);
-        final history = await timeline.listForTask('orphan');
-        expect(history.last.details['trigger'], 'restart');
-        expect(history.map((event) => event.details['newStatus']), ['queued', 'running', 'interrupted']);
-        final server = runtime.server!;
+      runtime = await DartclawRuntime.build(
+        config,
+        dataDir: dataDir.path,
+        port: 0,
+        harnessFactory: HarnessFactory()..register('claude', (_) => harness),
+        stderrLine: (_) {},
+        exitFn: (code) => throw StateError('Unexpected serve exit($code)'),
+        resolvedConfigPath: configFile.path,
+        messageRedactor: MessageRedactor(),
+        resolvedAssets: const ResolvedAssets.embedded(),
+        providerAuthPreflight: FakeProviderAuthPreflight(),
+      );
+      final recovered = (await runtime.taskService.get('orphan'))!;
+      expect(recovered.status, TaskStatus.interrupted);
+      expect(recovered.version, 3);
+      expect(recovered.completedAt, isNull);
+      expect(recovered.agentExecution?.startedAt, isNotNull);
+      expect(recovered.agentExecution?.completedAt, isNull);
+      final history = await timeline.listForTask('orphan');
+      expect(history.last.details['trigger'], 'restart');
+      expect(history.map((event) => event.details['newStatus']), ['queued', 'running', 'interrupted']);
+      final server = runtime.server!;
 
-        final createResponse = await server.handler(
-          Request('POST', Uri.parse('http://localhost/api/sessions'), headers: const {'host': 'localhost'}),
-        );
-        expect(createResponse.statusCode, 201);
-        final session = jsonDecode(await createResponse.readAsString()) as Map<String, dynamic>;
-        final sessionId = session['id'] as String;
+      final createResponse = await server.handler(
+        Request('POST', Uri.parse('http://localhost/api/sessions'), headers: const {'host': 'localhost'}),
+      );
+      expect(createResponse.statusCode, 201);
+      final session = jsonDecode(await createResponse.readAsString()) as Map<String, dynamic>;
+      final sessionId = session['id'] as String;
 
-        final sendResponse = await server.handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/sessions/$sessionId/send'),
-            headers: const {'host': 'localhost', 'content-type': 'application/json'},
-            body: jsonEncode({'message': 'Prove the PostgreSQL runtime turn.'}),
-          ),
-        );
-        expect(sendResponse.statusCode, 200, reason: await sendResponse.readAsString());
-        await harness.turnInvoked;
-        harness.emit(DeltaEvent('PostgreSQL turn complete.'));
-        harness.completeSuccess();
-        final messages = await _eventuallyMessages(server, sessionId, expectedCount: 2);
-        expect((messages.last as Map<String, dynamic>)['content'], 'PostgreSQL turn complete.');
+      final sendResponse = await server.handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/sessions/$sessionId/send'),
+          headers: const {'host': 'localhost', 'content-type': 'application/json'},
+          body: jsonEncode({'message': 'Prove the PostgreSQL runtime turn.'}),
+        ),
+      );
+      expect(sendResponse.statusCode, 200, reason: await sendResponse.readAsString());
+      await harness.turnInvoked;
+      harness.emit(DeltaEvent('PostgreSQL turn complete.'));
+      harness.completeSuccess();
+      final messages = await _eventuallyMessages(server, sessionId, expectedCount: 2);
+      expect((messages.last as Map<String, dynamic>)['content'], 'PostgreSQL turn complete.');
 
-        const webhookBody = '{"zen":"postgres serve probe"}';
-        final digest = Hmac(sha256, utf8.encode(_webhookSecret)).convert(utf8.encode(webhookBody));
-        final webhookResponse = await server.handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/webhook/github'),
-            headers: {
-              'host': 'localhost',
-              'content-type': 'application/json',
-              'x-github-event': 'ping',
-              'x-github-delivery': 'postgres-serve-probe-delivery',
-              'x-hub-signature-256': 'sha256=$digest',
-            },
-            body: webhookBody,
-          ),
-        );
-        expect(webhookResponse.statusCode, 200);
-        expect(jsonDecode(await webhookResponse.readAsString()), containsPair('ignored', true));
+      const webhookBody = '{"zen":"postgres serve probe"}';
+      final digest = Hmac(sha256, utf8.encode(_webhookSecret)).convert(utf8.encode(webhookBody));
+      final webhookResponse = await server.handler(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/webhook/github'),
+          headers: {
+            'host': 'localhost',
+            'content-type': 'application/json',
+            'x-github-event': 'ping',
+            'x-github-delivery': 'postgres-serve-probe-delivery',
+            'x-hub-signature-256': 'sha256=$digest',
+          },
+          body: webhookBody,
+        ),
+      );
+      expect(webhookResponse.statusCode, 200);
+      expect(jsonDecode(await webhookResponse.readAsString()), containsPair('ignored', true));
 
-        await runtime.shutdown();
-        runtime = null;
-        expect(_databaseArtifacts(dataDir), isEmpty);
-      } finally {
-        await runtime?.shutdown();
-        if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
-      }
-    });
+      await runtime.shutdown();
+      runtime = null;
+      expect(_databaseArtifacts(dataDir), isEmpty);
+    } finally {
+      await runtime?.shutdown();
+    }
   });
 }
 
-Future<void> _killAfterCheckout(String namespace) async {
+Future<void> _killAfterCheckout(String dsn) async {
   final library = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_runtime/dartclaw_runtime.dart'));
   final fixture = library!.resolve('../test/integration/_fixtures/task_checkout_probe.dart');
-  final child = await Process.start(Platform.resolvedExecutable, [fixture.toFilePath(), namespace]);
+  final child = await Process.start(Platform.resolvedExecutable, [fixture.toFilePath(), dsn]);
   final errors = child.stderr.transform(utf8.decoder).join();
   try {
     final lines = child.stdout.transform(utf8.decoder).transform(const LineSplitter());
@@ -136,13 +128,13 @@ Future<void> _killAfterCheckout(String namespace) async {
   }
 }
 
-DartclawConfig _config(Directory dataDir) => DartclawConfig(
+DartclawConfig _config(Directory dataDir, String dsn) => DartclawConfig(
   agent: const AgentConfig(provider: 'claude'),
   credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
   providers: ProvidersConfig(entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)}),
   gateway: const GatewayConfig(authMode: 'none'),
   extensions: const {'github': GitHubWebhookConfig(enabled: true, webhookSecret: _webhookSecret)},
-  database: const DatabaseConfig(url: _injectedDsn, urlEnvVars: ['DARTCLAW_TEST_POSTGRES_URL'], poolSize: 3),
+  database: DatabaseConfig(url: dsn, poolSize: 3),
   server: ServerConfig(dataDir: dataDir.path, claudeExecutable: Platform.resolvedExecutable),
 );
 

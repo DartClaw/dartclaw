@@ -172,6 +172,7 @@ void main() {
             ),
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService(),
         credentials: const CredentialsConfig(),
         dataDir: '.dartclaw',
@@ -179,7 +180,7 @@ void main() {
 
       expect(composed.jobs.map((job) => job.id), ['digest', ScheduledTaskRunner.jobIdForDefinition('sweep')]);
       expect(composed.jobs.every((job) => job.isConfigDeclared), isTrue);
-      expect(composed.missedOnceIds, isEmpty);
+      expect(composed.missedOnce.keys, isEmpty);
     });
 
     test('an unparsable entry is logged and skipped rather than failing the whole list', () {
@@ -196,6 +197,7 @@ void main() {
             {'id': 'digest', 'schedule': '0 9 * * *', 'prompt': 'Summarize'},
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService(),
         credentials: const CredentialsConfig(),
         dataDir: '.dartclaw',
@@ -225,6 +227,7 @@ scheduling:
 
       final composed = composeConfigJobs(
         config.scheduling,
+        outstandingDefinitions: const {},
         taskService: taskService(),
         credentials: const CredentialsConfig(),
         dataDir: '.dartclaw',
@@ -253,13 +256,14 @@ scheduling:
             },
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService(),
         credentials: const CredentialsConfig(),
         dataDir: '.dartclaw',
         now: () => now,
       );
 
-      expect(composed.missedOnceIds, ['remind-dentist']);
+      expect(composed.missedOnce.keys, ['remind-dentist']);
       expect(composed.jobs.map((job) => job.id), ['remind-later']);
     });
 
@@ -275,13 +279,14 @@ scheduling:
             },
           ],
         ),
+        outstandingDefinitions: const {},
         taskService: taskService(),
         credentials: const CredentialsConfig(),
         dataDir: '.dartclaw',
         now: () => now,
       );
 
-      expect(composed.missedOnceIds, ['on-the-dot']);
+      expect(composed.missedOnce.keys, ['on-the-dot']);
       expect(composed.jobs, isEmpty);
     });
   });

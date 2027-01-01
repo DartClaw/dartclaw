@@ -130,6 +130,7 @@ void main() {
       searchResults: [lexicalResult('a', 'alpha', 0, 0)],
     );
     final vectors = FakeVectorIndex(
+      corpus: lexical,
       records: [record('a', 0, alphaHash, fingerprint: 'model-conversation')],
       matches: [VectorMatch(documentId: 'a', chunkIndex: 0, contentHash: alphaHash, score: 1)],
     );
@@ -147,8 +148,8 @@ void main() {
     );
     expect(await search.missingCount(userId: 'conversation-owner'), 0);
     expect(diagnostics!.unembeddedCount, 0);
-    expect(lexical.owners.keys, unorderedEquals(['search', 'fetch', 'count', 'list']));
-    expect(vectors.owners.keys, unorderedEquals(['search', 'list']));
+    expect(lexical.owners.keys, unorderedEquals(['search', 'fetch']));
+    expect(vectors.owners.keys, unorderedEquals(['search', 'missingCount']));
     for (final owners in [...lexical.owners.values, ...vectors.owners.values]) {
       expect(owners, isNotEmpty);
       expect(owners, everyElement('conversation-owner'));
@@ -169,6 +170,7 @@ void main() {
       ],
     );
     final vectors = FakeVectorIndex(
+      corpus: lexical,
       records: [record('a', 0, alphaHash), record('c', 0, gammaHash)],
       matches: [
         VectorMatch(documentId: 'a', chunkIndex: 0, contentHash: alphaHash, score: 0.9),
@@ -254,6 +256,7 @@ void main() {
       ],
     );
     final vectors = FakeVectorIndex(
+      corpus: lexical,
       matches: [
         for (final item in excluded) VectorMatch(documentId: item.id, chunkIndex: 0, contentHash: alphaHash, score: 1),
       ],
@@ -455,7 +458,7 @@ void main() {
     final provider = FakeEmbeddingProvider()..failQuery = true;
     final search = HybridSearch(
       lexicalIndex: lexical,
-      vectorIndex: FakeVectorIndex(),
+      vectorIndex: FakeVectorIndex()..failCount = true,
       embeddingProvider: provider,
       sourceLayer: 'memory',
     );
@@ -467,7 +470,7 @@ void main() {
     expect(diagnostics!.candidates.single.documentId, 'a');
     expect(diagnostics!.unembeddedCount, isNull);
     expect(diagnostics!.degradations.single.reason, 'embeddingFailure');
-    expect(lexical.countCalls, 2);
+    expect(lexical.countCalls, 1);
   });
 
   test('omits stale vector candidates after current lexical authentication', () async {
@@ -504,6 +507,7 @@ void main() {
       searchResults: [lexicalResult('a', 'alpha', 0, 7)],
     )..failFetch = true;
     final vectors = FakeVectorIndex(
+      corpus: lexical,
       matches: [VectorMatch(documentId: 'a', chunkIndex: 0, contentHash: alphaHash, score: 1)],
     );
     final search = HybridSearch(

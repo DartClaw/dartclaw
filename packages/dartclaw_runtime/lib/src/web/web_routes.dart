@@ -2,6 +2,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager;
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart' show SlackChannel;
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowDefinitionSource, WorkflowService;
 import 'package:shelf/shelf.dart';
@@ -39,12 +40,10 @@ import '../templates/source_view.dart';
 import '../templates/topbar.dart';
 import '../templates/wiki_document.dart';
 import '../runtime_config.dart';
-import '../task/runner_observer.dart';
-import '../task/goal_service.dart';
-import '../task/task_progress_tracker.dart';
 import '../task/task_action_service.dart';
 import '../task/task_creation_service.dart';
 import '../task/task_service.dart';
+import '../temporary_conversation_capability.dart';
 import '../turn_manager.dart' show TurnManager, presentContextTelemetry;
 import 'dashboard_page.dart';
 import 'page_registry.dart';
@@ -73,6 +72,7 @@ Router webRoutes(
   SessionService sessions,
   MessageService messages, {
   bool sessionSummaries = false,
+  TemporaryConversationCapability? temporaryConversationCapability,
   WorkerState? Function()? workerStateGetter,
   TokenService? tokenService,
   String? gatewayToken,
@@ -83,6 +83,7 @@ Router webRoutes(
   WhatsAppChannel? whatsAppChannel,
   SignalChannel? signalChannel,
   GoogleChatChannel? googleChatChannel,
+  SlackChannel? slackChannel,
   GuardChain? guardChain,
   TurnManager? turns,
   RuntimeConfig? runtimeConfig,
@@ -103,16 +104,12 @@ Router webRoutes(
   TaskService? taskService,
   TaskCreationService? taskCreationService,
   TaskActionService? taskActionService,
-  GoalService? goalService,
   ProjectService? projectService,
   ProjectMutationService? projectMutations,
   EventBus? eventBus,
-  RunnerObserver? runnerObserver,
   KvService? kvService,
   TurnTraceService? traceService,
   TaskEventService? taskEventService,
-  TaskProgressTracker? progressTracker,
-  ThreadBindingStore? threadBindingStore,
   WorkflowService? workflowService,
   WorkflowDefinitionSource? workflowDefinitionSource,
   Map<String, EffectiveContextCapabilities> contextCapabilities = const {},
@@ -125,8 +122,7 @@ Router webRoutes(
   final registry = pageRegistry ?? PageRegistry();
   final visibility = computeSidebarFeatureVisibility(
     config: config,
-    hasChannels: whatsAppChannel != null || signalChannel != null || googleChatChannel != null,
-    hasTaskService: taskService != null,
+    hasChannels: whatsAppChannel != null || signalChannel != null || googleChatChannel != null || slackChannel != null,
     hasMemoryReviews: memoryAdminService?.findings != null,
     schedulingJobs: schedulingJobs,
   );
@@ -138,6 +134,7 @@ Router webRoutes(
       whatsAppChannel: whatsAppChannel,
       signalChannel: signalChannel,
       googleChatChannel: googleChatChannel,
+      slackChannel: slackChannel,
       guardChain: guardChain,
       runtimeConfigGetter: () => runtimeConfig,
       memoryStatusServiceGetter: () => memoryStatusService,
@@ -149,7 +146,6 @@ Router webRoutes(
       auditReader: auditReader,
       showMemory: visibility.showMemory,
       showScheduling: visibility.showScheduling,
-      showTasks: visibility.showTasks,
       hasTaskService: taskService != null,
       showWorkflows: workflowService != null,
     );
@@ -176,17 +172,13 @@ Router webRoutes(
     taskService: taskService,
     taskCreationService: taskCreationService,
     taskActionService: taskActionService,
-    goalService: goalService,
     projectService: projectService,
     projectMutations: projectMutations,
     eventBus: eventBus,
     messages: messages,
     turns: turns,
-    runnerObserver: runnerObserver,
     traceService: traceService,
     taskEventService: taskEventService,
-    progressTracker: progressTracker,
-    threadBindingStore: threadBindingStore,
     workflowService: workflowService,
     definitionSource: workflowDefinitionSource,
     sidebar: sidebarBuilder,
@@ -221,18 +213,28 @@ Router webRoutes(
     final nextPath = _sanitizeNextPath(params['next']);
 
     if (!ts.validateToken(candidate)) {
-      fireFailedAuthEvent(
-        eventBus,
-        request,
-        source: 'login',
-        reason: 'invalid_login_token',
-        trustedProxies: trustedProxies,
-      );
-      return Response.ok(
-        loginPageTemplate(error: 'Invalid token', nextPath: nextPath, tokenValue: candidate, appName: appName),
+      final limited =
+          recordFailedAuth(
+            request,
+            source: 'login',
+            reason: 'invalid_login_token',
+            rateLimiter: rateLimiter,
+            eventBus: eventBus,
+            trustedProxies: trustedProxies,
+          ) !=
+          null;
+      return Response(
+        limited ? 429 : 200,
+        body: loginPageTemplate(
+          error: limited ? 'Too many wrong tokens. Wait a minute, then try again.' : 'Invalid token',
+          nextPath: nextPath,
+          tokenValue: candidate,
+          appName: appName,
+        ),
         headers: htmlHeaders,
       );
     }
+    rateLimiter?.reset(requestRemoteKey(request, trustedProxies: trustedProxies) ?? 'unknown');
 
     final sessionToken = createSessionToken(gt);
     return _redirect(
@@ -353,6 +355,7 @@ Router webRoutes(
         sessionId: id,
         sessionType: session.type,
         resetArchives: session.channelKey != null,
+        temporaryRefusal: TemporaryConversationCapability.refusalFor(temporaryConversationCapability),
         appName: appName,
         restartBannerHtml: restartBannerHtml(dataDir),
         projectId: crumb?.projectId,
@@ -557,7 +560,9 @@ Router webRoutes(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         effectiveTokens: usage.effectiveTokens,
-        estimatedCostUsd: usage.estimatedCostUsd,
+        reportedCostUsd: usage.reportedCostUsd,
+        turnCount: usage.turnCount,
+        costReportedTurnCount: usage.costReportedTurnCount,
         cachedInputTokens: usage.cachedInputTokens,
         restartBannerHtml: restartBannerHtml(dataDir),
         recentTurns: recentTurns,

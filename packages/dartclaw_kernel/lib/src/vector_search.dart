@@ -119,8 +119,8 @@ abstract interface class VectorIndex {
     FullTextSearchScope? scope,
   });
 
-  /// Lists all records by document identity and then chunk position.
-  Future<List<VectorRecord>> list({required String userId});
+  /// Lists records for [documentIds] (all if omitted), ordered by document and chunk.
+  Future<List<VectorRecord>> list({required String userId, Set<String>? documentIds});
 
   /// Atomically stores records and retires exact identities for one owner.
   ///
@@ -132,6 +132,9 @@ abstract interface class VectorIndex {
 
   /// Atomically replaces one owner's complete vector corpus.
   Future<void> replaceAll(Iterable<VectorRecord> records, {required String userId});
+
+  /// Counts the owner's current chunks in [scope] without a vector for their exact text and [modelFingerprint].
+  Future<int> missingCount({required String userId, required String modelFingerprint, FullTextSearchScope? scope});
 }
 
 /// Produces query and ordered batch embeddings under one model identity.

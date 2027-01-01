@@ -1,19 +1,11 @@
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig, ServerConfig, TaskConfig, WorkflowRunStatus;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowRunStatus;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
 import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show cleanupTrackedWorkflowGit;
-import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
-import 'package:dartclaw_runtime/src/runtime/task_wiring.dart';
-import 'package:dartclaw_runtime/src/runtime/workflow_git_support.dart' show workflowRunKeepsWorktree;
-import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show
-        FakeProjectService,
-        InMemoryTaskRepository,
-        InMemoryTemporalKnowledgeGraphService,
-        RecordingReviewFeedbackRepository,
-        openPreparedTaskBackend;
+import 'package:dartclaw_runtime/src/task/worktree_manager.dart' show WorktreeManager;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeProjectService, InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowDefinition, WorkflowGitStrategy, WorkflowRun, WorkflowService, WorkflowStep;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
@@ -504,89 +496,29 @@ void main() {
     expect(warnings.map((r) => r.message), isEmpty);
   });
 
-  /// Starts a later process on this checkout whose reaper finds every worktree stale. [store] is its task store, by
-  /// default the one that holds the runs.
-  Future<void> reap({InMemoryTaskRepository? store}) async {
-    final config = DartclawConfig(
-      server: ServerConfig(dataDir: tempDir.path),
-      tasks: const TaskConfig(worktreeStaleTimeoutHours: 0),
-    );
-    final eventBus = EventBus();
-    final storage = StorageWiring(
-      config: config,
-      eventBus: eventBus,
-      taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
-      taskRepositoryFactory: (_) => store ?? taskRepository,
-      workflowRunRepositoryFactory: (_) => runs,
-      reviewFeedbackRepositoryFactory: (_) => RecordingReviewFeedbackRepository(),
-      knowledgeGraphFactory: (_) => InMemoryTemporalKnowledgeGraphService(),
-      exitFn: (code) => throw StateError('exit($code)'),
-    );
-    await storage.wire();
-    final wiring = TaskWiring(
-      config: config,
-      dataDir: tempDir.path,
-      runtimeCwd: checkout,
-      localRepositoryDir: checkout,
-      eventBus: eventBus,
-      storage: storage,
-    );
-    addTearDown(() async {
-      await wiring.dispose();
-      await storage.dispose();
-      await eventBus.dispose();
-    });
-    // A directory counts as stale once its change time is in the past.
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-
-    await wiring.wirePreServer();
-  }
-
-  test('the stale reaper of a later process keeps the same worktree and reaps the others', () async {
+  test('startup leaves workflow worktrees for their run to clean up, including those from another store', () async {
     await finishedRun('stuck', WorkflowRunStatus.failed);
     leaveUncommitted('stuck');
     await finishedRun('ended', WorkflowRunStatus.cancelled);
     leaveUncommitted('ended');
-    // Its push waits for a person, who may take longer than the timeout.
     await finishedRun('waiting', WorkflowRunStatus.awaitingApproval, context: {'publish.status': 'held'});
     leaveUncommitted('waiting');
+    final before = Directory(worktreesDir).listSync().map((entry) => entry.path).toSet();
+    expect(before, hasLength(6));
+    for (final store in [taskRepository, InMemoryTaskRepository()]) {
+      await WorktreeManager(
+        dataDir: tempDir.path,
+        worktreesDir: worktreesDir,
+        projectDir: checkout,
+        staleTimeoutHours: 0,
+        taskLookup: store.getById,
+      ).detectStaleWorktrees();
 
-    await reap();
-
-    expectUncommittedKept('stuck');
-    expectUncommittedKept('waiting');
-    expect(
-      Directory(worktreesDir).listSync().map((entry) => entry.path),
-      unorderedEquals([
-        worktreeOf(integrationBranch('stuck')),
-        for (final branch in [storyBranch('waiting'), integrationBranch('waiting')]) worktreeOf(branch),
-      ]),
-    );
-  });
-
-  test('the stale reaper keeps uncommitted work of a run that another data directory records', () async {
-    await finishedRun('elsewhere', WorkflowRunStatus.failed);
-    leaveUncommitted('elsewhere');
-
-    await reap(store: InMemoryTaskRepository());
-
-    expectUncommittedKept('elsewhere');
-    expect(Directory(worktreesDir).listSync(), hasLength(1), reason: 'nothing uncommitted in the other');
-  });
-
-  test('a worktree whose project is gone is kept only for a run that failed', () async {
-    await finishedRun('stuck', WorkflowRunStatus.failed);
-    await finishedRun('ended', WorkflowRunStatus.cancelled);
-    Future<bool> keeps(String runId) async => workflowRunKeepsWorktree(
-      worktreeOf(integrationBranch(runId)),
-      tasks: await tasks.list(),
-      runById: runs.getById,
-      projectDirOf: (_) async => null,
-    );
-
-    expect(await keeps('stuck'), isTrue);
-    expect(await keeps('ended'), isFalse);
+      for (final id in ['stuck', 'ended', 'waiting']) {
+        expectUncommittedKept(id);
+      }
+      expect(Directory(worktreesDir).listSync().map((entry) => entry.path), unorderedEquals(before));
+    }
   });
 
   // The default data dir is one per user, so the sweep in this checkout also meets runs from the user's others.

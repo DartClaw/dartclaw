@@ -727,7 +727,6 @@ steps:
             dataDir: dataDir.path,
             harnessFactory: harnessFactory,
             taskBackendFactory: (_) => openPreparedTaskBackend(),
-            taskBackendIsPrepared: true,
             searchIndexFactory: (_, _, {required withinTransaction}) => InMemoryFullTextIndex(),
             taskRepositoryFactory: (_) => InMemoryTaskRepository(),
             workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),

@@ -43,6 +43,90 @@ void main() {
       await eventBus.dispose();
     });
 
+    group('failed authentication', () {
+      late Directory tmpDir;
+      late EventBus eventBus;
+      late GuardAuditLogger logger;
+      late List<LogRecord> records;
+      final start = DateTime.utc(2026, 1, 2);
+
+      setUp(() {
+        tmpDir = Directory.systemTemp.createTempSync('guard_audit_failed_auth_');
+        eventBus = EventBus();
+        logger = GuardAuditLogger(dataDir: tmpDir.path);
+        final subscriber = GuardAuditSubscriber(logger)..subscribe(eventBus);
+        records = [];
+        final logs = Logger('GuardAudit').onRecord.listen(records.add);
+        addTearDown(() async {
+          await logs.cancel();
+          await subscriber.cancel();
+          await eventBus.dispose();
+          tmpDir.deleteSync(recursive: true);
+        });
+      });
+
+      void fail({String source = 'login', String? remoteKey = '203.0.113.9', bool limited = false, DateTime? at}) =>
+          eventBus.fire(
+            FailedAuthEvent(
+              source: source,
+              path: '/path-from-the-caller',
+              reason: 'invalid_login_token',
+              remoteKey: remoteKey,
+              limited: limited,
+              timestamp: at ?? start,
+            ),
+          );
+
+      Future<List<Map<String, dynamic>>> entries() async {
+        await pumpEventQueue();
+        await logger.flush();
+        final file = File('${tmpDir.path}/audit-2026-01-02.ndjson');
+        if (!file.existsSync()) return const [];
+        return file.readAsLinesSync().map(jsonDecode).cast<Map<String, dynamic>>().toList();
+      }
+
+      test('leaves one audit entry and one warning without the request path', () async {
+        fail();
+
+        expect((await entries()).single, {
+          'timestamp': start.toIso8601String(),
+          'guard': 'FailedAuth',
+          'hook': 'login',
+          'verdict': 'block',
+          'reason': 'invalid_login_token',
+          'peerId': '203.0.113.9',
+        });
+        expect(records.single.level, Level.WARNING);
+        expect(records.single.message, allOf(contains('FailedAuth'), contains('invalid_login_token')));
+        expect(records.single.message, isNot(contains('path-from-the-caller')));
+      });
+
+      test('an address past its rate limit adds nothing', () async {
+        fail(limited: true);
+
+        expect(await entries(), isEmpty);
+        expect(records, isEmpty);
+      });
+
+      test('one surface is bounded per minute across addresses, and never silences another', () async {
+        for (var i = 0; i < 500; i++) {
+          fail(source: 'webhook', remoteKey: 'address-$i');
+        }
+        fail();
+        expect((await entries()).map((entry) => entry['hook']), [for (var i = 0; i < 20; i++) 'webhook', 'login']);
+        expect(records, hasLength(21));
+
+        fail(source: 'webhook', at: start.add(const Duration(seconds: 61)));
+        expect(await entries(), hasLength(22));
+      });
+
+      test('a forwarded address the caller made long is cut', () async {
+        fail(remoteKey: 'x' * 10000);
+
+        expect((await entries()).single['peerId'], hasLength(64));
+      });
+    });
+
     test('subscriber persists raw, canonical, and logical-agent tool identity', () async {
       final tmpDir = Directory.systemTemp.createTempSync('guard_audit_subscriber_');
       addTearDown(() {

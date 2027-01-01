@@ -50,7 +50,7 @@ void main() {
     final manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
       ..registerChannel(chat)
       ..registerChannel(configured);
-    final bindings = ThreadBindingStore(File('${directory.path}/bindings.json'));
+    final bindings = RunThreadBindingStore(File('${directory.path}/bindings.json'));
     final now = DateTime.utc(2026, 12, 1);
     final session = await sessions.getOrCreateByKey(_origin.sessionKey!, type: SessionType.channel);
     final task = await tasks.create(
@@ -59,15 +59,6 @@ void main() {
       description: 'First task',
       sessionId: session.id,
       origin: _origin,
-    );
-    await bindings.create(
-      ThreadBinding.task(
-        channelType: 'googlechat',
-        threadId: 'spaces/TEAM/threads/B',
-        taskId: task.id,
-        createdAt: now,
-        lastActivity: now,
-      ),
     );
     var current = true;
     final authority = ChannelWorkAuthority(
@@ -193,9 +184,9 @@ void main() {
     expect(chat.sentMessages.map((message) => message.$1), ['spaces/PLAIN']);
     expect(configured.sentMessages, hasLength(1));
     expect(deliveryWarnings, [
-      contains('budget for missing-thread: original conversation unavailable'),
-      contains('loop for task: original conversation unavailable'),
-      allOf(contains('budget for task'), contains('StateError')),
+      contains('budget for missing-thread request 1: original conversation unavailable'),
+      contains('loop for task request 1: original conversation unavailable'),
+      allOf(contains('budget for task request 1'), contains('StateError')),
     ]);
     expect(deliveryWarnings.join(), isNot(contains('private')));
     expect((await tasks.get(task.id))?.status, task.status);
@@ -212,22 +203,11 @@ void main() {
         final feedback = RecordingReviewFeedbackRepository();
         final posts = <(String, String?, String)>[];
         final client = FakeGoogleChatRestClient(
-          onSend:
-              ({
-                required spaceName,
-                text,
-                card,
-                threadKey,
-                threadName,
-                quotedMessageName,
-                quotedMessageLastUpdateTime,
-                textWithoutQuote,
-                fallbackOnQuoteFailure = true,
-              }) async {
-                final message = '$spaceName/messages/post-${posts.length + 1}';
-                posts.add((spaceName, threadName, message));
-                return (messageName: message, threadName: threadName, usedQuotedMessageMetadata: false);
-              },
+          onSend: ({required spaceName, text, card, threadKey, threadName}) async {
+            final message = '$spaceName/messages/post-${posts.length + 1}';
+            posts.add((spaceName, threadName, message));
+            return (messageName: message, threadName: threadName);
+          },
         );
         const config = GoogleChatConfig(enabled: true);
         final chat = GoogleChatChannel(config: config, restClient: client);
@@ -235,16 +215,10 @@ void main() {
         final channels = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
           ..registerChannel(chat)
           ..registerChannel(configured);
-        final bindings = ThreadBindingStore(File('${directory.path}/bindings.json'));
+        final bindings = RunThreadBindingStore(File('${directory.path}/bindings.json'));
         if (bindingEnabled) {
           await bindings.create(
-            ThreadBinding.task(
-              channelType: 'googlechat',
-              threadId: 'spaces/TEAM/threads/B',
-              taskId: 'task-in-b',
-              createdAt: DateTime.utc(2026, 12, 1),
-              lastActivity: DateTime.utc(2026, 12, 1),
-            ),
+            const RunThreadBinding(channelType: 'googlechat', threadId: 'spaces/TEAM/threads/B', runId: 'run-in-b'),
           );
         }
 

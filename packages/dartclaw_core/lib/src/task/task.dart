@@ -6,7 +6,7 @@ import 'task_status.dart';
 /// Immutable task value object for orchestrated work.
 ///
 /// A task tracks the lifecycle of a unit of work from draft through review or
-/// terminal completion, along with optional goal linkage and worktree context.
+/// terminal completion, along with worktree context.
 class Task {
   /// Unique identifier for this task.
   final String id;
@@ -17,17 +17,8 @@ class Task {
   /// Full task description or operator request.
   final String description;
 
-  /// Repository-derived refusal for a legacy row that cannot run safely.
-  ///
-  /// This compatibility marker is deliberately absent from JSON and request
-  /// surfaces. Storage derives it from the retained legacy column.
-  final TaskLegacyRefusal? legacyRefusal;
-
   /// Current lifecycle status for this task.
   final TaskStatus status;
-
-  /// Optional identifier of the parent [Goal] that owns this task.
-  final String? goalId;
 
   /// Optional acceptance criteria used during review.
   final String? acceptanceCriteria;
@@ -53,7 +44,7 @@ class Task {
     if (raw == null && configJson.containsKey('origin')) {
       throw const FormatException('Task origin must be a JSON object');
     }
-    return RunOrigin.fromJson(raw, allowLegacyTaskOrigin: true);
+    return RunOrigin.fromJson(raw);
   }
 
   /// Optional worktree metadata persisted for a task with a declared worktree.
@@ -137,9 +128,7 @@ class Task {
     required this.id,
     required this.title,
     required this.description,
-    this.legacyRefusal,
     this.status = TaskStatus.draft,
-    this.goalId,
     this.acceptanceCriteria,
     String? sessionId,
     Map<String, dynamic>? configJson,
@@ -183,7 +172,6 @@ class Task {
     String? title,
     String? description,
     TaskStatus? status,
-    Object? goalId = _sentinel,
     Object? acceptanceCriteria = _sentinel,
     Object? sessionId = _sentinel,
     Object? configJson = _sentinel,
@@ -208,9 +196,7 @@ class Task {
     id: id ?? this.id,
     title: title ?? this.title,
     description: description ?? this.description,
-    legacyRefusal: legacyRefusal,
     status: status ?? this.status,
-    goalId: identical(goalId, _sentinel) ? this.goalId : goalId as String?,
     acceptanceCriteria: identical(acceptanceCriteria, _sentinel)
         ? this.acceptanceCriteria
         : acceptanceCriteria as String?,
@@ -259,7 +245,7 @@ class Task {
   /// When set, cumulative token consumption is checked before each turn.
   /// At the warning threshold: warning event + system message injected.
   /// At 100%: task fails with `budget_exceeded` reason.
-  /// Overrides goal-level and global defaults.
+  /// Overrides the global default.
   int? get maxTokens => agentExecution?.budgetTokens;
 
   /// Optional workflow run that owns this task.
@@ -309,7 +295,6 @@ class Task {
     'description': description,
     'status': status.name,
     'version': version,
-    if (goalId != null) 'goalId': goalId,
     if (acceptanceCriteria != null) 'acceptanceCriteria': acceptanceCriteria,
     if (createdBy != null) 'createdBy': createdBy,
     if (agentExecutionId != null) 'agentExecutionId': agentExecutionId,
@@ -332,7 +317,6 @@ class Task {
     description: json['description'] as String,
     status: _parseStatus(json['status']),
     version: (json['version'] as int?) ?? 1,
-    goalId: json['goalId'] as String?,
     acceptanceCriteria: json['acceptanceCriteria'] as String?,
     configJson: _jsonMapOrEmpty(json['configJson']),
     worktreeJson: _jsonMapOrNull(json['worktreeJson']),
@@ -354,9 +338,6 @@ class Task {
   /// standalone task review/merge flow.
   bool get isWorkflowOwnedGitTask => workflowRunId != null;
 }
-
-/// Safe execution refusals derived only while reading legacy task rows.
-enum TaskLegacyRefusal { securityProfileUndeclared, worktreeUndeclared }
 
 const _sentinel = Object();
 

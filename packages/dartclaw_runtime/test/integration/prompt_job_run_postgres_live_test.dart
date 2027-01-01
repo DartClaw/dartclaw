@@ -1,9 +1,7 @@
 @Tags(['integration'])
 library;
 
-import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -13,8 +11,6 @@ import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
-
-import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 
 const _injectedDsn = 'postgresql://runtime:PostgresProbeSecretX9@injected.invalid/dartclaw';
 
@@ -31,19 +27,17 @@ void main() {
       addTearDown(subscription.cancel);
 
       await _runOnDemand(runtime);
-      for (final (attempt, input, output, cacheRead, cacheWrite) in [(1, 100, 10, 40, 4), (2, 300, 30, 60, 6)]) {
-        await harness.turnInvoked;
-        harness.completeSuccess(
-          TurnResult(
-            stopReason: 'error',
-            error: 'provider overloaded on attempt $attempt',
-            inputTokens: input,
-            outputTokens: output,
-            cacheReadTokens: cacheRead,
-            cacheWriteTokens: cacheWrite,
-          ),
-        );
-      }
+      await harness.turnInvoked;
+      harness.completeSuccess(
+        const TurnResult(
+          stopReason: 'error',
+          error: 'provider overloaded',
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 40,
+          cacheWriteTokens: 4,
+        ),
+      );
       final failed = await _eventuallyFinished(backend);
       await _eventually(() => failures.isNotEmpty);
       final cronSession = (await runtime.sessionService.listSessions(type: SessionType.cron)).single;
@@ -54,8 +48,8 @@ void main() {
         expect(run.status, PromptJobRunStatus.failed);
         expect(run.startedAt.isBefore(run.endedAt!), isTrue);
         expect(run.sessionId, cronSession.id);
-        expect(run.error, contains('provider overloaded on attempt 2'));
-        expect(_tokens(run), (400, 40, 100, 10));
+        expect(run.error, contains('provider overloaded'));
+        expect(_tokens(run), (100, 10, 40, 4));
       }
 
       expectFailedRecord(failed);
@@ -68,7 +62,7 @@ void main() {
     });
   });
 
-  test('a completed fire carries its session and tokens, and usage.jsonl still gains its cron line', () async {
+  test('a completed fire carries its session and tokens, and its turn enters the usage ledger', () async {
     await _withServe((backend, serve) async {
       final harness = serve.harness;
       final runtime = await serve.start();
@@ -86,22 +80,21 @@ void main() {
       );
       final completed = await _eventuallyFinished(backend);
       final cronSession = (await runtime.sessionService.listSessions(type: SessionType.cron)).single;
-      final usage = File(p.join(serve.dataDir.path, 'usage.jsonl'));
-      await _eventually(() => usage.existsSync() && usage.readAsLinesSync().isNotEmpty);
       await serve.stop();
 
       expect(completed.status, PromptJobRunStatus.completed);
       expect(completed.sessionId, cronSession.id);
       expect(completed.error, isNull);
       expect(_tokens(completed), (1000, 200, 500, 50));
-      final lines = [for (final line in usage.readAsLinesSync()) jsonDecode(line) as Map<String, dynamic>];
-      expect(lines.where((line) => line['agent_name'] == 'cron:daily-summary'), hasLength(1));
+      expect(
+        await backend.query("SELECT id FROM usage_events WHERE agent='cron:daily-summary' AND reading IS NOT NULL"),
+        hasLength(1),
+      );
     });
   });
 
   test('Dreaming writes a content-free empty fire and reports its interrupted predecessor', () async {
     await _withServe((backend, serve) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final records = PromptJobRunRepository(backend);
       final earlier = PromptJobRun(
         id: 'interrupted-dreaming',
@@ -109,7 +102,7 @@ void main() {
         startedAt: DateTime.utc(2026, 12, 14),
         status: PromptJobRunStatus.running,
       );
-      await records.insert(earlier);
+      await records.store(earlier);
       final runtime = await serve.start(dreaming: true);
       final interrupted = (await records.getById(earlier.id))!;
       expect(interrupted.status, PromptJobRunStatus.failed);
@@ -145,7 +138,6 @@ void main() {
   test('a fire cut off by a server stop reads failed after the restart', () async {
     await _withServe((backend, serve) async {
       final harness = serve.harness;
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final records = PromptJobRunRepository(backend);
       final started = DateTime.utc(2026, 11, 25, 8);
       final completed = PromptJobRun(
@@ -175,7 +167,7 @@ void main() {
           status: PromptJobRunStatus.running,
         ),
       ]) {
-        await records.insert(run);
+        await records.store(run);
       }
 
       final runtime = await serve.start();
@@ -197,35 +189,31 @@ void main() {
   });
 }
 
-/// Runs [body] on a fresh PostgreSQL namespace; [body]'s backend reads it, and each serve opens its own backend there,
-/// because shutting `dartclaw serve` down closes the backend it was given.
+/// Runs [body] on a fresh server installation; [body]'s backend observes it, and each serve reopens it, because
+/// shutting `dartclaw serve` down closes the backend it was given.
 Future<void> _withServe(Future<void> Function(PostgresBackend backend, _Serve serve) body) async {
-  await withPostgresBackend((backend, namespace) async {
-    final serve = _Serve(namespace, Directory.systemTemp.createTempSync('prompt_job_run_live_'));
-    try {
-      await body(backend, serve);
-    } finally {
-      await serve.stop();
-      if (serve.dataDir.existsSync()) serve.dataDir.deleteSync(recursive: true);
-    }
-  });
+  final fixture = await TestPostgresInstallation.create(addTearDown);
+  await (await fixture.open(initialize: true)).close();
+  final serve = _Serve(fixture);
+  try {
+    await body(await fixture.observe(), serve);
+  } finally {
+    await serve.stop();
+  }
 }
 
-/// One data directory and fake harness that `dartclaw serve` is started on, stopped and started again.
+/// One installation and fake harness that `dartclaw serve` is started on, stopped and started again.
 final class _Serve {
-  new(this._namespace, this.dataDir);
+  new(this._fixture);
 
-  final String _namespace;
-  final Directory dataDir;
+  final TestPostgresInstallation _fixture;
   final harness = FakeAgentHarness(supportsCachedTokens: true);
   DartclawRuntime? _current;
 
-  Future<DartclawRuntime> start({bool dreaming = false}) async {
-    final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-    final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
-    final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: _namespace);
-    return _current = await _build(backend, dataDir, harness, dreaming: dreaming);
-  }
+  Directory get dataDir => _fixture.root;
+
+  Future<DartclawRuntime> start({bool dreaming = false}) async =>
+      _current = await _build(await _fixture.open(), dataDir, harness, dreaming: dreaming);
 
   Future<void> stop() async {
     final runtime = _current;
@@ -277,7 +265,6 @@ Future<DartclawRuntime> _build(
     resolvedConfigPath: configFile.path,
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
-    postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

@@ -8,6 +8,109 @@ extension _WorkflowRecovery on WorkflowService {
     throw StateError(refusal);
   }
 
+  Future<void> _rehydrateWorkflowWorktreeBinding(WorkflowRun run) async {
+    final bindings = run.workflowWorktrees.isNotEmpty
+        ? run.workflowWorktrees
+        : await _repository.getWorktreeBindings(run.id);
+    for (final binding in bindings) {
+      if (binding.workflowRunId != run.id) {
+        throw StateError(
+          'Workflow worktree binding run ID mismatch: '
+          'persisted ${binding.workflowRunId}, requested ${run.id}',
+        );
+      }
+    }
+    final hydrate = _gitContext?.hydrateBinding;
+    if (_repository.ownsContext && bindings.isNotEmpty) {
+      final id = workflowRunProjectId(run);
+      final projects = _gitContext?.projectService;
+      final project = id == null ? await projects?.defaultProject : await projects?.get(id);
+      for (final binding in bindings) {
+        final error = StateError(
+          'Restore the matching workflow workspace ${binding.path} on ${binding.branch} for project $id',
+        );
+        if (project == null || !await Directory(binding.path).exists()) throw error;
+        try {
+          final branch = await _gitContext!.gitPort.currentBranch(binding.path, projectDir: project.localPath);
+          if (branch != binding.branch) throw error;
+        } on Exception {
+          throw error;
+        }
+      }
+    }
+    if (hydrate == null) return;
+    for (final binding in bindings) {
+      await hydrate(binding);
+    }
+  }
+
+  WorkflowExecutionCursor? _resumeCursor(WorkflowRun run, WorkflowDefinition definition) {
+    final cursor = run.executionCursor;
+    if (cursor != null) {
+      return cursor;
+    }
+
+    final loopId = run.contextJson['_loop.current.id'] as String?;
+    if (loopId == null) return null;
+    final iteration = (run.contextJson['_loop.current.iteration'] as num?)?.toInt() ?? 1;
+    final loopStepId = run.contextJson['_loop.current.stepId'] as String?;
+    final loop = definition.loops.where((candidate) => candidate.id == loopId).firstOrNull;
+    if (loop == null) return null;
+    final fallbackStepId = loopStepId ?? loop.steps.first;
+    final stepIndex = definition.steps.indexWhere((step) => step.id == fallbackStepId);
+    if (stepIndex < 0) return null;
+    return WorkflowExecutionCursor.loop(loopId: loopId, stepIndex: stepIndex, iteration: iteration, stepId: loopStepId);
+  }
+
+  void _logResumeCursor(WorkflowRun run, WorkflowExecutionCursor? cursor, {required String action}) {
+    if (cursor == null) return;
+    switch (cursor.nodeType) {
+      case WorkflowExecutionCursorNodeType.loop:
+        WorkflowService._log.info(
+          "$action workflow '${run.definitionName}' (${run.id}): "
+          "loop '${cursor.nodeId}' at iteration ${cursor.iteration ?? 1}"
+          "${cursor.stepId != null ? ', step ${cursor.stepId}' : ''}",
+        );
+      case WorkflowExecutionCursorNodeType.foreach:
+        WorkflowService._log.info(
+          "$action workflow '${run.definitionName}' (${run.id}): "
+          "foreach step '${cursor.nodeId}' with ${cursor.completedIndices.length}/"
+          '${cursor.totalItems ?? cursor.resultSlots.length} completed iteration(s)',
+        );
+    }
+  }
+
+  String? _stepIdForRetry(WorkflowRun run, WorkflowDefinition definition, WorkflowExecutionCursor? executionCursor) {
+    if (executionCursor?.stepId case final String stepId?) {
+      return stepId;
+    }
+    if (run.contextJson['_parallel.failed.stepIds'] case final List<dynamic> failedIds when failedIds.isNotEmpty) {
+      return failedIds.first as String;
+    }
+    final stepIndex = executionCursor?.stepIndex ?? run.currentStepIndex;
+    if (stepIndex < 0 || stepIndex >= definition.steps.length) return null;
+    return definition.steps[stepIndex].id;
+  }
+
+  Future<WorkflowContext?> _loadContext(String runId) async {
+    final file = File(workflowRunContextJson(dataDir: _dataDir, runId: runId));
+    if (!file.existsSync()) return null;
+    try {
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      return WorkflowContext.fromJson(json);
+    } catch (e) {
+      WorkflowService._log.warning('Failed to load context for workflow $runId: $e');
+      return null;
+    }
+  }
+
+  Future<WorkflowContext> _loadResumeContext(WorkflowRun run, WorkflowExecutionCursor? executionCursor) async {
+    if (_repository.ownsContext || executionCursor != null || run.contextJson['data'] is Map) {
+      return WorkflowContext.fromJson(run.contextJson);
+    }
+    return await _loadContext(run.id) ?? WorkflowContext.fromJson(run.contextJson);
+  }
+
   /// Retires the tasks a dead owner left unfinished, so the resumed cursor is the only thing dispatching work.
   Future<void> _retireUnfinishedTasks(String runId) async {
     for (final task in await _taskService.listByWorkflowRunIds([runId])) {
@@ -24,6 +127,16 @@ extension _WorkflowRecovery on WorkflowService {
 
   /// Recovers a single incomplete run from its persisted definition and context.
   Future<void> _recoverRun(WorkflowRun run) async {
+    try {
+      await _repository.effects?.requireSettled(run.id, recovering: true);
+    } on StateError catch (error) {
+      await _repository.update(
+        run.copyWith(status: WorkflowRunStatus.paused, errorMessage: error.message, updatedAt: DateTime.now()),
+        expectedStatus: run.status,
+        expectedUpdatedAt: run.updatedAt,
+      );
+      return;
+    }
     final workflowTasks = await _taskService.listByWorkflowRunIds([run.id]);
     // The restarted executor creates its own tasks and only observes their IDs.
     // Retire stale queue entries before any cursor can dispatch a replacement.
@@ -44,6 +157,7 @@ extension _WorkflowRecovery on WorkflowService {
       );
       return;
     }
+    await _rehydrateWorkflowWorktreeBinding(run);
     // Load definition from snapshot.
     WorkflowDefinition definition;
     try {
@@ -56,7 +170,6 @@ extension _WorkflowRecovery on WorkflowService {
 
     final executionCursor = _resumeCursor(run, definition);
     final context = await _loadResumeContext(run, executionCursor);
-    await _rehydrateWorkflowWorktreeBinding(run);
     if (executionCursor != null) {
       _logResumeCursor(run, executionCursor, action: 'Recovering');
       _cancelFlags.remove(run.id);

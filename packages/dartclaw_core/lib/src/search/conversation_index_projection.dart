@@ -3,6 +3,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../storage/message_service.dart';
 import '../storage/session_service.dart';
+import 'postgres_fts_index.dart';
 
 /// Counts produced while projecting the authoritative conversation corpus.
 final class ConversationProjectionResult({
@@ -16,7 +17,7 @@ final class ConversationProjectionResult({
   final Set<String> principals = Set.unmodifiable(principals);
 }
 
-/// Maps authoritative session NDJSON messages into the conversation index.
+/// Projects eligible originals from the conversation store.
 final class ConversationIndexProjection({
   required final SessionService sessions,
   required final MessageService messages,
@@ -130,7 +131,7 @@ final class ConversationIndexProjection({
     }
   }
 
-  /// Replaces every known principal corpus and populates them from session NDJSON.
+  /// Replaces every known principal corpus and populates them from session messages.
   Future<ConversationProjectionResult> populate(FullTextIndex index) async {
     final principals = await _principals();
     for (final principal in principals) {
@@ -193,8 +194,20 @@ final class ConversationIndexProjection({
     return const MapEquality<(String, String), int>().equals(projected, await _sourceCounts());
   }
 
-  /// Reconstructs the owner's corpus from session NDJSON.
-  Future<ConversationProjectionResult> rebuild(FullTextIndex index) => populate(index);
+  /// Publishes an installed projection atomically under its original's writer.
+  Future<ConversationProjectionResult> rebuild(FullTextIndex index) {
+    final originals = messages.conversations;
+    if (originals == null) return populate(index);
+    return originals.backend.transaction(
+      (tx) => populate(
+        PostgresFtsIndex.withinTransaction(
+          tx,
+          table: PostgresFtsTable.conversationChunks,
+          language: originals.language,
+        ),
+      ),
+    );
+  }
 
   Future<Map<(String principal, String scope), int>> _sourceCounts() async {
     final counts = <(String principal, String scope), int>{};

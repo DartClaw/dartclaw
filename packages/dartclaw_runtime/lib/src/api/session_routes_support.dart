@@ -64,16 +64,6 @@ Future<({Map<String, String> fields, Response? error})> parseBodyFields(Request 
   );
 }
 
-Future<({String? value, Response? error})> parseOptionalBodyField(Request request, String field) async {
-  if ((request.contentLength ?? 0) == 0 && request.headers['content-type'] == null) {
-    return (value: null, error: null);
-  }
-
-  final parsed = await parseBodyField(request, field);
-  if (parsed.error != null) return parsed;
-  return (value: trimmedOrNull(parsed.value), error: null);
-}
-
 Future<({Map<String, dynamic> json, Response? error})> parseJsonObjectBody(
   Request request, {
   required int maxBytes,

@@ -5,16 +5,155 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
-import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DartclawConfig, DatabaseBackend, DomainLabels;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart'
+    show DartclawConfig, DatabaseBackend, DatabaseStatement, DomainLabels, McpClientConfig;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show KnowledgeInboxService, WikiPageStore;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeTurnManager;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeTurnManager, TestPostgresInstallation;
+import 'package:dartclaw_runtime/src/knowledge/knowledge_inbox_read_service.dart';
+import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
+import 'package:dartclaw_runtime/src/mcp/context_engine_profile.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 import '../scheduling/shell_evidence_feed_fixture.dart';
+import 'publication_import_postgres_live_test.dart' show ImportFixture;
 
 void main() {
+  test('retains same-name originals from processing time', () async {
+    final fixture = await ImportFixture.create();
+    final db = fixture.db;
+    final owner = fixture.backend;
+    fixture.clock = DateTime.utc(2026, 1, 1);
+    final reports = fixture.inbox().scheduledJob().onExecute!;
+    final archive = Directory(p.join(db.root.path, 'processed'));
+    final reader = KnowledgeInboxReadService(workspaceDir: db.root.path);
+    final authority = KnowledgeReadAuthority(
+      kg: TemporalKnowledgeGraphService(owner),
+      inbox: reader,
+      mcpClients: [
+        McpClientConfig(
+          name: 'eng',
+          tokenReference: 'eng',
+          token: 'reader-token',
+          domains: DomainLabels.parse(['eng'], field: 'domains'),
+        ),
+      ],
+    );
+    Future<String?> read(String path, String caller) => authority.readInboxFile(
+      caller: McpCallerContext(authorityId: caller, sourceEvent: 'client'),
+      tool: 'memory_read',
+      locator: path,
+    );
+    void submit(String body) => fixture.drop(body).setLastModifiedSync(DateTime.utc(2011));
+    submit('Original one');
+    _InboxFixture(db.root, owner).drop('raw', [_record('raw')]);
+    expect(await reports(), contains('processed=2'));
+    expect(await read('processed/raw.evidence.jsonl', 'owner'), isNull);
+    fixture.clock = fixture.clock!.add(const Duration(days: 2));
+    submit('Original two');
+    // Keep an existing original and deny the second move after durable page work.
+    fixture.afterObserve = () async {
+      archive.renameSync('${archive.path}.held');
+      File(archive.path).writeAsStringSync('blocked');
+    };
+    expect(await reports(), contains('skipped=1'));
+    File(archive.path).deleteSync();
+    Directory('${archive.path}.held').renameSync(archive.path);
+    expect(await reports(), contains('processed=1'));
+    final paths = (await reader.list()).map((item) => item.locator).toList();
+    expect(paths, hasLength(2));
+    expect([for (final path in paths) await read(path, 'owner')], unorderedEquals(['Original one', 'Original two']));
+    for (final path in paths) {
+      expect(await read(path, mcpClientPrincipal('eng')), isNull);
+    }
+    fixture.clock = DateTime.utc(2026, 2, 1);
+    await reports();
+    expect(await reader.read((await reader.list()).single.locator), 'Original two');
+  });
+
+  test('repairs an unchanged append and recovers its archive', () async {
+    final db = await TestPostgresInstallation.create(addTearDown);
+    final owner = await db.open(initialize: true);
+    final monitor = await db.observe();
+    Directory(p.join(db.root.path, 'inbox')).createSync();
+    final fixture = _InboxFixture(db.root, owner);
+    fixture.drop('seed', [_record('a'), _record('unrelated')]);
+    await fixture.inbox.runOnce(requireStable: false);
+    Future<List<Map<String, Object?>>> identities() =>
+        monitor.query('SELECT locator,id FROM evidence_chunks ORDER BY locator');
+    final before = await identities();
+    final append = fixture.drop('patch', [
+      {
+        ..._record('a', domains: ['eng']),
+        'body': 'Corrected editorial',
+      },
+      _record('c'),
+    ]);
+    append.writeAsStringSync(append.readAsStringSync().replaceFirst('snapshot', 'append'));
+    final contents = append.readAsStringSync();
+    await monitor.execute(
+      "ALTER TABLE evidence_chunks ADD CONSTRAINT projection_cut CHECK(text NOT LIKE '%Corrected%') NOT VALID",
+    );
+    expect((await fixture.inbox.runOnce(requireStable: false)).skipped, hasLength(1));
+    expect(await identities(), before);
+    expect((await fixture.rows()).first['body'], 'Recorded body for a.');
+    expect(await fixture.rows(), hasLength(2));
+    await monitor.execute('ALTER TABLE evidence_chunks DROP CONSTRAINT projection_cut');
+    final archive = Directory(p.join(db.root.path, 'processed'));
+    final failing = fixture.service(
+      EvidenceStore(
+        owner,
+        afterCommit: (_) async {
+          archive.renameSync('${archive.path}.held');
+          File(archive.path).writeAsStringSync('offline');
+        },
+      ),
+    );
+    expect((await failing.runOnce(requireStable: false)).skipped.single.reason, contains('archive pending'));
+    File(archive.path).deleteSync();
+    Directory('${archive.path}.held').renameSync(archive.path);
+    final applied = await identities();
+    expect(applied, hasLength(3));
+    expect(applied.last, before.last);
+    expect((await fixture.inbox.runOnce(requireStable: false)).processed, ['patch.evidence.jsonl']);
+    expect(await identities(), applied);
+    expect(fixture.file('processed', 'patch').readAsStringSync(), contents);
+    await monitor.execute('DELETE FROM evidence_chunks WHERE locator=?', [applied.first['locator']]);
+    append.writeAsStringSync(contents);
+    final observed = <String>[];
+    final probe = _BeforeTransaction(owner, () async {}, observe: observed);
+    final report = await fixture.service(EvidenceStore(probe)).runOnce(requireStable: false);
+    expect(observed, unorderedEquals(['a', 'c']));
+    expect(report.summary, contains('unchanged=2'));
+    expect((await identities()).last, before.last);
+    final docs = await PostgresFtsIndex(
+      owner,
+      table: PostgresFtsTable.evidenceChunks,
+      language: 'english',
+    ).fetch([applied.first['locator']! as String], userId: 'shared');
+    expect(docs.single.labels.values, ['eng']);
+    expect(docs.single.chunks.join(), contains('Corrected editorial'));
+    expect(docs.single.metadata['author'], 'Kim Example');
+  });
+
+  test('quarantines an oversized identity before applying the drop', () async {
+    await _withInbox((fixture) async {
+      final largest = '界' * 224 + 'x' * 8;
+      expect(EvidenceLocator('git:dartclaw', largest).toString(), hasLength(2048));
+      fixture.drop('bad', [_record('partial'), _record('$largest界')]).setLastModifiedSync(DateTime.utc(2018));
+      fixture.drop('good', [_record(largest)]);
+      final report = await fixture.inbox.runOnce(requireStable: false);
+      expect(report.quarantined.single.error, contains('line 3: evidence locator exceeds 2048 bytes'));
+      expect(report.processed, ['good.evidence.jsonl']);
+      final locator = EvidenceLocator('git:dartclaw', largest).toString();
+      final exact = await EvidenceStore(fixture.backend).recordByLocator(locator);
+      expect(exact?.locator.toString(), locator);
+      expect((await fixture.rows()).single['external_id'], largest);
+    });
+  });
+
   test('a scheduled snapshot stores attributed evidence and produces no synthesized knowledge', () async {
     await _withInbox((fixture) async {
       fixture.drop('repo-log', [
@@ -136,7 +275,12 @@ void main() {
 
       expect(next.processed, ['repo-log.evidence.jsonl']);
       expect(file.existsSync(), isFalse);
-      expect(fixture.file('processed', 'repo-log').readAsStringSync(), replacement);
+      expect(fixture.file('processed', 'repo-log').readAsStringSync(), original);
+      expect(
+        Directory(p.join(fixture.workspace.path, 'processed')).listSync().map((e) => File(e.path).readAsStringSync()),
+        unorderedEquals([original, replacement]),
+        reason: 'every accepted original stays in the archive',
+      );
       final rows = await fixture.rows();
       expect(rows.map((row) => row['external_id']), ['first', 'second']);
       expect(rows.first['tombstoned_at'], isA<String>());
@@ -265,7 +409,6 @@ Map<String, Object?> _record(String id, {List<String>? domains}) => {
 
 Future<void> _withInbox(Future<void> Function(_InboxFixture) body) async {
   await withPostgresBackend((backend, _) async {
-    await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
     final dataDir = Directory.systemTemp.createTempSync('knowledge_inbox_evidence_');
     final workspace = Directory(DartclawConfig.workspaceDirFor(dataDir.path));
     try {
@@ -290,6 +433,11 @@ final class _InboxFixture {
       sessions: SessionService(baseDir: p.join(workspace.path, 'sessions')),
       kg: TemporalKnowledgeGraphService(backend),
       evidence: evidence,
+      imports: KnowledgeImports(
+        backend,
+        MemoryCorpusService(workspaceDir: workspace.path),
+        WikiPageStore(workspaceDir: workspace.path),
+      ),
       defaultDomains: DomainLabels.parse(['inbox-only'], field: 'knowledge.inbox.domains'),
       onMemoryObserve: (arguments, _) async {
         memoryObservations.add(arguments);
@@ -317,14 +465,30 @@ final class _InboxFixture {
     """);
 }
 
-final class _BeforeTransaction(final DatabaseBackend backend, final Future<void> Function() before)
-    implements DatabaseBackend {
+final class _BeforeTransaction(
+  final DatabaseBackend backend,
+  final Future<void> Function() before, {
+  final List<String>? observe,
+}) implements DatabaseBackend {
   @override
   Future<T> transaction<T>(Future<T> Function(DatabaseBackend tx) body) async {
     await before();
-    return backend.transaction(body);
+    return backend.transaction((tx) => body(observe == null ? tx : _BeforeTransaction(tx, before, observe: observe)));
   }
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<List<Map<String, Object?>>> query(String sql, [List<Object?> args = const []]) async {
+    final rows = await backend.query(sql, args);
+    if (sql.contains('FROM evidence_records')) observe?.addAll(rows.map((row) => row['external_id'] as String));
+    return rows;
+  }
+
+  @override
+  Future<int> execute(String sql, [List<Object?> args = const []]) => backend.execute(sql, args);
+
+  @override
+  Future<DatabaseStatement> prepare(String sql) => backend.prepare(sql);
+
+  @override
+  Future<void> close() => backend.close();
 }

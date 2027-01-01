@@ -286,6 +286,28 @@ void main() {
       await manager.detectStaleWorktrees();
     });
 
+    test('detectStaleWorktrees() keeps a workflow worktree no task matches, with its uncommitted work', () async {
+      final manager = WorktreeManager(
+        dataDir: dataDir,
+        projectDir: projectDir,
+        staleTimeoutHours: 0,
+        taskLookup: (_) async => null,
+      );
+      final worktree = await manager.create('wf-0123456789abcdef');
+      final work = File(p.join(worktree.path, 'work.txt'))..writeAsStringSync('uncommitted');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final records = <LogRecord>[];
+      final subscription = Logger('WorktreeManager').onRecord.listen(records.add);
+      addTearDown(subscription.cancel);
+
+      await manager.detectStaleWorktrees();
+
+      expect(work.existsSync(), isTrue, reason: 'the work of a paused run lives only here');
+      final record = records.single;
+      expect(record.level, Level.WARNING);
+      expect(record.message, allOf(contains(worktree.path), contains('by hand')));
+    });
+
     test('default runner propagates GIT_CONFIG_NOSYSTEM=1 to git child processes', () async {
       // git worktree add triggers a post-checkout hook; the hook dumps the
       // value of $GIT_CONFIG_NOSYSTEM seen by the child. If the default
@@ -423,7 +445,7 @@ void main() {
 
       await manager.detectStaleWorktrees();
 
-      expect(staleDir.existsSync(), isFalse, reason: 'confirmed orphan should be reaped from disk');
+      expect(staleDir.existsSync(), isFalse, reason: 'the worktree of an accepted task should be reaped from disk');
       final reapWorktreeCalls = reapCalls.where(
         (c) => c.arguments.length >= 2 && c.arguments[0] == 'worktree' && c.arguments.contains('remove'),
       );
@@ -432,7 +454,7 @@ void main() {
         expect(
           call.workingDirectory,
           equals('/data/projects/proj-a'),
-          reason: 'orphan worktree must be unregistered from the owning project repo, not the default',
+          reason: 'the worktree must be unregistered from the owning project repo, not the default',
         );
       }
     });
@@ -1074,7 +1096,7 @@ void main() {
   });
 
   group('detectStaleWorktrees()', () {
-    test('reaps confirmed orphans and leaves running-task worktrees alone', () async {
+    test('reaps only the worktree of a finished task', () async {
       final tempDir = Directory.systemTemp.createTempSync('worktree_stale_reap_');
       addTearDown(() {
         if (tempDir.existsSync()) {
@@ -1085,6 +1107,8 @@ void main() {
       final runningPath = p.join(worktreesDir, 'A');
       final completedPath = p.join(worktreesDir, 'B');
       final missingPath = p.join(worktreesDir, 'C');
+      final workflowPath = p.join(worktreesDir, 'D');
+      await Directory(workflowPath).create(recursive: true);
       await Directory(runningPath).create(recursive: true);
       await Directory(completedPath).create(recursive: true);
       await Directory(missingPath).create(recursive: true);
@@ -1110,6 +1134,14 @@ void main() {
             title: 'Completed task',
             description: 'desc',
             status: TaskStatus.failed,
+            createdAt: DateTime.now(),
+          ),
+          'D' => Task(
+            id: 'D',
+            title: 'Accepted step of a paused run',
+            description: 'desc',
+            status: TaskStatus.accepted,
+            workflowRunId: 'run-1',
             createdAt: DateTime.now(),
           ),
           _ => null,
@@ -1141,44 +1173,13 @@ void main() {
 
       expect(Directory(runningPath).existsSync(), isTrue);
       expect(Directory(completedPath).existsSync(), isFalse);
-      expect(Directory(missingPath).existsSync(), isFalse);
-      expect(removedPaths, containsAll([completedPath, missingPath]));
+      expect(Directory(missingPath).existsSync(), isTrue);
+      expect(Directory(workflowPath).existsSync(), isTrue);
+      expect(removedPaths, [completedPath]);
       expect(
         records.where((record) => record.level == Level.INFO).map((record) => record.message),
         anyElement(contains(completedPath)),
       );
-      expect(
-        records.where((record) => record.level == Level.INFO).map((record) => record.message),
-        anyElement(contains(missingPath)),
-      );
-    });
-
-    test('leaves a stale orphan a run keeps, or whose keeping it cannot decide, and reaps the others', () async {
-      final tempDir = Directory.systemTemp.createTempSync('worktree_stale_kept_');
-      addTearDown(() => tempDir.deleteSync(recursive: true));
-      String work(String name) => p.join(tempDir.path, 'worktrees', name, 'work.txt');
-      for (final name in ['wf-kept', 'wf-unknown', 'wf-other']) {
-        File(work(name))
-          ..createSync(recursive: true)
-          ..writeAsStringSync(name);
-      }
-
-      await WorktreeManager(
-        dataDir: tempDir.path,
-        projectDir: tempDir.path,
-        staleTimeoutHours: 0,
-        taskLookup: (_) async => null,
-        keepsWorktree: (path) async => switch (p.basename(path)) {
-          'wf-kept' => true,
-          'wf-unknown' => throw StateError('run store unreadable'),
-          _ => false,
-        },
-        processRunner: RecordingGitRunner().run,
-      ).detectStaleWorktrees();
-
-      expect(File(work('wf-kept')).readAsStringSync(), 'wf-kept');
-      expect(File(work('wf-unknown')).readAsStringSync(), 'wf-unknown');
-      expect(Directory(p.dirname(work('wf-other'))).existsSync(), isFalse);
     });
   });
 

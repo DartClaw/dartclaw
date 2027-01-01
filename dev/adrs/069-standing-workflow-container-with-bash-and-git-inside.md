@@ -67,6 +67,8 @@ The standing container and the task containers use one layout decision. Today th
 
 Preserve existing task records and pending edits when changing mount sources. Host Git for a non-workflow task may operate on its worktree only after its writable container access has ended. The existing checks for worktree identity and nested repositories still apply. The per-run clones of concurrent workflows share the standing container's trust boundary under D1. They are distinct from these host-managed task worktrees.
 
+**Shipped in 0.33 (2026-12-26):** the `info/exclude` rule. The skill linker edits only the exclude file in the Git common dir the host resolves from the project checkout, and none for an agent workspace. It writes through no symlinked `info`, `exclude` or skill parent directory. The mount layout and the workspace backup remain open.
+
 #### Scheduled workspace Git backup
 
 The existing host `git-sync` job owns the schedule, local backup history, destination and optional push in both modes. Keep its interval, live toggles and Git ignore behavior. Host mode can stage the workspace directly. Under isolation the live workspace is agent-writable, so only the operation that builds the backup commit moves into the container:
@@ -103,7 +105,7 @@ Running every Git command on the host would require a separate, race-safe way to
 
 ## Implementation Notes
 
-Scheduled for 0.32 by the owner on 2026-12-15. ADR-067 shipped in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
+Rescheduled for 0.34 by the owner on 2026-12-21. ADR-067 shipped in 0.29.1. Planning needs to resolve how required AndThen skills become visible to the standing container's preflight so the built-ins can reach their gates.
 
 - **`dartclaw_runtime`, container and gateway:**
   - Container owner keyed by instance, or by run in the optional mode.

@@ -48,17 +48,3 @@ final class CompactionCompletedEvent extends CompactionLifecycleEvent {
   @override
   String toString() => 'CompactionCompletedEvent(session: $sessionId, trigger: $trigger, preTokens: $preTokens)';
 }
-
-/// Outcome of an automatic observation attempt, with no captured text.
-final class CompactionCaptureEvent extends CompactionLifecycleEvent {
-  final CompactionCaptureStatus status;
-  new({
-    required super.sessionId,
-    required super.contextId,
-    required super.trigger,
-    required super.timestamp,
-    required this.status,
-  });
-}
-
-enum CompactionCaptureStatus { saved, unavailable, skipped, failed }

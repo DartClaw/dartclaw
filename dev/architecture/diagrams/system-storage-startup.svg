@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 682" width="1000" height="682" role="img" aria-labelledby="title desc">
-  <title id="title">Serving startup order</title>
-  <desc id="desc">Seven steps of a serving runtime: memory preflight, turn-state scan, PostgreSQL pool, serving interlock, schema gate, language check with index reconcile, and orphan-turn acknowledgement after the turn stack exists. Headless and one-shot clients skip the scan, the interlock and the acknowledgement.</desc>
+  <title id="title">Serving startup and writer recovery</title>
+  <desc id="desc">Setup creates a matching installation. Each new writer locks the database, validates the installation, reconciles interrupted operations and checks ownership again before serving.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -87,90 +87,90 @@
   <text class="panel-kick" x="36" y="610">DETAILS</text>
   <g class="d0"><text class="p1" x="36" y="634">Hover a step for what it checks and how it fails; its connections light up. Click it to open its section.</text><text class="p2" x="36" y="654">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
 
-  <text class="kick" x="24" y="32">PIPELINE · StorageWiring.wire</text>
-  <text class="title" x="24" y="58">Serving startup order</text>
-  <text class="lede" x="24" y="80">Each step guards the next: local files are read before PostgreSQL opens, and ownership is taken before the schema is touched.</text>
+  <text class="kick" x="24" y="32">PIPELINE · InstallationOpener</text>
+  <text class="title" x="24" y="58">Serving startup and writer recovery</text>
+  <text class="lede" x="24" y="80">Startup and replacement writers follow the same sequence. New intake, schedules and dispatch wait for confirmed ownership.</text>
 
-  <g class="k-host"><rect class="band" x="16" y="104" width="968" height="132" rx="14"/><text class="kick" x="32" y="126">BEFORE POSTGRESQL</text></g>
-  <g class="k-store"><rect class="band" x="16" y="256" width="968" height="132" rx="14"/><text class="kick" x="32" y="278">POSTGRESQL</text></g>
-  <g class="k-host"><rect class="band" x="16" y="408" width="968" height="108" rx="14"/><text class="kick" x="32" y="430">AFTER THE TURN STACK EXISTS</text></g>
+  <g class="k-host"><rect class="band" x="16" y="104" width="520" height="132" rx="14"/><text class="kick" x="32" y="126">INSTALLATION · FIRST SETUP ONLY</text></g>
+  <g class="k-store"><rect class="band" x="16" y="256" width="968" height="132" rx="14"/><text class="kick" x="288" y="278">WRITER · INITIAL ACQUISITION AND REACQUISITION</text></g>
+  <g class="k-host"><rect class="band" x="16" y="408" width="968" height="108" rx="14"/><text class="kick" x="32" y="430">RUNTIME · ADMISSION AND READINESS</text></g>
 
   <g class="edges">
     <g class="e main f-p1 t-p2"><path d="M252,178 H290"/><text class="el" x="271" y="170" text-anchor="middle">then</text></g>
-    <g class="e main f-p2 t-p3"><path d="M404,222 V238 H190 V284"/></g>
+    <g class="e main f-p2 t-p3"><path d="M404,222 V246 H140 V284"/></g>
     <g class="e main f-p3 t-p4"><path d="M252,330 H290"/></g>
     <g class="e main f-p4 t-p5"><path d="M516,330 H554"/></g>
     <g class="e main f-p5 t-p6"><path d="M780,330 H794"/></g>
-    <g class="e main f-p6 t-p7"><path d="M884,374 V436"/><text class="el" x="892" y="410" text-anchor="start">wiring returns</text></g>
+    <g class="e main f-p6 t-p7"><path d="M884,374 V436"/><text class="el" x="892" y="398" text-anchor="start">open</text></g>
   </g>
 
-  <a href="../data-model.md#memory-corpus"><g class="n tint k-host" id="p1">
+  <a href="../data-model.md#32-schema-gate"><g class="n tint k-host" id="p1">
     <rect class="box" x="28" y="134" width="224" height="88" rx="9"/>
     <g class="step"><circle cx="48" cy="156" r="10"/><text x="48" y="160">1</text></g>
-    <text class="name" x="66" y="157">Memory preflight</text>
-    <text class="sub" x="66" y="175">canonical Markdown per</text>
-    <text class="sub" x="66" y="191">principal, before any index</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Memory preflight</tspan> · MemoryPreflight validates each principal's canonical memory before any derived indexing</text><text class="p2" x="36" y="654">A failure on the owner workspace exits 1; a failing named-agent workspace is unavailable instead.</text></g>
+    <text class="name" x="66" y="157">Fresh root</text>
+    <text class="sub" x="66" y="175">Separate database and</text>
+    <text class="sub" x="66" y="191">fresh instance root</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Fresh root</tspan> · Preserve the previous binary, database and files together. Use a separate root for the new installation.</text><text class="p2" x="36" y="654">A manually provisioned store may already have the YAML configuration and credentials.</text></g>
   </g></a>
-  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-host" id="p2">
+  <a href="../data-model.md#32-schema-gate"><g class="n tint k-host" id="p2">
     <rect class="box" x="292" y="134" width="224" height="88" rx="9"/>
     <g class="step"><circle cx="312" cy="156" r="10"/><text x="312" y="160">2</text></g>
-    <text class="name mono-name" x="330" y="157">turn_state.json</text>
-    <text class="sub" x="330" y="175">open the store, then log</text>
-    <text class="sub" x="330" y="191">orphaned turn records</text>
-    <g class="chip k-neu"><rect x="330" y="198" width="126" height="16" rx="8"/><text x="337" y="210">scan: serving only</text></g>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">turn_state.json</tspan> · the scan logs every orphaned turn record; it changes nothing, and a scan failure is only a warning</text><text class="p2" x="36" y="654">Local state is scanned before PostgreSQL opens; headless and one-shot clients skip the scan.</text></g>
+    <text class="name mono-name" x="330" y="157">Initialize once</text>
+    <text class="sub" x="330" y="175">Provision with init or</text>
+    <text class="sub" x="330" y="191">use doctor --fix</text>
+    <g class="chip k-neu"><rect x="330" y="198" width="126" height="16" rx="8"/><text x="337" y="210">fresh stores only</text></g>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Initialize once</tspan> · Create epoch 2 and its protected identity. The attachment directory has its own matching marker.</text><text class="p2" x="36" y="654">Only explicit setup can initialize fresh stores. Ordinary commands refuse an empty or incompatible pair.</text></g>
   </g></a>
-  <a href="../data-model.md#31-backend"><g class="n tint k-store" id="p3">
+  <a href="../data-model.md#33-serving-interlock"><g class="n solid k-store" id="p3">
     <rect class="box" x="28" y="286" width="224" height="88" rx="9"/>
     <g class="step"><circle cx="48" cy="308" r="10"/><text x="48" y="312">3</text></g>
-    <text class="name" x="66" y="309">PostgreSQL pool</text>
-    <text class="sub" x="66" y="327">PostgresBackend, one pool</text>
-    <text class="sub" x="66" y="343">database.pool_size, default 5</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">PostgreSQL pool</tspan> · the factory opens the pool from the DSN resolved through the credential registry</text><text class="p2" x="36" y="654">A failure while opening, claiming or validating the database closes the backends and the turn-state store, then exits 1.</text></g>
+    <text class="name" x="66" y="309">Take writer lock</text>
+    <text class="sub" x="66" y="327">Lock and writes use the</text>
+    <text class="sub" x="66" y="343">same database connection.</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Take writer lock</tspan> · PostgresInterlock acquires the advisory lock on the session that runs the transactions.</text><text class="p2" x="36" y="654">A competing writer blocks serving and offline mutation. Status and cleanup previews can inspect alongside a running owner.</text></g>
   </g></a>
-  <a href="../data-model.md#33-serving-interlock"><g class="n solid k-store" id="p4">
+  <a href="../data-model.md#32-schema-gate"><g class="n tint k-store" id="p4">
     <rect class="box" x="292" y="286" width="224" height="88" rx="9"/>
     <g class="step"><circle cx="312" cy="308" r="10"/><text x="312" y="312">4</text></g>
-    <text class="name" x="330" y="309">Serving interlock</text>
-    <text class="sub" x="330" y="327">session advisory lock on a</text>
-    <text class="sub" x="330" y="343">dedicated connection</text>
-    <g class="chip k-neu"><rect x="330" y="350" width="88" height="16" rx="8"/><text x="337" y="362">serving only</text></g>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Serving interlock</tspan> · PostgresInterlock takes pg_try_advisory_lock before the schema gate, so two servers cannot share a database</text><text class="p2" x="36" y="654">Ownership is re-checked every 60 s; an unrecoverable loss (a competing owner, or 10 minutes of recovery budget spent) exits 1.</text></g>
+    <text class="name" x="330" y="309">Verify installation</text>
+    <text class="sub" x="330" y="327">Check version, epoch,</text>
+    <text class="sub" x="330" y="343">schema and protected ID.</text>
+    <g class="chip k-neu"><rect x="330" y="350" width="88" height="16" rx="8"/><text x="337" y="362">epoch 2</text></g>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Verify installation</tspan> · Compare the installation marker with the database, then check required objects and constraints.</text><text class="p2" x="36" y="654">Repeat these checks on the replacement session. A mismatched identity blocks recovery.</text></g>
   </g></a>
-  <a href="../data-model.md#32-schema-gate"><g class="n tint k-store" id="p5">
+  <a href="../data-model.md#33-serving-interlock"><g class="n tint k-store" id="p5">
     <rect class="box" x="556" y="286" width="224" height="88" rx="9"/>
     <g class="step"><circle cx="576" cy="308" r="10"/><text x="576" y="312">5</text></g>
-    <text class="name" x="594" y="309">Schema gate</text>
-    <text class="sub" x="594" y="327">empty: bootstrap; exact: ok;</text>
-    <text class="sub" x="594" y="343">else one transition or refuse</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Schema gate</tspan> · prepare bootstraps, validates the current shape, or upgrades the released 0.30 shape</text><text class="p2" x="36" y="654">Every other shape raises SchemaIncompatibleException without mutating anything; hybrid mode also preflights pgvector first.</text></g>
+    <text class="name" x="594" y="309">Reconcile work</text>
+    <text class="sub" x="594" y="327">Check saved operations,</text>
+    <text class="sub" x="594" y="343">receipts and file evidence.</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Reconcile work</tspan> · Each domain owner verifies interrupted operations with its original operation ID.</text><text class="p2" x="36" y="654">A task result can be settled while delivery is still uncertain. A blocked send stays blocked across a restart.</text></g>
   </g></a>
-  <a href="../data-model.md#derived-search-indexes"><g class="n tint k-store" id="p6">
+  <a href="../data-model.md#33-serving-interlock"><g class="n tint k-store" id="p6">
     <rect class="box" x="796" y="286" width="176" height="88" rx="9"/>
     <g class="step"><circle cx="816" cy="308" r="10"/><text x="816" y="312">6</text></g>
-    <text class="name" x="834" y="309">Index reconcile</text>
-    <text class="sub" x="834" y="327">FTS language check,</text>
-    <text class="sub" x="834" y="343">memory index rebuild</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Index reconcile</tspan> · validates database.fts_language, then CanonicalIndexReconciler rebuilds each principal's memory_chunks when stale</text><text class="p2" x="36" y="654">A failed reconcile is logged and canonical memory stays available; only the derived rows are affected.</text></g>
+    <text class="name" x="834" y="309">Confirm lock</text>
+    <text class="sub" x="834" y="327">Verify the current</text>
+    <text class="sub" x="834" y="343">writer still owns it.</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Confirm lock</tspan> · Only the session that validated and recovered may grant admission.</text><text class="p2" x="36" y="654">If the check fails, work stays closed. A replacement session starts with a new ownership check.</text></g>
   </g></a>
-  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-host" id="p7">
+  <a href="../data-model.md#33-serving-interlock"><g class="n tint k-host" id="p7">
     <rect class="box" x="556" y="438" width="416" height="66" rx="9"/>
     <g class="step"><circle cx="576" cy="460" r="10"/><text x="576" y="464">7</text></g>
-    <text class="name" x="594" y="461">Orphan turns acknowledged</text>
-    <text class="sub" x="594" y="479">detectAndCleanOrphanedTurns, once the turn stack exists</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Orphan turns acknowledged</tspan> · after TurnManager and TurnRunner exist, the serving runtime acknowledges the records the step-2 scan logged</text><text class="p2" x="36" y="654">Only a non-headless runtime with a primary harness does this, so a one-shot client never acknowledges the server's turn records.</text></g>
+    <text class="name" x="594" y="461">Admit work</text>
+    <text class="sub" x="594" y="479">Open requests, schedules, channel intake and external sends.</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Admit work</tspan> · Serve accepts fresh work only after verification and recovery.</text><text class="p2" x="36" y="654">After loss, storage.ready becomes false. Diagnostics stay live and ordinary requests receive HTTP 503.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n ghost k-neu" id="p7c">
     <rect class="box" x="28" y="438" width="504" height="66" rx="9"/>
-    <text class="name" x="40" y="461">Headless and one-shot clients</text>
-    <text class="sub" x="40" y="479">skip the step-2 scan, 4 and 7; standalone runs open no PostgreSQL at all</text>
-    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Headless and one-shot clients</tspan> · rebuild-index, cleanup and the standalone workflow CLI never take the serving role</text><text class="p2" x="36" y="654">The interlock belongs to the serving runtime alone; a standalone run opens no PostgreSQL connection unless a backend factory is injected.</text></g>
+    <text class="name" x="40" y="461">Offline and standalone clients</text>
+    <text class="sub" x="40" y="479">Enforced cleanup and both rebuild commands also require the writer lock.</text>
+    <g class="d"><text class="p1" x="36" y="634"><tspan class="b">Offline and standalone clients</tspan> · Status, ordinary doctor and cleanup previews verify and read in a read-only transaction.</text><text class="p2" x="36" y="654">Standalone execution and checkpoint inspection use files under standalone/ and open no PostgreSQL connection.</text></g>
   </g></a>
   <g transform="translate(24,560)">
-    <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">files and host</text>
+    <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">host and setup</text>
     <g class="tint k-store"><rect class="box" x="130.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="152.8" y="10">PostgreSQL</text>
-    <g class="solid k-store"><rect class="box" x="236.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="258.8" y="10">claims the database</text>
+    <g class="solid k-store"><rect class="box" x="236.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="258.8" y="10">holds the lock</text>
     <g class="ghost k-neu"><rect class="box" x="398.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="420.6" y="10">other clients</text>
     <g class="e main"><path d="M523.2,6 H555.2"/></g><text class="lg" x="563.2" y="10">startup order</text>
   </g>

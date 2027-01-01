@@ -1,7 +1,6 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show LogService;
@@ -234,33 +233,6 @@ void main() {
         'remediate-architecture',
         ['<architecture_review_findings>'],
       );
-    });
-  });
-
-  group('artifact assertions', () {
-    test('token mirroring fails when one agent artifact is all zero', () {
-      final dir = Directory.systemTemp.createTempSync('workflow_e2e_tokens_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      _writeArtifact(dir, 'discover-plan-state', {'_workflowInputTokensNew': 10});
-      _writeArtifact(dir, 'spec', {
-        '_workflowInputTokensNew': 0,
-        '_workflowCacheReadTokens': 0,
-        '_workflowOutputTokens': 0,
-      });
-
-      expect(
-        () => expectPreservedArtifactsHaveNonZeroTokenKeys(dir, agentSteps: const ['discover-plan-state', 'spec']),
-        throwsA(isA<TestFailure>()),
-      );
-    });
-
-    test('token mirroring passes when every agent artifact has a non-zero key', () {
-      final dir = Directory.systemTemp.createTempSync('workflow_e2e_tokens_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      _writeArtifact(dir, 'discover-plan-state', {'_workflowInputTokensNew': 10});
-      _writeArtifact(dir, 'spec', {'_workflowOutputTokens': 1});
-
-      expectPreservedArtifactsHaveNonZeroTokenKeys(dir, agentSteps: const ['discover-plan-state', 'spec']);
     });
   });
 
@@ -506,10 +478,4 @@ WorkflowE2eProcessRunner _fakeProcessRunner(Map<(String, String), ProcessResult>
 
 WorkflowE2eProcessRunner _recordingProcessRunner(ProcessResult Function(String, List<String>) handler) {
   return (executable, arguments, {workingDirectory, environment}) async => handler(executable, arguments);
-}
-
-void _writeArtifact(Directory dir, String stepKey, Map<String, dynamic> configJson) {
-  final count = dir.listSync().length + 1;
-  File(p.join(dir.path, '$count-$stepKey.json'))
-      .writeAsStringSync(jsonEncode({'stepKey': stepKey, 'configJson': configJson}));
 }

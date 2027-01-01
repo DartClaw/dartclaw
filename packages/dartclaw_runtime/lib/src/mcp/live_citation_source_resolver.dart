@@ -16,6 +16,7 @@ SourceRef evidenceSourceRef(EvidenceRecord record) {
     role: result.role,
     url: result.url,
     author: result.author,
+    sourceTime: record.createdAt,
     provenance: result.provenance,
     labels: record.domains,
   );

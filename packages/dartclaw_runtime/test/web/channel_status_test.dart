@@ -31,13 +31,13 @@ void main() {
   );
   const navItems = <NavItem>[];
 
-  // The full seven-row contract, restated so changing the enum has to be a
+  // The full eight-row contract, restated so changing the enum has to be a
   // deliberate change to this table too.
   const contract = <ChannelStatus, ChannelStatusPresentation>{
     ChannelStatus.disabled: (
       label: 'Disabled',
       badgeClass: 'status-badge-muted',
-      dotVariant: 'idle',
+      dotVariant: 'muted',
       stateBannerVariant: null,
       stateBannerText: null,
       dmPolicyHint: null,
@@ -59,6 +59,15 @@ void main() {
       stateBannerVariant: 'warning',
       stateBannerText: 'Channel is configured but not running. Policy changes apply when it starts.',
       dmPolicyHint: 'DM allowlist changes apply when the channel starts.',
+      connected: false,
+    ),
+    ChannelStatus.enabled: (
+      label: 'Enabled',
+      badgeClass: 'status-badge-info',
+      dotVariant: 'idle',
+      stateBannerVariant: null,
+      stateBannerText: null,
+      dmPolicyHint: 'DM allowlist changes take effect immediately.',
       connected: false,
     ),
     ChannelStatus.pairingNeeded: (
@@ -149,18 +158,18 @@ void main() {
     test('disabled is neutral, and is never told it is merely not running', () {
       final p = ChannelStatus.disabled.presentation;
       expect(p.badgeClass, 'status-badge-muted');
-      expect(p.dotVariant, 'idle');
+      expect(p.dotVariant, 'muted');
       expect(p.stateBannerText, isNull);
       expect(p.dmPolicyHint, isNull);
     });
 
-    test('only connected reports the immediate-change hint and the connected flag', () {
+    test('only a running channel reports the immediate-change hint, and only connected the connected flag', () {
       for (final status in ChannelStatus.values) {
         final isConnected = status == ChannelStatus.connected;
         expect(status.presentation.connected, isConnected, reason: '$status');
         expect(
           status.presentation.dmPolicyHint == 'DM allowlist changes take effect immediately.',
-          isConnected,
+          isConnected || status == ChannelStatus.enabled,
           reason: '$status',
         );
       }

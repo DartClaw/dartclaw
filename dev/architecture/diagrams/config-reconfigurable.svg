@@ -139,8 +139,7 @@
     <rect class="box" x="420" y="216" width="556" height="44" rx="9"/>
     <text class="name mono-name" x="432" y="235">WorkspaceGitSyncReconfigurer</text>
     <text class="sub" x="432" y="251">push flag via RuntimeToggleApplier</text>
-    <g class="chip k-neu"><rect x="760" y="223" width="206" height="16" rx="8"/><text x="767" y="235">clears an ephemeral push toggle</text></g>
-    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">WorkspaceGitSyncReconfigurer</tspan> · applies the git-sync push flag through RuntimeToggleApplier (runtime_toggle_applier.dart)</text><text class="p2" x="36" y="688">A persisted workspace.* reload clears an ephemeral push toggle, deliberately, so RuntimeConfig reports the value in force.</text></g>
+    <g class="d"><text class="p1" x="36" y="668"><tspan class="b">WorkspaceGitSyncReconfigurer</tspan> · applies the git-sync push flag through RuntimeToggleApplier (runtime_toggle_applier.dart)</text><text class="p2" x="36" y="688">A persisted workspace.* reload goes through the applier, so RuntimeConfig reports the value in force.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionresetservice"><g class="n tint k-host" id="r4">
     <rect class="box" x="420" y="268" width="556" height="44" rx="9"/>

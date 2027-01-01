@@ -192,7 +192,7 @@ final class _VectorIndex implements VectorIndex {
   }) async => const [];
 
   @override
-  Future<List<VectorRecord>> list({required String userId}) async => const [];
+  Future<List<VectorRecord>> list({required String userId, Set<String>? documentIds}) async => const [];
 
   @override
   Future<void> upsert(
@@ -206,6 +206,13 @@ final class _VectorIndex implements VectorIndex {
 
   @override
   Future<void> replaceAll(Iterable<VectorRecord> records, {required String userId}) async {}
+
+  @override
+  Future<int> missingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async => 0;
 }
 
 final class _EmbeddingProvider implements EmbeddingProvider {

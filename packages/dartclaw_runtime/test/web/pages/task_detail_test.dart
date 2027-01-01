@@ -1,6 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/templates/task_detail.dart';
 import 'package:dartclaw_runtime/src/templates/tasks.dart';
@@ -78,7 +79,6 @@ void main() {
       final context = PageContext(
         sessions: _StubSessionService(),
         taskService: null,
-        goalService: null,
         eventBus: null,
         messages: null,
         sidebarData: () async => _emptySidebarData,
@@ -87,7 +87,6 @@ void main() {
       );
 
       expect(context.taskService, isNull);
-      expect(context.goalService, isNull);
       expect(context.eventBus, isNull);
       expect(context.messages, isNull);
     });
@@ -126,8 +125,8 @@ void main() {
 
   group('task create fragments', () {
     test('dialog and task panel retain the complete create surface', () {
-      final panel = taskCreatePanelFragment(goalOptions: const [], projectOptions: const []);
-      final dialog = taskCreateDialogFragment(goalOptions: const [], projectOptions: const []);
+      final panel = taskCreatePanelFragment(projectOptions: const []);
+      final dialog = taskCreateDialogFragment(projectOptions: const []);
 
       expect(dialog, contains('id="new-task-dialog"'));
       expect(dialog, contains('class="dialog dialog--md card card-glass"'));
@@ -136,7 +135,6 @@ void main() {
         'title',
         'description',
         'acceptanceCriteria',
-        'goalId',
         'autoStart',
         'model',
         'tokenBudget',
@@ -152,17 +150,6 @@ void main() {
       expect(dialog, contains('form="new-task-panel"'));
       expect(dialog, contains('Create Task'));
       expect(dialog, contains('Cancel'));
-    });
-
-    test('goal options render in the task panel', () {
-      final html = taskCreatePanelFragment(
-        goalOptions: const [
-          {'value': 'goal-1', 'label': 'Ship 0.25'},
-        ],
-        projectOptions: const [],
-      );
-      expect(html, contains('value="goal-1"'));
-      expect(html, contains('Ship 0.25'));
     });
   });
   group('taskDetailPageTemplate', () {
@@ -204,7 +191,7 @@ void main() {
       expect(html, contains('hx-post="/tasks/task-queued/cancel"'));
     });
 
-    test('renders goal and push-back warning when present', () {
+    test('renders push-back warning when present', () {
       final html = taskDetailPageTemplate(
         sidebarData: _emptySidebarData,
         navItems: const [],
@@ -212,7 +199,6 @@ void main() {
           'id': 'task-warning',
           'title': 'Needs help',
           'status': 'review',
-          'goalTitle': 'Launch 0.8',
           'description': 'Investigate gaps',
           'createdAt': '2026-03-10T10:00:00Z',
           'pushBackCount': 3,
@@ -220,7 +206,6 @@ void main() {
         artifacts: const [],
       );
 
-      expect(html, contains('Launch 0.8'));
       expect(html, contains('Push-backed'));
       expect(html, contains('pushed back multiple times'));
     });

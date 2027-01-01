@@ -1,22 +1,62 @@
-import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'dart:io';
 
+import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
+
+import 'atomic_write.dart';
 import 'schema_identity.dart';
+import 'uuid_validation.dart';
+
+/// Protected input that must travel with a restored server database.
+final class PostgresInstallation {
+  new(Directory root, {this.hybrid = false}) : marker = File(p.join(root.path, '.dartclaw-installation'));
+
+  /// Requires the administrator-installed extension and all vector projections on every open.
+  final bool hybrid;
+
+  /// The installation identity lives outside disposable session directories.
+  final File marker;
+
+  /// Bytes and the matching volume identity travel separately from session files.
+  Directory get attachments => Directory(p.join(marker.parent.path, 'attachments'));
+
+  /// A manual setup can already have a configuration and credential references.
+  Future<void> checkFreshRoot() async {
+    final root = marker.parent;
+    if (await FileSystemEntity.type(root.path) == FileSystemEntityType.notFound) return;
+    await for (final entry in root.list(followLinks: false)) {
+      if (entry is File && p.basename(entry.path) == 'dartclaw.yaml') continue;
+      if (entry is Directory && p.basename(entry.path) == 'credentials') continue;
+      throw SchemaIncompatibleException(
+        storeName: 'instance root',
+        foundEpoch: 'unverified',
+        expectedEpoch: SchemaIdentity.currentEpoch,
+        differences: ['existing instance files in the selected root'],
+        action: PostgresSchemaGate._restoreGuidance,
+      );
+    }
+  }
+
+  /// A copied volume must have the same protected, regular identity file.
+  Future<String?> readIdentity() async {
+    if (await FileSystemEntity.type(marker.path, followLinks: false) != FileSystemEntityType.file) return null;
+    final stat = await marker.stat();
+    if (stat.size != 36 || !Platform.isWindows && (stat.mode & 0x1ff) != 0x180) return null;
+    try {
+      final identity = await marker.readAsString();
+      return isValidUuid(identity) ? identity : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+}
 
 /// Classifies and prepares the current PostgreSQL schema.
 abstract final class PostgresSchemaGate {
-  static const _markerTableSql = '''
-    CREATE TABLE dartclaw_schema (
-      id bigint PRIMARY KEY CHECK (id = 1),
-      epoch bigint NOT NULL
-    )
-  ''';
-  static const _markerRowSql = 'INSERT INTO dartclaw_schema (id, epoch) VALUES (1, 1)';
-  static const _upgradeGuidance =
-      'If this database was last opened before DartClaw 0.30, upgrade it with a 0.30.x build first.';
-  static const _releaseColumns = {
-    'missing column prompt_job_runs.details',
-    'missing column kg_facts.publication_witness',
-  };
+  static const _restoreGuidance =
+      'Preserve both stores and restore matching protected files and database, '
+      'or initialize a separate installation with fresh stores using init or doctor --fix.';
   static final _vectorTables = SchemaIdentity.vectors.tables.map(_postgresVectorTable).toList(growable: false);
   static final _vectorIndexes = SchemaIdentity.vectors.indexes;
 
@@ -83,79 +123,91 @@ abstract final class PostgresSchemaGate {
     }
   }
 
-  /// Creates or validates the optional derived vector projection.
-  static Future<void> prepareVectorProjection(DatabaseBackend backend, {required String databaseIdentity}) async {
-    await validateCurrent(backend, databaseIdentity: databaseIdentity);
-    final found = await _relations(backend);
-    final indexes = await _indexes(backend);
-    if (!_vectorTables.any((table) => found.contains(table.name)) &&
-        !_vectorIndexes.any((index) => indexes.any((row) => row['indexname'] == index.name))) {
-      await _bootstrapVectors(backend);
-      return;
+  /// Manual setup must refuse a populated namespace before writing even the configuration.
+  static Future<void> checkEmptyNamespace(DatabaseBackend backend, {required String databaseIdentity}) async {
+    final existing = await backend.query(
+      'SELECT 1 FROM pg_class WHERE relnamespace = current_schema()::regnamespace LIMIT 1',
+    );
+    if (existing.isNotEmpty) {
+      throw SchemaIncompatibleException(
+        storeName: databaseIdentity,
+        foundEpoch: 'absent',
+        expectedEpoch: SchemaIdentity.currentEpoch,
+        differences: const ['application namespace contains existing objects'],
+        action: _restoreGuidance,
+      );
     }
-    final differences = await _vectorDifferences(backend, found, indexes);
-    if (differences.isEmpty) return;
-    if (differences.length == 2 &&
-        differences.contains('missing table evidence_vectors') &&
-        differences.contains('missing index evidence_vectors_lookup_idx')) {
-      await backend.transaction((tx) async {
-        await tx.execute(createEvidenceVectors);
-        await tx.execute(createEvidenceVectorsIndex);
-        final remaining = await _vectorDifferences(tx, await _relations(tx), await _indexes(tx));
-        if (remaining.isNotEmpty) throw _vectorProjectionRefusal(databaseIdentity, remaining);
-      });
-      return;
-    }
-    throw _vectorProjectionRefusal(databaseIdentity, differences);
   }
 
-  /// Bootstraps an empty namespace or prepares a supported schema.
-  ///
-  /// The transition requires the 0.30 schema, re-validates before committing,
-  /// and leaves incompatible schemas untouched.
-  static Future<void> prepare(DatabaseBackend backend, {required String databaseIdentity}) async {
-    final found = await _relations(backend);
-    if (found.isEmpty) {
-      await _bootstrap(backend);
-      return;
+  /// Opens the [installation] pair, publishing a new one only on explicit [initialize] over two fresh stores.
+  static Future<void> prepare(
+    DatabaseBackend backend, {
+    required String databaseIdentity,
+    required PostgresInstallation installation,
+    bool initialize = false,
+  }) async {
+    if (initialize &&
+        (await _relations(backend)).isEmpty &&
+        await FileSystemEntity.type(installation.marker.path, followLinks: false) == FileSystemEntityType.notFound) {
+      await installation.checkFreshRoot();
+      await checkEmptyNamespace(backend, databaseIdentity: databaseIdentity);
+      final identity = const Uuid().v4();
+      if (installation.hybrid) await preflightVectorExtension(backend, databaseIdentity: databaseIdentity);
+      await _bootstrap(backend, identity, hybrid: installation.hybrid);
+      await installation.marker.parent.create(recursive: true);
+      await installation.checkFreshRoot();
+      final directory = installation.attachments;
+      await directory.create();
+      chmodOwnerOnlyDirSync(directory.path);
+      await secureWriteFile(PostgresInstallation(directory).marker, identity);
+      await secureWriteFile(installation.marker, identity);
     }
-
-    await _validate(backend, found, databaseIdentity, admitTransition: true);
+    await validateCurrent(backend, databaseIdentity: databaseIdentity, installation: installation);
   }
 
-  /// Validates an exact current schema without bootstrapping an empty namespace or applying the transition.
-  static Future<void> validateCurrent(DatabaseBackend backend, {required String databaseIdentity}) async {
-    await _validate(backend, await _relations(backend), databaseIdentity, admitTransition: false);
-  }
+  /// Checks the installation pair without mutation, including after writer handover.
+  static Future<void> validateCurrent(
+    DatabaseBackend backend, {
+    required String databaseIdentity,
+    required PostgresInstallation installation,
+  }) async => _validate(
+    backend,
+    databaseIdentity: databaseIdentity,
+    identity: await installation.readIdentity(),
+    hybrid: installation.hybrid,
+  );
 
   static Future<void> _validate(
-    DatabaseBackend backend,
-    Set<String> found,
-    String databaseIdentity, {
-    required bool admitTransition,
+    DatabaseBackend backend, {
+    required String databaseIdentity,
+    required String? identity,
+    required bool hybrid,
   }) async {
-    final differences = await _differences(backend, found);
-    final epoch = await _epoch(backend, found);
-    if (epoch.isCurrent && differences.isEmpty) return;
-    final priorShape = epoch.isCurrent && differences.toSet().containsAll(_releaseColumns) && differences.length == 2;
-    if (priorShape && admitTransition) {
-      await backend.transaction((tx) async {
-        await tx.execute('ALTER TABLE prompt_job_runs ADD COLUMN details TEXT');
-        await tx.execute('ALTER TABLE kg_facts ADD COLUMN publication_witness TEXT');
-        await validateCurrent(tx, databaseIdentity: databaseIdentity);
-      });
-      return;
+    final catalog = await _catalog(backend);
+    final differences = await _differences(backend, catalog);
+    final epoch = await _epoch(backend, catalog.tables, identity);
+    if (differences.isNotEmpty || epoch.differences.isNotEmpty) {
+      throw SchemaIncompatibleException(
+        storeName: databaseIdentity,
+        foundEpoch: epoch.found,
+        differences: [...differences, ...epoch.differences],
+        expectedEpoch: SchemaIdentity.currentEpoch,
+        action: _restoreGuidance,
+      );
     }
-    throw SchemaIncompatibleException(
-      storeName: databaseIdentity,
-      foundEpoch: epoch.found,
-      differences: [...differences, ...epoch.differences],
-      action: priorShape
-          ? 'Start `dartclaw serve` against $databaseIdentity to apply the one supported schema transition from '
-                'the released 0.30 shape.'
-          : 'Back up $databaseIdentity, then reset/recreate it for this release or restore a compatible database.'
-                '${epoch.isCurrent ? ' $_upgradeGuidance' : ''}',
-    );
+    if (hybrid) {
+      await preflightVectorExtension(backend, databaseIdentity: databaseIdentity);
+      final vectors = _vectorDifferences(catalog);
+      if (vectors.isNotEmpty) {
+        throw SchemaIncompatibleException(
+          storeName: databaseIdentity,
+          foundEpoch: epoch.found,
+          expectedEpoch: SchemaIdentity.currentEpoch,
+          differences: vectors,
+          action: 'Reset and rebuild only memory_vectors, conversation_vectors and evidence_vectors.',
+        );
+      }
+    }
   }
 
   static Future<Set<String>> _relations(DatabaseBackend backend) async {
@@ -167,72 +219,86 @@ abstract final class PostgresSchemaGate {
     return relations.map((row) => row['table_name']).whereType<String>().toSet();
   }
 
-  static Future<void> _bootstrap(DatabaseBackend backend) {
+  // Read once per validation. Every reopen must see DDL changes, including after writer handover.
+  static Future<_SchemaCatalog> _catalog(DatabaseBackend backend) async {
+    final catalog = _SchemaCatalog(await _relations(backend));
+    final rows = await backend.query('''
+      SELECT table_name, column_name, data_type, is_nullable, column_default, is_identity, udt_schema, udt_name
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+    ''');
+    for (final row in rows) {
+      catalog.columns[(row['table_name'] as String, row['column_name'] as String)] = row;
+    }
+    final keys = await backend.query('''
+      SELECT tc.table_name, kcu.column_name
+      FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage kcu
+        ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+          AND tc.table_name = kcu.table_name AND tc.table_schema = kcu.table_schema
+      WHERE tc.constraint_schema = current_schema() AND tc.constraint_type = 'PRIMARY KEY'
+      ORDER BY tc.table_name, kcu.ordinal_position
+    ''');
+    for (final row in keys) {
+      (catalog.primaryKeys[row['table_name'] as String] ??= []).add(row['column_name'] as String);
+    }
+    final indexes = await backend.query('''
+      SELECT idx.relname AS indexname, tbl.relname AS tablename, pg_get_indexdef(i.indexrelid) AS indexdef
+      FROM pg_catalog.pg_index i
+      JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+      JOIN pg_catalog.pg_class tbl ON tbl.oid = i.indrelid
+      WHERE tbl.relnamespace = current_schema()::regnamespace
+        AND i.indisvalid AND i.indisready AND i.indimmediate
+        AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnatts = i.indnkeyatts
+        AND pg_get_indexdef(i.indexrelid) NOT LIKE '% NULLS NOT DISTINCT%'
+    ''');
+    for (final row in indexes) {
+      catalog.indexes[row['indexname'] as String] = row;
+    }
+    return catalog;
+  }
+
+  static const _stores = [
+    SchemaIdentity.tasks,
+    SchemaIdentity.search,
+    SchemaIdentity.conversations,
+    SchemaIdentity.operations,
+    SchemaIdentity.taskEffects,
+    SchemaIdentity.workflows,
+    SchemaIdentity.channels,
+    SchemaIdentity.imports,
+    SchemaIdentity.installation,
+  ];
+
+  static Future<void> _bootstrap(DatabaseBackend backend, String identity, {required bool hybrid}) {
     return backend.transaction((tx) async {
-      final statements = [...SchemaIdentity.tasks.bootstrapStatements];
-      final workflowStep = statements.removeAt(
-        statements.indexWhere((sql) => sql.trimLeft().startsWith('CREATE TABLE workflow_step_executions')),
-      );
-      final taskIndex = statements.indexWhere((sql) => sql.trimLeft().startsWith('CREATE TABLE tasks'));
-      statements.insert(taskIndex + 1, workflowStep);
-      for (final sql in statements) {
-        await tx.execute(sql);
+      for (final store in [..._stores, if (hybrid) SchemaIdentity.vectors]) {
+        for (final sql in store.bootstrapStatements) {
+          await tx.execute(sql);
+        }
       }
-      for (final sql in SchemaIdentity.search.bootstrapStatements) {
-        await tx.execute(sql);
-      }
-      await tx.execute(_markerTableSql);
-      await tx.execute(_markerRowSql);
+      await tx.execute('INSERT INTO dartclaw_schema (id, epoch, installation_id) VALUES (1, ?, ?)', [
+        SchemaIdentity.currentEpoch,
+        identity,
+      ]);
+      await _validate(tx, databaseIdentity: 'new PostgreSQL database', identity: identity, hybrid: hybrid);
     });
   }
 
-  static Future<void> _bootstrapVectors(DatabaseBackend backend) {
-    return backend.transaction((tx) async {
-      for (final sql in SchemaIdentity.vectors.bootstrapStatements) {
-        await tx.execute(sql);
-      }
-    });
-  }
-
-  static Future<List<String>> _vectorDifferences(
-    DatabaseBackend backend,
-    Set<String> found,
-    List<Map<String, Object?>> indexes,
-  ) async {
+  static List<String> _vectorDifferences(_SchemaCatalog catalog) {
     final differences = <String>[];
     for (final table in _vectorTables) {
-      if (!found.contains(table.name)) {
+      if (!catalog.tables.contains(table.name)) {
         differences.add('missing table ${table.name}');
         continue;
       }
-      final rows = await backend.query(
-        '''
-          SELECT column_name, data_type, is_nullable, column_default, is_identity, udt_schema, udt_name
-          FROM information_schema.columns
-          WHERE table_schema = current_schema() AND table_name = ?
-        ''',
-        [table.name],
-      );
-      final live = {for (final row in rows) row['column_name'] as String: row};
-      final primaryKeys = await backend.query(
-        '''
-          SELECT kcu.column_name
-          FROM information_schema.table_constraints tc
-          JOIN information_schema.key_column_usage kcu
-            ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
-          WHERE tc.constraint_schema = current_schema()
-            AND tc.table_name = ? AND tc.constraint_type = 'PRIMARY KEY'
-          ORDER BY kcu.ordinal_position
-        ''',
-        [table.name],
-      );
-      final primaryNames = primaryKeys.map((row) => row['column_name']).whereType<String>().toList(growable: false);
+      final primaryNames = catalog.primaryKeys[table.name] ?? const <String>[];
       final expectedPrimary = table.columns.where((column) => column.primaryKey).map((column) => column.name).toList();
       if (!_sameList(primaryNames, expectedPrimary)) {
         differences.add('mismatched primary key ${table.name}');
       }
       for (final column in table.columns) {
-        final actual = live[column.name];
+        final actual = catalog.columns[(table.name, column.name)];
         if (actual == null) {
           differences.add('missing column ${table.name}.${column.name}');
           continue;
@@ -247,9 +313,8 @@ abstract final class PostgresSchemaGate {
       }
     }
 
-    final byName = {for (final row in indexes) row['indexname'] as String: row};
     for (final index in _vectorIndexes) {
-      final actual = byName[index.name];
+      final actual = catalog.indexes[index.name];
       if (actual == null) {
         differences.add('missing index ${index.name}');
         continue;
@@ -258,58 +323,29 @@ abstract final class PostgresSchemaGate {
       if (actual['tablename'] != index.table ||
           definition.toUpperCase().contains(' UNIQUE ') != index.unique ||
           !_sameList(_indexColumns(definition), index.columns) ||
-          !RegExp(r'\bUSING btree\s*\(', caseSensitive: false).hasMatch(definition) ||
-          RegExp(r'\bWHERE\b', caseSensitive: false).hasMatch(definition)) {
+          !definition.contains(' USING btree (')) {
         differences.add('missing or mismatched index ${index.name}');
       }
     }
     return differences;
   }
 
-  static Future<List<Map<String, Object?>>> _indexes(DatabaseBackend backend) => backend.query('''
-      SELECT indexname, tablename, indexdef
-      FROM pg_indexes
-      WHERE schemaname = current_schema()
-    ''');
-
-  static Future<List<String>> _differences(DatabaseBackend backend, Set<String> found) async {
+  static Future<List<String>> _differences(DatabaseBackend backend, _SchemaCatalog catalog) async {
     final differences = <String>[];
-    final tables = [
-      ...SchemaIdentity.tasks.tables,
-      ...SchemaIdentity.search.tables,
-      const SchemaTable('dartclaw_schema', [
-        SchemaColumn('id', 'BIGINT', primaryKey: true),
-        SchemaColumn('epoch', 'BIGINT', notNull: true),
-      ]),
-    ];
-    for (final table in tables) {
-      if (!found.contains(table.name)) {
+    for (final table in _stores.expand((store) => store.tables)) {
+      if (!catalog.tables.contains(table.name)) {
         differences.add('missing table ${table.name}');
         continue;
       }
-      final rows = await backend.query(
-        '''
-          SELECT column_name, data_type, is_nullable, column_default, is_identity, udt_schema, udt_name
-          FROM information_schema.columns
-          WHERE table_schema = current_schema() AND table_name = ?
-          ''',
-        [table.name],
-      );
-      final primaryKeys = await backend.query(
-        '''
-          SELECT kcu.column_name
-          FROM information_schema.table_constraints tc
-          JOIN information_schema.key_column_usage kcu
-            ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
-          WHERE tc.constraint_schema = current_schema()
-            AND tc.table_name = ? AND tc.constraint_type = 'PRIMARY KEY'
-          ''',
-        [table.name],
-      );
-      final primaryNames = primaryKeys.map((row) => row['column_name']).whereType<String>().toSet();
-      final live = {for (final row in rows) row['column_name'] as String: row};
+      final primaryNames = catalog.primaryKeys[table.name] ?? const <String>[];
+      if (!_sameList(primaryNames, [
+        for (final column in table.columns)
+          if (column.primaryKey) column.name,
+      ])) {
+        differences.add('mismatched primary key ${table.name}');
+      }
       for (final column in table.columns) {
-        final actual = live[column.name];
+        final actual = catalog.columns[(table.name, column.name)];
         if (actual == null) {
           differences.add('missing column ${table.name}.${column.name}');
           continue;
@@ -326,17 +362,24 @@ abstract final class PostgresSchemaGate {
     }
 
     final references = await backend.query('''
-      SELECT src.relname AS table_name, col.attname AS column_name,
+      SELECT src.relname AS table_name,
+             (SELECT string_agg(a.attname, ',' ORDER BY k.ordinality)
+              FROM unnest(fk.conkey) WITH ORDINALITY AS k(num, ordinality)
+              JOIN pg_attribute a ON a.attrelid = src.oid AND a.attnum = k.num) AS column_name,
              dst.relname AS target, fk.confdeltype::text AS on_delete
       FROM pg_catalog.pg_constraint fk
       JOIN pg_catalog.pg_class src ON src.oid = fk.conrelid
       JOIN pg_catalog.pg_class dst ON dst.oid = fk.confrelid
-      JOIN pg_catalog.pg_attribute col ON col.attrelid = src.oid AND fk.conkey = ARRAY[col.attnum]
-      JOIN pg_catalog.pg_attribute ref ON ref.attrelid = dst.oid AND fk.confkey = ARRAY[ref.attnum]
-      WHERE fk.contype = 'f' AND fk.convalidated AND ref.attname = 'id'
+      WHERE fk.contype = 'f' AND fk.convalidated
+        AND fk.confkey = (SELECT pk.conkey FROM pg_catalog.pg_constraint pk
+                          WHERE pk.conrelid = fk.confrelid AND pk.contype = 'p')
         AND src.relnamespace = current_schema()::regnamespace AND dst.relnamespace = src.relnamespace
     ''');
-    for (final key in SchemaIdentity.taskForeignKeys) {
+    for (final key in [
+      ...SchemaIdentity.taskForeignKeys,
+      ...SchemaIdentity.conversationForeignKeys,
+      (table: 'workflow_effects', column: 'run_id', target: 'workflow_runs', onDelete: 'a'),
+    ]) {
       if (!references.any(
         (row) =>
             row['table_name'] == key.table &&
@@ -348,10 +391,17 @@ abstract final class PostgresSchemaGate {
       }
     }
 
-    final indexes = await _indexes(backend);
-    final byName = {for (final row in indexes) row['indexname'] as String: row};
-    for (final index in [...SchemaIdentity.tasks.indexes, ...SchemaIdentity.search.indexes]) {
-      final actual = byName[index.name];
+    if (catalog.tables.contains('dartclaw_schema')) {
+      final checks = await backend.query('''
+        SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conrelid = 'dartclaw_schema'::regclass AND contype = 'c' AND convalidated
+          AND pg_get_expr(conbin, conrelid) = '(id = 1)'
+      ''');
+      if (checks.isEmpty) differences.add('missing or mismatched check dartclaw_schema.id');
+    }
+
+    for (final index in _stores.expand((store) => store.indexes)) {
+      final actual = catalog.indexes[index.name];
       if (actual == null) {
         differences.add('missing or mismatched index ${index.name}');
         continue;
@@ -360,42 +410,42 @@ abstract final class PostgresSchemaGate {
       if (actual['tablename'] != index.table ||
           definition.toUpperCase().contains(' UNIQUE ') != index.unique ||
           !_sameList(_indexColumns(definition), index.columns) ||
-          SchemaIdentity.search.indexes.contains(index) &&
-              (!RegExp(r'\bUSING gin\s*\(', caseSensitive: false).hasMatch(definition) ||
-                  RegExp(r'\bWHERE\b', caseSensitive: false).hasMatch(definition))) {
+          !definition.contains(SchemaIdentity.search.indexes.contains(index) ? ' USING gin (' : ' USING btree (')) {
         differences.add('mismatched index ${index.name}');
       }
     }
     return differences;
   }
 
-  static Future<({bool isCurrent, String found, List<String> differences})> _epoch(
+  static Future<({String found, List<String> differences})> _epoch(
     DatabaseBackend backend,
     Set<String> found,
+    String? marker,
   ) async {
     if (!found.contains('dartclaw_schema')) {
-      return (isCurrent: false, found: 'absent', differences: const ['schema marker table is absent']);
+      return (found: 'absent', differences: const ['schema marker table is absent']);
     }
     try {
-      final rows = await backend.query('SELECT id, epoch FROM dartclaw_schema');
-      if (rows.isEmpty) {
-        return (isCurrent: false, found: 'empty', differences: const ['schema marker row is absent']);
-      }
-      if (rows.length != 1) {
-        return (isCurrent: false, found: 'duplicated', differences: ['schema marker has ${rows.length} rows']);
-      }
+      // An older marker table has no installation_id column.
+      final rows = await backend.query(
+        "SELECT id, epoch, to_jsonb(dartclaw_schema)->>'installation_id' AS installation_id FROM dartclaw_schema",
+      );
+      if (rows.isEmpty) return (found: 'empty', differences: const ['schema marker row is absent']);
+      if (rows.length != 1) return (found: 'duplicated', differences: ['schema marker has ${rows.length} rows']);
       final row = rows.single;
-      if (row['id'] != 1 || row['epoch'] is! int) {
-        return (isCurrent: false, found: 'non-integer', differences: const ['schema marker row is malformed']);
+      final epoch = row['epoch'];
+      if (row['id'] != 1 || epoch is! int) {
+        return (found: 'non-integer', differences: const ['schema marker row is malformed']);
       }
-      final value = row['epoch'] as int;
       return (
-        isCurrent: value == SchemaIdentity.currentEpoch,
-        found: '$value',
-        differences: value == SchemaIdentity.currentEpoch ? const <String>[] : ['unsupported schema epoch $value'],
+        found: '$epoch',
+        differences: [
+          if (epoch != SchemaIdentity.currentEpoch) 'unsupported schema epoch $epoch',
+          if (marker == null || row['installation_id'] != marker) 'missing or mismatched installation marker',
+        ],
       );
     } on StorageException {
-      return (isCurrent: false, found: 'malformed', differences: const ['schema marker is unreadable']);
+      return (found: 'malformed', differences: const ['schema marker is unreadable']);
     }
   }
 
@@ -403,19 +453,17 @@ abstract final class PostgresSchemaGate {
     return SchemaIncompatibleException(
       storeName: databaseIdentity,
       foundEpoch: 'vector extension unavailable',
+      expectedEpoch: SchemaIdentity.currentEpoch,
       differences: differences,
       action: 'Ask a database administrator to run CREATE EXTENSION vector WITH SCHEMA public.',
     );
   }
+}
 
-  static SchemaIncompatibleException _vectorProjectionRefusal(String databaseIdentity, List<String> differences) {
-    return SchemaIncompatibleException(
-      storeName: databaseIdentity,
-      foundEpoch: '${SchemaIdentity.currentEpoch}',
-      differences: differences,
-      action: 'Reset and rebuild only memory_vectors, conversation_vectors and evidence_vectors.',
-    );
-  }
+final class _SchemaCatalog(final Set<String> tables) {
+  final columns = <(String, String), Map<String, Object?>>{};
+  final primaryKeys = <String, List<String>>{};
+  final indexes = <String, Map<String, Object?>>{};
 }
 
 SchemaTable _postgresVectorTable(SchemaTable table) => SchemaTable(table.name, [

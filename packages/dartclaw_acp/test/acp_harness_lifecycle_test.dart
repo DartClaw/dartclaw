@@ -392,57 +392,6 @@ void main() {
       expect(timedOutProcess.killCalled, isTrue);
     });
 
-    test('container-isolated ACP spawn uses the supplied container executor', () async {
-      final containerProcess = FakeAcpProcess();
-      final container = _RecordingContainerExecutor(containerProcess);
-      final harness = AcpHarness(
-        cwd: '/host/repo',
-        executable: 'goose',
-        arguments: const ['acp'],
-        containerManager: container,
-        processFactory: (executable, arguments, {workingDirectory, environment, includeParentEnvironment = true}) =>
-            fail('host process factory must not run for container-isolated ACP'),
-      );
-      addTearDown(harness.dispose);
-
-      final startFuture = harness.start();
-      await containerProcess.respondTo('initialize', {'protocolVersion': 1});
-      await startFuture;
-
-      expect(container.commands, [
-        ['goose', 'acp'],
-      ]);
-      expect(container.workingDirectories, ['/container/work']);
-    });
-
-    test('container-isolated ACP does not advertise or execute host reverse-calls', () async {
-      final containerProcess = FakeAcpProcess();
-      final container = _RecordingContainerExecutor(containerProcess);
-      final harness = AcpHarness(
-        cwd: '/host/repo',
-        executable: 'goose',
-        arguments: const ['acp'],
-        containerManager: container,
-        processFactory: (executable, arguments, {workingDirectory, environment, includeParentEnvironment = true}) =>
-            fail('host process factory must not run for container-isolated ACP'),
-      );
-      addTearDown(harness.dispose);
-
-      final startFuture = harness.start();
-      final initialize = await containerProcess.waitForRequest('initialize');
-      await containerProcess.respondTo('initialize', {'protocolVersion': 1});
-      await startFuture;
-
-      final clientCapabilities = initialize['params']['clientCapabilities'] as Map;
-      expect(clientCapabilities['fs'], {'readTextFile': false, 'writeTextFile': false});
-      expect(clientCapabilities['terminal'], isFalse);
-      expect(initialize['params'], isNot(contains('capabilities')));
-
-      containerProcess.sendHostRequest(900, 'terminal/create', {'command': 'pwd'});
-      final response = await containerProcess.waitForResponse(900);
-      expect(response['error'], isNotNull);
-    });
-
     test('client capabilities advertise only implemented reverse-call handlers', () async {
       final startFuture = harness.start();
       final initialize = await process.waitForRequest('initialize');
@@ -547,43 +496,4 @@ void main() {
       expect(harness.isRootProcessTerminationConfirmed, isTrue);
     });
   });
-}
-
-final class _RecordingContainerExecutor implements ContainerExecutor {
-  new(this.process);
-
-  final FakeAcpProcess process;
-  final List<List<String>> commands = [];
-  final List<String?> workingDirectories = [];
-
-  @override
-  String get profileId => 'restricted';
-
-  @override
-  String get workingDir => '/container/work';
-
-  @override
-  bool get hasProjectMount => false;
-
-  @override
-  String get generatedStateDir => '/host/state';
-
-  @override
-  String get providerBridgeUrl => 'http://127.0.0.1:8080';
-
-  @override
-  String? get mcpBridgeUrl => null;
-
-  @override
-  String? containerPathForHostPath(String hostPath) => null;
-
-  @override
-  Future<Process> exec(List<String> command, {Map<String, String>? env, String? workingDirectory}) async {
-    commands.add(command);
-    workingDirectories.add(workingDirectory);
-    return process;
-  }
-
-  @override
-  Future<void> start() async {}
 }

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/service/service_backend.dart';
 import 'package:dartclaw_cli/src/commands/service/service_command.dart';
+import 'package:dartclaw_cli/src/runner.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../helpers/capturing_stdout.dart';
@@ -136,6 +138,40 @@ port: 4444
 
       expect(backend.calls, contains('install:${tempDir.path}/instance'));
       expect(backend.lastConfigPath, customConfig.path);
+    });
+
+    for (final verb in ['install', 'uninstall', 'status', 'start', 'stop']) {
+      test('service $verb acts on the instance the global --config names', () async {
+        final instance = _instanceWithConfig();
+        final other = _instanceWithConfig();
+        final backend = _FakeBackend();
+        DartclawRunner runner() =>
+            DartclawRunner()
+              ..addCommand(ServiceCommand(backend: backend, env: {'HOME': instance}, detectSourceDir: () => null));
+        Future<void> run(List<String> args) =>
+            IOOverrides.runZoned(() => runner().run(args), stdout: () => CapturingStdout([]));
+
+        await run(['--config', '$instance/dartclaw.yaml', 'service', verb]);
+        await run(['--config', '$instance/dartclaw.yaml', 'service', verb, '--config', '$other/dartclaw.yaml']);
+
+        expect(backend.calls, ['$verb:$instance', '$verb:$other']);
+        if (verb == 'install') expect(backend.lastConfigPath, '$other/dartclaw.yaml');
+      });
+    }
+
+    test('service install writes an absolute path for a relative --config', () async {
+      final instance = _instanceWithConfig();
+      final backend = _FakeBackend();
+      final runner = CommandRunner<void>('test', 'test')
+        ..addCommand(ServiceCommand(backend: backend, env: {'HOME': instance}, detectSourceDir: () => null));
+
+      await IOOverrides.runZoned(
+        () => runner.run(['service', 'install', '--config', p.relative('$instance/dartclaw.yaml')]),
+        stdout: () => CapturingStdout([]),
+      );
+
+      expect(p.isAbsolute(backend.lastConfigPath!), isTrue);
+      expect(p.equals(backend.lastConfigPath!, '$instance/dartclaw.yaml'), isTrue);
     });
 
     test('service status uses selected instance', () async {

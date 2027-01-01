@@ -30,8 +30,11 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
 - `ConfigMeta.fields` is the only registry for accepted operator-facing fields. Each entry has a non-empty description,
   mutability, and any constraints or entry shape. `FieldConstraints.evaluate` is the single per-field constraint
   authority.
-- Unknown YAML paths fail at load through the acceptance sweep. Evidence-based migration-only keys belong in
-  `ConfigMeta.toleratedLegacyKeys` and remain disjoint from fields.
+- Unknown YAML paths fail at load through the acceptance sweep, keys inside a named entry included. An entry shape is
+  closed unless it sets `isOpen`, so declare an entry key in the change that makes a parser read it. The sweep,
+  `ConfigValidator` and scheduled-job writes share `ConfigEntryShape.undeclaredKeys`; parsers add no check of their own.
+  Evidence-based migration-only keys belong in `ConfigMeta.toleratedLegacyKeys` (`*` stands for any entry) and remain
+  disjoint from fields.
 - `AgentWorkspace` is the canonical named-agent workspace binding. It resolves an explicit path once, rejects unsafe
   aliases and overlaps, and derives storage identity only as `agent:<agent-id>`. Invalid entries remain configured but
   unavailable so one bad binding cannot disable unrelated agents or become an unconfigured fallback.
@@ -51,7 +54,7 @@ utilities used across package boundaries. Barrel: `lib/dartclaw_kernel.dart`, wi
   path-edit seam (null removes, missing parents are created, collections are handed to `YamlEditor` as plain Dart
   values — a `YamlNode` read back through `readSchedulingJobs` re-emits in its source style at the wrong indentation and
   the write asserts). `dartclaw_cli`'s init writer drives its own editor through that seam because it creates the file
-  and leaves no `.bak`. Edits are surgical only outside the written paths: a subtree written whole loses its comments.
+  and leaves no `.bak`. An `objectMap` value merges by entry name in `updateFields` (`null` deletes an entry). Edits are surgical only outside the written paths: a subtree written whole loses its comments.
 - `HarnessConfig.sections` retains raw harness sections. The adapter package owns parsing its section.
 - Credential selection stays in `CredentialRegistry`; subscription credential files remain core-owned and are injected
   as a snapshot. Remediation text comes only from `credentialRemediationFor` / `credentialRenewalFor`. Admission, including the binary-login rescue, is one rule, `ProviderValidator.credentialRefusalFor` (host or container placement); `validate`, `dartclaw_runtime`'s `ProviderStatusService`, and `dartclaw_cli`'s `SetupChecks` all ask it, and none probes the binary's login itself. The spawn-time host gates (`HarnessWiring._credentialRefusalFor`, `prepareCodexSubscriptionHome`) only decline to refuse `noneConfigured` on the host.

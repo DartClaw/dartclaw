@@ -189,45 +189,6 @@ void expectStepInputContainsAll(List<String> descriptions, String stepKey, List<
   }
 }
 
-void expectPreservedArtifactsHaveNonZeroTokenKeys(Directory artifactDir, {required List<String> agentSteps}) {
-  final files = artifactDir.listSync().whereType<File>().where((f) => f.path.endsWith('.json')).toList();
-  expect(files, isNotEmpty, reason: 'No preserved artifacts found under ${artifactDir.path}');
-
-  final tokenKeys = const ['_workflowInputTokensNew', '_workflowCacheReadTokens', '_workflowOutputTokens'];
-  final agentStepSet = agentSteps.toSet();
-  final inspected = <String>[];
-  final missing = <String>[];
-
-  for (final file in files) {
-    final payload = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-    final stepKey = payload['stepKey'] as String? ?? '';
-    if (!agentStepSet.contains(stepKey)) continue;
-    final configJson = (payload['configJson'] as Map?)?.cast<String, dynamic>() ?? const {};
-    final values = {for (final key in tokenKeys) key: configJson[key]};
-    inspected.add('${p.basename(file.path)} -> $values');
-    final hasNonZero = tokenKeys.any((key) {
-      final value = configJson[key];
-      return value is num && value > 0;
-    });
-    if (!hasNonZero) {
-      missing.add('$stepKey (${p.basename(file.path)})');
-    }
-  }
-
-  expect(
-    inspected,
-    isNotEmpty,
-    reason: 'Expected at least one preserved artifact for steps $agentSteps; inspected: $inspected',
-  );
-  expect(
-    missing,
-    isEmpty,
-    reason:
-        'Expected every preserved artifact under ${artifactDir.path} for agent steps $agentSteps '
-        'to have at least one non-zero _workflow*Tokens* key.\nMissing: $missing\nInspected: $inspected',
-  );
-}
-
 void assertKnownDefectsBacklogEntries(String targetDir) {
   final backlog = File(p.join(targetDir, 'docs', 'PRODUCT-BACKLOG.md'));
   if (!backlog.existsSync()) {
@@ -636,9 +597,9 @@ class WorkflowExecutionRecorder {
         tokenCount: event.tokenCount,
         sessionTotalTokens: (sessionCost['total_tokens'] as num?)?.toInt() ?? 0,
         stepDeltaTokens: event.tokenCount,
-        inputTokensNew: _tokenMetric(task.configJson, 'inputTokensNew'),
-        cacheReadTokens: _tokenMetric(task.configJson, 'cacheReadTokens'),
-        outputTokens: _tokenMetric(task.configJson, 'outputTokens'),
+        inputTokensNew: _tokenMetric(task, 'inputTokensNew'),
+        cacheReadTokens: _tokenMetric(task, 'cacheReadTokens'),
+        outputTokens: _tokenMetric(task, 'outputTokens'),
         sessionId: sessionId,
         outputs: outputs,
         outputsExtractError: outputsExtractError,
@@ -661,9 +622,9 @@ class WorkflowExecutionRecorder {
           tokenCount: event.tokenCount,
           sessionTotalTokens: (sessionCost['total_tokens'] as num?)?.toInt() ?? 0,
           stepDeltaTokens: event.tokenCount,
-          inputTokensNew: _tokenMetric(task.configJson, 'inputTokensNew'),
-          cacheReadTokens: _tokenMetric(task.configJson, 'cacheReadTokens'),
-          outputTokens: _tokenMetric(task.configJson, 'outputTokens'),
+          inputTokensNew: _tokenMetric(task, 'inputTokensNew'),
+          cacheReadTokens: _tokenMetric(task, 'cacheReadTokens'),
+          outputTokens: _tokenMetric(task, 'outputTokens'),
           configJson: Map<String, dynamic>.from(task.configJson),
           worktreeJson: task.worktreeJson ?? pending.worktreeJson,
           sessionId: sessionId,
@@ -780,19 +741,9 @@ ContextExtractor productionLikeContextExtractor(DartclawRuntime runtime, Dartcla
   );
 }
 
-int _tokenMetric(Map<String, dynamic> configJson, String key) {
-  final workflowKey = switch (key) {
-    'inputTokensNew' => '_workflowInputTokensNew',
-    'cacheReadTokens' => '_workflowCacheReadTokens',
-    'outputTokens' => '_workflowOutputTokens',
-    _ => key,
-  };
-  final value = configJson[workflowKey];
-  return switch (value) {
-    final int intValue when intValue >= 0 => intValue,
-    final num numValue when numValue >= 0 => numValue.toInt(),
-    _ => 0,
-  };
+int _tokenMetric(Task task, String key) {
+  final value = task.workflowStepExecution?.stepTokenBreakdown?[key];
+  return value is num && value >= 0 ? value.toInt() : 0;
 }
 
 String _sanitizeFileComponent(String value) => value.replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '_');

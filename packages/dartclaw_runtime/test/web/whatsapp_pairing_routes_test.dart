@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -65,20 +66,20 @@ void main() {
     });
   });
 
-  group('POST /pairing/code', () {
-    test('refuses an oversized body instead of buffering it', () async {
-      buildHandler(FakeGowaManager(running: true));
+  test('a failed disconnect says so in every state the page can be in', () async {
+    for (final gowa in [
+      FakeGowaManager(running: false),
+      FakeGowaManager(running: true, statusThrows: true),
+      FakeGowaManager(running: true, status: (isConnected: true, isLoggedIn: true, deviceId: 'device')),
+      FakeGowaManager(running: true, loginQrValue: (url: 'http://localhost/qr.png', durationSeconds: 60)),
+    ]) {
+      buildHandler(gowa);
       final res = await handler(
-        Request(
-          'POST',
-          Uri.parse('http://localhost/pairing/code'),
-          headers: {'content-type': 'application/x-www-form-urlencoded'},
-          body: 'phone=%2B46700000000&pad=${'x' * 9000}',
-        ),
+        Request('GET', Uri.parse('http://localhost/pairing?error=Failed+to+disconnect%3A+busy')),
       );
-
-      expect(res.statusCode, 413);
-      expect(res.headers['location'], isNull);
-    });
+      final body = await res.readAsString();
+      expect(body, contains('Failed to disconnect: busy'));
+      expect(body, contains('banner banner-warning'));
+    }
   });
 }

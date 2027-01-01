@@ -135,7 +135,7 @@
     <text class="sub" x="256" y="187">token_budget tokens,</text>
     <text class="sub" x="256" y="203">per server window</text>
     <g class="chip k-sec"><rect x="256" y="210" width="119" height="16" rx="8"/><text x="263" y="222">→ denied, audited</text></g>
-    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">governance</tspan> · rate_limit.calls and token_budget.tokens, each over window_seconds, checked after the guard allows</text><text class="p2" x="36" y="794">Counters are in memory per server and published as OutboundMcpGovernanceEvent. _checkGovernance in outbound_mcp_pool.dart.</text></g>
+    <g class="d"><text class="p1" x="36" y="774"><tspan class="b">governance</tspan> · rate_limit.calls and token_budget.tokens, each over window_seconds, checked after the guard allows</text><text class="p2" x="36" y="794">Counters are in memory per server. _checkGovernance in outbound_mcp_pool.dart.</text></g>
   </g></a>
   <a href="../security-architecture.md#outbound-mcp-egress"><g class="n tint k-store" id="audit">
     <rect class="box" x="412" y="130" width="176" height="104" rx="9"/>

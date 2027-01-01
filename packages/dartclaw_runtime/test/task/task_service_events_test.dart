@@ -228,7 +228,7 @@ void main() {
       if (seed != null) await repository.insert(seed);
       return TaskService(
         repository,
-        agentExecutionRepository: FileAgentExecutionRepository(store, eventBus: eventBus),
+        agentExecutionRepository: FileAgentExecutionRepository(store),
         executionTransactor: store,
         eventBus: eventBus,
         eventRecorder: recorder,

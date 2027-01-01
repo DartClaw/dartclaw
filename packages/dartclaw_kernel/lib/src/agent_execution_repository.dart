@@ -14,7 +14,7 @@ abstract class AgentExecutionRepository {
   Future<List<AgentExecution>> list({String? sessionId, String? provider});
 
   /// Persists an update to an existing execution.
-  Future<void> update(AgentExecution execution, {String trigger = 'system', DateTime? timestamp});
+  Future<void> update(AgentExecution execution);
 
   /// Deletes an execution by id.
   Future<void> delete(String id);

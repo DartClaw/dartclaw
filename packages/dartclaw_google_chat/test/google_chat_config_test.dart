@@ -1,6 +1,5 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
-import 'package:dartclaw_google_chat/testing.dart';
 import 'package:test/test.dart';
 
 typedef _GoogleChatExpectation = void Function(GoogleChatConfig config, List<String> warnings);
@@ -216,26 +215,6 @@ void main() {
             expect(config.audience, isNull);
             expect(warnings, contains('Missing or invalid google_chat.audience when channel is enabled'));
           },
-        ),
-        (
-          // response_prefix is inert by construction – CommonChannelFields only reads it
-          // when a default is supplied, and Google Chat supplies none.
-          name: 'unimplemented response_prefix is never read',
-          yaml: {'response_prefix': 42},
-          expectConfig: (config, warnings) => expect(warnings, isEmpty),
-        ),
-        (
-          // The one accepted new diagnostic – the key still has no effect here.
-          name: 'unimplemented max_chunk_size reports a non-positive value',
-          yaml: {'max_chunk_size': 0},
-          expectConfig: (config, warnings) =>
-              expect(warnings, ['Invalid google_chat.max_chunk_size: "0" \u2013 using default']),
-        ),
-        (
-          // Parsed and discarded, with the shared parser's warning surface.
-          name: 'unimplemented mention_patterns of the wrong type is ignored without a warning',
-          yaml: {'mention_patterns': 7},
-          expectConfig: (config, warnings) => expect(warnings, isEmpty),
         ),
         (
           name: 'unsupported space event type for user OAuth',
@@ -477,37 +456,6 @@ void main() {
           'group_allowlist': ['spaces/AAA', 'spaces/BBB'],
         }, []);
         expect(legacy.groupIds, ['spaces/AAA', 'spaces/BBB']);
-      });
-
-      // The three shared keys Google Chat does not implement must not become effective by
-      // being parsed – chunking stays pinned at 4000 and no response prefix reaches the wire.
-      test('unimplemented shared keys leave formatting and delivery unchanged', () async {
-        final warnings = <String>[];
-        final config = GoogleChatConfig.fromYaml({
-          'mention_patterns': ['@bot'],
-          'max_chunk_size': 100,
-          'response_prefix': 'PREFIX ',
-          'quote_reply': false,
-        }, warnings);
-        expect(warnings, isEmpty);
-
-        final restClient = FakeGoogleChatRestClient();
-        final channel = GoogleChatChannel(config: config, restClient: restClient);
-        final chunks = channel.formatResponse(List.filled(600, 'abcdefghi').join(' '));
-
-        expect(chunks, hasLength(2));
-        expect(chunks.first.text.length, greaterThan(100));
-        for (final chunk in chunks) {
-          expect(chunk.text.length, lessThanOrEqualTo(4000));
-        }
-        expect(chunks.first.metadata, {'isFirstChunk': true});
-
-        await channel.sendMessage('spaces/AAA', chunks.first);
-
-        expect(restClient.sentMessages, hasLength(1));
-        expect(restClient.sentMessages.single.$1, 'spaces/AAA');
-        expect(restClient.sentMessages.single.$2, chunks.first.text);
-        expect(restClient.sentMessages.single.$2, isNot(contains('PREFIX')));
       });
     });
   });

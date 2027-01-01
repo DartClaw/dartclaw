@@ -455,6 +455,71 @@ final class BuiltInWorkflowDriver {
     git(['-c', 'user.name=DartClaw Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial']);
   }
 
+  /// Answers queued steps for both the executor and service-driven approval runs.
+  ({
+    Future<void> Function() cancel,
+    List<QueuedTaskRecord> queuedTasks,
+    List<String> queuedStepOrder,
+    Map<String, List<String>> descriptionsByStep,
+  })
+  attachStubs({
+    required WorkflowDefinition definition,
+    required WorkflowContext context,
+    required Future<StubResponse> Function(QueuedStep queued) responseForStep,
+  }) {
+    final descriptionsByStep = <String, List<String>>{};
+    final queuedStepOrder = <String>[];
+    final queuedTasks = <QueuedTaskRecord>[];
+    final occurrenceByStep = <String, int>{};
+
+    final stubs = harness.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+      e,
+    ) async {
+      await Future<void>.delayed(Duration.zero);
+      final task = await harness.taskService.get(e.taskId);
+      if (task == null) return;
+
+      final stepKey = definition.steps[task.stepIndex!].id;
+      final occurrence = occurrenceByStep.update(stepKey, (count) => count + 1, ifAbsent: () => 0);
+      descriptionsByStep.putIfAbsent(stepKey, () => []).add(task.description);
+      queuedStepOrder.add(stepKey);
+      queuedTasks.add(
+        QueuedTaskRecord(
+          stepKey: stepKey,
+          taskId: task.id,
+          projectId: task.projectId,
+          description: task.description,
+          configJson: Map<String, dynamic>.from(task.configJson),
+        ),
+      );
+
+      final queued = QueuedStep(
+        task: task,
+        stepKey: stepKey,
+        occurrence: occurrence,
+        mapIndex: task.workflowStepExecution?.mapIterationIndex,
+      );
+      final response = await responseForStep(queued);
+      await _attachStepOutputs(task, outputs: response.outputs, context: context, worktreeJson: response.worktreeJson);
+      if (response.outcome != null) {
+        await harness.seedStepOutcome(
+          task.id,
+          outcome: response.outcome!,
+          reason: response.reason,
+          outputs: response.outputs,
+        );
+      }
+      await _completeTask(task.id, status: response.taskStatus);
+    });
+
+    return (
+      cancel: stubs.cancel,
+      queuedTasks: queuedTasks,
+      queuedStepOrder: queuedStepOrder,
+      descriptionsByStep: descriptionsByStep,
+    );
+  }
+
   /// Runs the shipped [workflowFileName], answering every queued step task with [responseForStep].
   ///
   /// The run is seeded as `WorkflowService.start` writes it: declared variable defaults under [variables], and context
@@ -474,7 +539,7 @@ final class BuiltInWorkflowDriver {
     if (projectId != null && projectId.isNotEmpty) {
       ensureProject(projectId);
     }
-    final shipped = await _loadBuiltIn(workflowFileName);
+    final shipped = await loadBuiltIn(workflowFileName);
     final definition = configureDefinition?.call(shipped) ?? shipped;
     final context = WorkflowContext(
       variables: {
@@ -513,55 +578,7 @@ final class BuiltInWorkflowDriver {
           stepsRunInContainer: containerIsolation,
         ),
       );
-      final descriptionsByStep = <String, List<String>>{};
-      final queuedStepOrder = <String>[];
-      final queuedTasks = <QueuedTaskRecord>[];
-      final occurrenceByStep = <String, int>{};
-
-      final stubs = harness.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen(
-        (e) async {
-          await Future<void>.delayed(Duration.zero);
-          final task = await harness.taskService.get(e.taskId);
-          if (task == null) return;
-
-          final stepKey = definition.steps[task.stepIndex!].id;
-          final occurrence = occurrenceByStep.update(stepKey, (count) => count + 1, ifAbsent: () => 0);
-          descriptionsByStep.putIfAbsent(stepKey, () => []).add(task.description);
-          queuedStepOrder.add(stepKey);
-          queuedTasks.add(
-            QueuedTaskRecord(
-              stepKey: stepKey,
-              taskId: task.id,
-              projectId: task.projectId,
-              description: task.description,
-              configJson: Map<String, dynamic>.from(task.configJson),
-            ),
-          );
-
-          final queued = QueuedStep(
-            task: task,
-            stepKey: stepKey,
-            occurrence: occurrence,
-            mapIndex: task.workflowStepExecution?.mapIterationIndex,
-          );
-          final response = await responseForStep(queued);
-          await _attachStepOutputs(
-            task,
-            outputs: response.outputs,
-            context: context,
-            worktreeJson: response.worktreeJson,
-          );
-          if (response.outcome != null) {
-            await harness.seedStepOutcome(
-              task.id,
-              outcome: response.outcome!,
-              reason: response.reason,
-              outputs: response.outputs,
-            );
-          }
-          await _completeTask(task.id, status: response.taskStatus);
-        },
-      );
+      final stubs = attachStubs(definition: definition, context: context, responseForStep: responseForStep);
 
       try {
         await executor.execute(run, definition, context);
@@ -573,9 +590,9 @@ final class BuiltInWorkflowDriver {
       return ExecutionTrace(
         context: context,
         finalRun: finalRun,
-        descriptionsByStep: descriptionsByStep,
-        queuedStepOrder: queuedStepOrder,
-        queuedTasks: queuedTasks,
+        descriptionsByStep: stubs.descriptionsByStep,
+        queuedStepOrder: stubs.queuedStepOrder,
+        queuedTasks: stubs.queuedTasks,
       );
     } finally {
       harness.repository = previousRepository;
@@ -584,6 +601,6 @@ final class BuiltInWorkflowDriver {
   }
 
   /// Loads the shipped definition [workflowFileName].
-  Future<WorkflowDefinition> _loadBuiltIn(String workflowFileName) =>
+  Future<WorkflowDefinition> loadBuiltIn(String workflowFileName) =>
       WorkflowDefinitionParser().parseFile(shippedWorkflowPath(workflowFileName));
 }

@@ -18,7 +18,6 @@ import '../governance/budget_exhausted_exception.dart';
 import '../turn_runner.dart' show TurnRunner;
 import 'artifact_collector.dart';
 import 'delegated_turn_provenance.dart';
-import 'goal_service.dart';
 import 'host_worktree_git.dart' show TamperedWorktreeException;
 import 'step_turn_runner.dart';
 import 'task_budget_policy.dart';
@@ -41,10 +40,12 @@ part 'task_executor_helpers.dart';
 /// Executes queued tasks and pending non-chat revisions through the shared execution authority.
 class TaskExecutor {
   new({
+    this.writer,
     required TaskExecutorServices services,
     required TaskExecutorRunners runners,
     TaskExecutorLimits limits = const TaskExecutorLimits(),
     Future<void> Function(String taskId)? onAutoAccept,
+    bool acceptOnCompletion = false,
     String? workspaceRoot,
     required String currentDirectory,
     required String? localRepositoryDir,
@@ -52,7 +53,6 @@ class TaskExecutor {
     bool workflowOnly = false,
     this.pollInterval = const Duration(seconds: 2),
   }) : _tasks = services.tasks,
-       _goals = services.goals,
        _sessions = services.sessions,
        _messages = services.messages,
        _executions = runners.turns.executions,
@@ -65,6 +65,7 @@ class TaskExecutor {
        _workflowRunRepository = services.workflowRunRepository,
        _taskContainerStopProof = services.taskContainerStopProof,
        _onAutoAccept = onAutoAccept,
+       _acceptOnCompletion = acceptOnCompletion,
        _projectService = services.projectService,
        _workspaceRoot = workspaceRoot,
        _currentDirectory = currentDirectory,
@@ -84,8 +85,8 @@ class TaskExecutor {
   static final _log = Logger('TaskExecutor');
   static const _uuid = Uuid();
 
+  final PostgresInterlock? writer;
   final TaskService _tasks;
-  final GoalService? _goals;
   final SessionService _sessions;
   final MessageService _messages;
   final ExecutionCoordinator _executions;
@@ -99,6 +100,9 @@ class TaskExecutor {
   final WorkflowRunRepository? _workflowRunRepository;
   final bool Function()? Function(String taskId)? _taskContainerStopProof;
   final Future<void> Function(String taskId)? _onAutoAccept;
+
+  /// Accepts every task that completes into review, not only one whose own review mode asks for it.
+  final bool _acceptOnCompletion;
   final ProjectService? _projectService;
   final String? _workspaceRoot;
   final String _currentDirectory;
@@ -286,7 +290,19 @@ class TaskExecutor {
     if (inFlight != null) return inFlight;
 
     late final Future<bool> future;
-    future = _pollOnceInner().whenComplete(() {
+    final gate = writer;
+    if (gate != null && !gate.isReady) return Future.value(false);
+    final poll = gate == null
+        ? _pollOnceInner()
+        : gate.admit(() async {
+            try {
+              return await _pollOnceInner();
+            } on StorageException catch (error) {
+              if (error is! StorageUnknownOutcomeException && gate.canDispatch) rethrow;
+              return false;
+            }
+          });
+    future = poll.whenComplete(() {
       if (identical(_inFlightPoll, future)) {
         _inFlightPoll = null;
       }
@@ -331,27 +347,6 @@ class TaskExecutor {
         if (_providerUnavailableTaskIds.add(task.id)) await _recordProviderUnavailable(task, error.message);
         continue;
       }
-      if (task.legacyRefusal == TaskLegacyRefusal.securityProfileUndeclared) {
-        await _failureHandler.markFailedOrRetry(
-          task,
-          errorSummary: retiredResearchTaskTypeMessage,
-          kind: TaskExecutionFailure(const RetiredTaskTypeException()),
-          retryable: false,
-        );
-        didWork = true;
-        continue;
-      }
-      if (task.legacyRefusal == TaskLegacyRefusal.worktreeUndeclared) {
-        await _failureHandler.markFailedOrRetry(
-          task,
-          errorSummary: retiredCodingWorktreeMessage,
-          kind: TaskExecutionFailure(const MissingWorktreeDeclarationException()),
-          retryable: false,
-        );
-        didWork = true;
-        continue;
-      }
-
       final disposition = await _prepareQueuedTask(task);
       if (disposition == _QueuedTaskDisposition.waiting) {
         continue;
@@ -662,11 +657,16 @@ class TaskExecutor {
           if (worktreeProject != null && taskProjectId(task) == null) defaultedProjectId = worktreeProject.id;
         }
         _taskFileGuard?.register(task.id, worktreeInfo.path);
-        task = (await _tasks.updateFields(
-          task.id,
-          worktreeJson: worktreeInfo.toJson(),
-          projectId: defaultedProjectId,
-        )).copyWith(workflowStepExecution: task.workflowStepExecution);
+        task =
+            (_tasks.effects != null && workflowWorktreeKey == null && task.worktreeJson == null
+                    ? (await _tasks.get(task.id))!
+                    : await _tasks.updateFields(
+                        task.id,
+                        expectedVersion: task.version,
+                        worktreeJson: worktreeInfo.toJson(),
+                        projectId: defaultedProjectId,
+                      ))
+                .copyWith(workflowStepExecution: task.workflowStepExecution);
       }
 
       final (path: executionDirectory, site: executionSite) = taskExecutionDirectory(
@@ -713,15 +713,10 @@ class TaskExecutor {
       }
 
       // Pre-turn budget check – fail-safe open policy.
-      final goalForBudget = task.goalId != null ? await _goals?.get(task.goalId!) : null;
-      final (budgetOutcome, budgetWarningMessage) = await _budgetPolicy.checkBudget(
-        task,
-        session.id,
-        goal: goalForBudget,
-      );
+      final (budgetOutcome, budgetWarningMessage) = await _budgetPolicy.checkBudget(task, session.id);
       if (budgetOutcome == BudgetOutcome.exceeded) return;
 
-      final pendingMessage = await _composePendingMessage(
+      final pendingMessage = _composePendingMessage(
         task,
         runnerPolicy: runnerPolicy,
         executionSite: executionSite,
@@ -838,11 +833,7 @@ class TaskExecutor {
         for (final artifact in artifacts) {
           await _eventRecorder?.recordArtifactCreated(task.id, name: artifact.name, kind: artifact.kind.name);
         }
-        final postStatus = await _transitionAfterCompletion(refreshedTask);
-        final onAutoAccept = _onAutoAccept;
-        if (onAutoAccept != null && postStatus == TaskStatus.review && !_isWorkflowOrchestrated(task)) {
-          await onAutoAccept(task.id);
-        }
+        await _settleCompletion(task);
         return;
       }
 
@@ -917,6 +908,12 @@ class TaskExecutor {
         promptScope: promptScope,
         provenance: provenance,
       );
+      await _tasks.requireExecutionAuthority(task);
+      final next = TaskConfigView(task, log: _log).postCompletionStatus;
+      // A provider answer cannot prove the checkout stayed untouched or the turn fit its budget.
+      final intent = {if (!_isReadOnlyTask(task) && tokenBudget == null) 'next': next.name};
+      final dispatch = await _tasks.effects?.claim(task, 'worker', turnId, intent: intent);
+      writer?.checkAdmission();
       executeTurn(session.id, turnId, turnMessages, source: 'task', agentName: 'task');
       final outcome = await waitForOutcome(session.id, turnId);
       await waitForExecutionSettled?.call(session.id, turnId);
@@ -965,6 +962,10 @@ class TaskExecutor {
           readOnlyProjectStatusBeforeTurn,
           projectDir: readOnlyProjectDir,
         );
+        final overBudget = tokenBudget != null && outcome.totalTokens > tokenBudget;
+        if (dispatch != null) {
+          await _tasks.effects!.confirm(dispatch, readOnlyMutationSummary != null || overBudget ? 'failed' : next.name);
+        }
         if (readOnlyMutationSummary != null) {
           _log.warning('Task ${task.id}: $readOnlyMutationSummary');
           await _failureHandler.markFailedOrRetry(
@@ -983,7 +984,7 @@ class TaskExecutor {
         for (final artifact in artifacts) {
           await _eventRecorder?.recordArtifactCreated(task.id, name: artifact.name, kind: artifact.kind.name);
         }
-        if (tokenBudget != null && outcome.totalTokens > tokenBudget) {
+        if (overBudget) {
           _log.warning('Task ${task.id} exceeded token budget ($tokenBudget < ${outcome.totalTokens}); marking failed');
           await _failureHandler.markFailedOrRetry(
             task,
@@ -993,34 +994,11 @@ class TaskExecutor {
           );
           return;
         }
-        final postStatus = await _transitionAfterCompletion(task);
-        final onAutoAccept = _onAutoAccept;
-        if (onAutoAccept != null && postStatus == TaskStatus.review) {
-          if (_isWorkflowOrchestrated(task)) {
-            _log.fine(
-              'Task ${task.id}: skipping task-level auto-accept because workflow git promotion '
-              'owns publish/merge for this task',
-            );
-            return;
-          }
-          _log.info('Auto-accepting completed task ${task.id} after review transition');
-          try {
-            await onAutoAccept(task.id);
-          } catch (error, stackTrace) {
-            _log.warning('Auto-accept failed for task ${task.id}: $error', error, stackTrace);
-            if (_isWorkflowOrchestrated(task)) {
-              await _failureHandler.markFailedOrRetry(
-                task,
-                errorSummary: _failureHandler.sanitizeErrorSummary(error.toString()),
-                kind: TaskExecutionFailure(error),
-                retryable: false,
-              );
-            }
-          }
-        }
+        await _settleCompletion(task);
         return;
       }
 
+      if (dispatch != null) await _tasks.effects!.confirm(dispatch, TaskStatus.failed.name);
       // Mid-turn loop detection (tool fingerprinting) sets loopDetection on outcome.
       if (outcome.loopDetection != null) {
         await _failLoopDetected(task, outcome.loopDetection!.message);
@@ -1034,6 +1012,10 @@ class TaskExecutor {
       );
       return;
     } catch (error, stackTrace) {
+      if ((await _tasks.effects?.pending(taskId: task.id))?.isNotEmpty ?? false) {
+        _log.warning('Task ${task.id} requires dispatch evidence before retry.');
+        return;
+      }
       if (error is GitNotFoundException || error is WorktreeException) {
         _log.warning('Worktree setup failed for task ${task.id}: $error');
       } else {

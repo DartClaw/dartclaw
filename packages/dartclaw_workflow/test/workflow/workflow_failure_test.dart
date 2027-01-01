@@ -14,7 +14,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowIterationBlockedHold,
         WorkflowIterationCancelled,
         WorkflowIterationFailure,
-        WorkflowLegacyIterationStateFailure,
         WorkflowModelDeclaredFailure,
         WorkflowOutputValidationFailure,
         WorkflowPromotionConflictFailure,
@@ -30,8 +29,8 @@ void main() {
   group('persisted iteration vocabulary', () {
     // One entry per shipped producer group named in the story: promotion
     // conflict and failure, the foreach aggregate's controller / settle-timeout
-    // / escalated / ordinary arms, the blocked and cancelled slots, and the
-    // resume break. Asserted as an exact set rather than by a negative match,
+    // / escalated / ordinary arms, and the blocked and cancelled slots.
+    // Asserted as an exact set rather than by a negative match,
     // so adding a variant without a producer — or dropping one — fails here.
     const expectedKinds = {
       'promotion-conflict',
@@ -42,7 +41,6 @@ void main() {
       'iteration-failure',
       'iteration-blocked',
       'iteration-cancelled',
-      'legacy-iteration-state',
     };
 
     final values = <WorkflowFailure>[
@@ -54,7 +52,6 @@ void main() {
       const WorkflowIterationFailure("Foreach child step 'implement' failed"),
       const WorkflowIterationBlockedHold('needs a human'),
       const WorkflowIterationCancelled('Cancelled: dispatch stall'),
-      const WorkflowLegacyIterationStateFailure('cannot resume'),
     ];
 
     test('every variant has a distinct discriminator and the set is exactly the shipped producers', () {
@@ -71,10 +68,10 @@ void main() {
       }
     });
 
-    test('an absent or unrecognised discriminator restores nothing, so the caller can fail the resume', () {
-      expect(workflowFailureFromPersisted(null, 'message'), isNull);
-      expect(workflowFailureFromPersisted('kind-from-a-later-release', 'message'), isNull);
-      expect(workflowFailureFromPersisted(42, 'message'), isNull);
+    test('an absent or unrecognised discriminator is refused, never restored as an ordinary failure', () {
+      expect(() => workflowFailureFromPersisted(null, 'message'), throwsFormatException);
+      expect(() => workflowFailureFromPersisted('kind-from-a-later-release', 'message'), throwsFormatException);
+      expect(() => workflowFailureFromPersisted(42, 'message'), throwsFormatException);
     });
 
     test('the message is payload, not identity: same kind with different text is a different value', () {

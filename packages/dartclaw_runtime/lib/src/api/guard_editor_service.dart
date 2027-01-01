@@ -8,31 +8,6 @@ import '../security/guard_builder.dart';
 const guardEditorFamilies = {'command', 'file', 'network'};
 final _guardEditorToolPolicyCascade = ToolPolicyCascade();
 
-final class GuardEditorResult {
-  final String guard;
-  final String field;
-  final List<Object?> entries;
-  final List<String> applied;
-  final List<String> pendingRestart;
-
-  const new({
-    required this.guard,
-    required this.field,
-    required this.entries,
-    required this.applied,
-    required this.pendingRestart,
-  });
-
-  Map<String, Object?> toJson() => {
-    'guard': guard,
-    'field': field,
-    'entries': entries,
-    'applied': applied,
-    'pendingRestart': pendingRestart,
-    'errors': const <Map<String, String>>[],
-  };
-}
-
 final class GuardEditorValidationException implements Exception {
   final List<String> errors;
 
@@ -70,14 +45,14 @@ final class GuardEditorService {
     };
   }
 
-  Future<GuardEditorResult> createEntry(String guard, String field, Object? value) async {
+  Future<void> createEntry(String guard, String field, Object? value) async {
     final normalized = _normalizeEntry(guard, field, value);
     final (:yaml, :entries) = _freshEntries(guard, field);
     entries.add(normalized);
     return _persist(guard: guard, field: field, entries: entries, candidateYaml: yaml);
   }
 
-  Future<GuardEditorResult> updateEntry(String guard, String field, int index, Object? value) async {
+  Future<void> updateEntry(String guard, String field, int index, Object? value) async {
     final normalized = _normalizeEntry(guard, field, value);
     final (:yaml, :entries) = _freshEntries(guard, field);
     _checkIndex(index, entries.length);
@@ -85,7 +60,7 @@ final class GuardEditorService {
     return _persist(guard: guard, field: field, entries: entries, candidateYaml: yaml);
   }
 
-  Future<GuardEditorResult> deleteEntry(String guard, String field, int index) async {
+  Future<void> deleteEntry(String guard, String field, int index) async {
     final (:yaml, :entries) = _freshEntries(guard, field);
     _checkIndex(index, entries.length);
     entries.removeAt(index);
@@ -147,7 +122,7 @@ final class GuardEditorService {
     );
   }
 
-  Future<GuardEditorResult> _persist({
+  Future<void> _persist({
     required String guard,
     required String field,
     required List<Object?> entries,
@@ -163,28 +138,16 @@ final class GuardEditorService {
 
     final path = 'guards.$guard.$field';
     await writer.updateFields({path: entries});
-    final applied = <String>[];
-    final pendingRestart = <String>[];
     final notifier = configNotifier;
     if (notifier == null) {
       writeRestartPending(dataDir, [path]);
-      pendingRestart.add(path);
     } else {
       try {
         notifier.reload(loadDartclawConfig(configPath: writer.configPath));
-        applied.add(path);
       } catch (_) {
         writeRestartPending(dataDir, [path]);
-        pendingRestart.add(path);
       }
     }
-    return GuardEditorResult(
-      guard: guard,
-      field: field,
-      entries: List<Object?>.unmodifiable(entries),
-      applied: applied,
-      pendingRestart: pendingRestart,
-    );
   }
 
   DartclawConfig _freshConfig() => loadDartclawConfig(configPath: writer.configPath);

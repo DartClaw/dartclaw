@@ -11,7 +11,6 @@ export 'package:dartclaw_core/dartclaw_core.dart'
         LoopIterationCompletedEvent,
         MapIterationCompletedEvent,
         MapStepCompletedEvent,
-        WorkflowSerializationEnactedEvent,
         MessageService,
         SessionService,
         ParallelGroupCompletedEvent,
@@ -58,8 +57,10 @@ export 'src/workflow/workflow_run.dart'
 export 'src/workflow/workflow_gate_feedback.dart' show workflowRunProjectId;
 export 'src/workflow/workflow_cleanup_policy.dart' show workflowCleanupEnabledForRun;
 export 'src/workflow/workflow_asset_source_resolver.dart' show WorkflowAssetSourceResolver;
-export 'src/workflow/workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource;
+export 'src/workflow/workflow_run_repository.dart'
+    show WorkflowRunRepository, WorkflowRunChangeSource, WorkflowRunSummary;
 export 'src/storage/database_workflow_run_repository.dart' show DatabaseWorkflowRunRepository;
+export 'src/storage/workflow_effects.dart' show WorkflowEffects, WorkflowEffect;
 export 'src/storage/file_workflow_run_repository.dart' show FileWorkflowRunRepository;
 
 export 'package:dartclaw_kernel/dartclaw_kernel.dart' show WorkflowStepExecutionRepository;
@@ -89,7 +90,6 @@ export 'src/workflow/schema_presets.dart'
         diffSummaryPreset,
         findingsCountPreset,
         gatingFindingsCountPreset,
-        improvementProposalsPreset,
         narrativeTextPreset,
         nonNegativeIntegerPreset,
         outputResolverFor,
@@ -141,6 +141,7 @@ export 'src/workflow/step_config_resolver.dart'
 export 'src/workflow/workflow_execution_surface_hold.dart' show WorkflowExecutionSurfaceHold, workflowApprovedCandidate;
 export 'src/workflow/workflow_output_contract.dart' show workflowExecutionSurfaceHoldKey, workflowFinalBranchKey;
 export 'src/workflow/workflow_context.dart' show WorkflowContext, unproducedKeysSystemPrefix;
+export 'src/workflow/workflow_context_persistence.dart' show WorkflowCheckpointOwnership;
 export 'src/workflow/workflow_definition_parser.dart' show WorkflowDefinitionParser;
 export 'src/workflow/workflow_definition_resolver.dart' show WorkflowDefinitionResolver;
 export 'src/workflow/workflow_definition_source.dart'
@@ -154,6 +155,7 @@ export 'src/workflow/workflow_definition_validator.dart'
     show WorkflowValidationError, WorkflowValidationErrorType, ValidationReport, WorkflowDefinitionValidator;
 export 'src/workflow/merge_resolve_attempt_artifact.dart' show MergeResolveAttemptArtifact;
 export 'src/workflow/workflow_executor.dart' show WorkflowExecutor;
+export 'src/workflow/workflow_git_lifecycle.dart' show workflowIntegrationBranch;
 export 'src/workflow/workflow_git_port.dart'
     show
         GitStatus,
@@ -179,12 +181,6 @@ export 'src/workflow/workflow_output_contract.dart'
         parseStepOutcomePayload,
         stepOutcomeRegExp;
 export 'src/workflow/follow_up_draft.dart' show WorkflowFollowUp, WorkflowFollowUpLabel, workflowFollowUp;
-export 'src/workflow/improvement_proposals.dart'
-    show
-        WorkflowRecordImprovementProposals,
-        definitionRecordsImprovementProposals,
-        workflowImprovementContextKey,
-        workflowImprovementReport;
 export 'src/workflow/workflow_registry.dart' show WorkflowExclusion, WorkflowRegistry;
 export 'src/workflow/bash_process_owner.dart' show BashProcessOwner;
 export 'src/workflow/workflow_failure.dart'
@@ -195,7 +191,6 @@ export 'src/workflow/workflow_failure.dart'
         WorkflowIterationBlockedHold,
         WorkflowIterationCancelled,
         WorkflowIterationFailure,
-        WorkflowLegacyIterationStateFailure,
         WorkflowModelDeclaredFailure,
         WorkflowOutputValidationFailure,
         WorkflowPromotionConflictFailure,

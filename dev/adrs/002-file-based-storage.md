@@ -1,7 +1,7 @@
 # ADR-002: File-Based Storage with Lightweight Search Index
 
 **Status:** Accepted. [ADR-073](073-server-storage-and-recovery.md) supersedes server session, message,
-cursor and KV storage in 0.32. File-backed memory and rebuildable search remain in force.
+cursor and KV storage in 0.33. File-backed memory and rebuildable search remain in force.
 **Date:** 2026-02-23 (accepted: 2026-02-27)
 **Deciders:** DartClaw team
 

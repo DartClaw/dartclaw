@@ -10,6 +10,49 @@ a managed service or a container remains an operator choice. The Homebrew formul
 recommended dependency and `dartclaw init` may start it once; DartClaw does not bundle, supervise, or upgrade the
 database server.
 
+## Fresh installation for 0.33
+
+Use a separate instance directory and database for 0.33. Keep the 0.31 binary, its instance files and its
+database together for rollback. There is no in-place conversion of the earlier installation.
+
+Let `dartclaw init --provision-database` provision a fresh server, or place the configuration in a fresh root,
+point it at a manually provisioned empty application schema, run `dartclaw doctor --fix`, then run `dartclaw init`
+again before starting the server. Both use the restricted
+runtime role to create the tables, indexes and single epoch-2 identity row in one transaction. For hybrid search,
+have the administrator install pgvector in `public` first. Lexical search needs plain PostgreSQL only.
+Fresh provisioning refuses an existing role or database before changing passwords or grants. Use a separate
+PostgreSQL service or create a distinct role and database manually. On an existing pair, rotate the password
+through PostgreSQL and update the named credential before repeating setup.
+
+### What each store holds
+
+| Store | Authoritative content |
+|---|---|
+| PostgreSQL | Durable sessions, routes, messages, queues, attempts, branch membership, conversation artifacts, attachment manifests and grants. Tasks, workflows, schedules, usage, thread bindings, webhook claims, turn recovery, server KV, facts and evidence also live here. |
+| `<data_dir>/.dartclaw-installation` | Owner-only identity paired with the database. Keep mode `0600` on POSIX. |
+| `<data_dir>/attachments/` | Original attachment bytes in UUID files. Include the volume’s hidden marker. Use `0700` for directories and `0600` for files on POSIX. |
+| Workspaces and project files | Owner and agent memory, wiki, inbox, behavior, identity markers, hidden manifests and journals, working trees, workflow definitions and file artifacts. |
+| Operator files | Configuration, credentials, project registry, pending schedule changes and protected audit logs. |
+
+Capture these stores together with the writer stopped. Restore the same installation at a common recovery point.
+The database and both markers identify the installation even if the host or connection credentials change.
+Conversations reopen without a `sessions/` tree or local KV. A search rebuild needs the original documents and
+eligible database records. Search hits cannot replace either source.
+
+Temporary conversation text and uploads stay in process memory and disappear at restart.
+Standalone workflow execution uses the separate `standalone/` checkpoint and files, even with no database URL.
+
+If the directory is offline or belongs to another installation, restore the matching volume before retrying an
+upload or opening a file. History and export can still list its metadata. Restore a missing or damaged file from
+the same backup. Recovery verifies interrupted writes and removals against their recorded IDs. An uncertain
+operation keeps its file reserved until the outcome can be proven. A branch or pending request can retain bytes
+after a conversation is cleared.
+
+If setup rolls back and the stores are still fresh, repeat explicit setup. If PostgreSQL committed before the file
+appeared, preserve both stores and restore a matching backup or initialize another fresh pair. A repeated setup
+refuses a missing or mismatched marker on a populated database. Stop the server before enforcing cleanup or
+rebuilding indexes. Status and cleanup previews can inspect a matching pair with a live writer.
+
 ## Install a Native Service
 
 Use an existing PostgreSQL 14+ installation when one is already available. Confirm the server, not only the client,
@@ -103,15 +146,16 @@ DARTCLAW_DATABASE_ADMIN_URL='postgresql://postgres:<admin-password>@127.0.0.1:54
   dartclaw init --non-interactive --provider claude --auth-claude oauth --model-claude sonnet
 ```
 
-Rerunning is safe. Existing objects are detected and kept, a `dartclaw` role with a stored connection is reused with
-its password unchanged, and objects created by a run that then fails are dropped again. `init` refuses, naming the
-object, when the role exists with elevated attributes or the database or schema belongs to another role. When the
-role exists but the instance has lost its stored connection, for example after deleting `~/.dartclaw`, `init`
-refuses rather than resetting the password silently; rerun with `--reset-database-password` to give the role a new
-password and store it.
+`--no-provision-database` records `database.url: ${DARTCLAW_DATABASE_URL}` for manual provisioning.
+Use `dartclaw init --no-provision-database --launch skip` in a fresh root. If you have already exported
+`DARTCLAW_DATABASE_URL`, setup checks that the application schema is empty before writing the configuration.
+While the variable is unset, setup connects to nothing and you can rerun it to change other settings.
+Set the runtime URL and run `dartclaw doctor --fix` to initialize the schema and installation marker. Then run
+`dartclaw init` again before starting the server. It finishes the setup with the workspace, `ONBOARDING.md` and the
+channel steps, and is refused while the server runs.
+Save the configuration as `dartclaw.yaml` directly in the instance root, or anywhere outside it under any name.
 
-`--no-provision-database` skips provisioning and writes `database.url: ${DARTCLAW_DATABASE_URL}` as before;
-`--provision-database` provisions even when a database reference is already configured. On Debian or Ubuntu the
+On Debian or Ubuntu the
 `postgres` superuser authenticates by peer only, and an EDB install on Windows uses a password: pass that
 administrator as `DARTCLAW_DATABASE_ADMIN_URL`, or provision manually. A managed service whose administrator
 cannot create roles or databases fails with SQLSTATE `42501`; provision it manually.
@@ -221,125 +265,170 @@ records.
 
 ## Initialize and Check Readiness
 
-Run `dartclaw init` to provision the database or record the connection reference as part of initial setup. It reports
-missing, unreachable, authentication, TLS-posture, version, permission, and schema failures separately. When it
-provisioned the database in that run, it also bootstraps the empty schema.
+Probe `GET /health` before routing work. HTTP 200 confirms the process answers.
+Check `storage.ready` for writer readiness. The probe skips daily usage so it can
+answer without waiting for SQL. If ownership is uncertain it still returns 200 with
+`"storage": {"ready": false, "reason": "ownership_unverified"}`. The public response omits connection details.
 
-After manual provisioning, bootstrap an empty current schema:
+Ordinary HTTP, MCP and webhook requests receive HTTP 503 with `Retry-After: 1` during recovery.
+Retry a refused webhook with the same delivery ID. Channel intake, job fires and external dispatch stop.
+An interrupted write can have an unknown outcome. Check its recorded result before considering a retry.
 
-```bash
-dartclaw doctor
-dartclaw doctor --fix
-dartclaw doctor
+DartClaw has ten minutes from detection to regain the lock, validate the installation, reconcile interrupted
+operations and confirm ownership. A competing writer, incompatible stores or deadline expiry ends the
+server with exit code 1. Stop or isolate any other host, check the database and matching instance backup,
+then restart once ownership is safe. See the [failure reference](#failure-reference).
+
+### Channel delivery evidence
+
+The server restores thread bindings and admitted event IDs from the database. Keep the matching
+workspace and attachment volume. If the agent acknowledged messages during a pause, verify access and send
+`/resume` in an authorized conversation. A different agent, development grant or Reader can disqualify an original.
+
+When a completed revision has no visible reply, check the operation before repeating any work. From a restricted
+operator connection, list the IDs, route fingerprints and dispatch revisions without reading conversation text.
+
+```sql
+SELECT id, target, phase, revision, receipt FROM channel_claims
+WHERE phase IN ('sending', 'uncertain', 'confirmed', 'rejected', 'unsent');
 ```
 
-`doctor --fix` uses the same `PostgresSchemaGate` as the runtime and may create DartClaw's objects only when the
-application namespace is empty. It never creates a server, database, role, or extension, never resets a populated
-schema, and never needs the administrator credential; only `init`'s provisioning step uses one. A compatible current schema is left unchanged; a partial,
-foreign, or incompatible schema refuses.
+A confirmed part has its own native receipt. A protocol refusal records a rejection. An unanswered request remains
+uncertain after writer recovery. Match the ID and target to independent receiver evidence. A timeout or missing
+acknowledgement cannot rule out a late post. Keep that operation blocked until its outcome is known. A proven
+unsent part needs evidence excluding late completion and fresh route checks before dispatch. Settlement itself
+never posts a message. The task status records the revision independently of these outcomes.
 
-For an existing 0.30 installation, [back up the database and canonical files](#back-up-and-restore), then start
-0.31 with `dartclaw serve`. Startup adds the nullable Dreaming run details and graph publication witness in one
-transaction and validates the resulting schema. Existing job runs and facts keep their values and permissions.
-If startup stops during the transition, retry it with the same database and data directory. A rolled-back attempt
-leaves the exact 0.30 schema. The next start applies the transition or opens the current schema. A schema missing
-just one of those columns is unsupported. Restore a compatible backup before retrying against that database.
-The offline `rebuild-index` command can apply this same upgrade. Back up before running it with the new binary.
-On an existing database, `doctor` (including `--fix`), `sessions cleanup` and offline `workflow status` only validate
-the schema when they open it. A missing, unvalidated or incorrectly targeted task foreign key, or a changed
-delete rule, blocks both upgrade and reopening. Restore an intact backup before retrying.
-Upgrade earlier databases with a 0.30.x build first, following that release's upgrade instructions.
+### Serving and offline commands
 
-The old Google Chat space history remains inspectable. New thread conversations start without that unassigned
-history. Existing bindings remain available within their ordinary access and expiry rules. Older work without an
-established origin remains inspectable and cannot be started or resumed. The index rebuild excludes automatic
-observations whose audience cannot be established. Their originals and previously approved records stay on disk.
+1. [Initialize once](#fresh-installation-for-033) with provisioning `init`, or with `doctor --fix` in a fresh root
+   followed by `init`.
+2. Run `dartclaw doctor` against the effective configuration. Check the database, schema and installation identity
+   before starting `dartclaw serve`. If verification fails, preserve the stores and restore a matching set.
+3. At startup and after loss of ownership, the writer locks its PostgreSQL session, checks the version, schema
+   and installation, reconciles interrupted operations and checks the lock again. Wait for readiness before
+   routing traffic. An unresolved send blocks conflicting sends even once unrelated work resumes.
 
-Help, version, init, configuration validation, and other database-independent commands remain available when
-PostgreSQL is absent. Database-backed commands fail closed without a SQLite fallback. Stop the server before running
-one-shot database clients such as `dartclaw rebuild-index` or `dartclaw sessions cleanup`.
+`dartclaw status`, `dartclaw doctor` and `dartclaw sessions cleanup --dry-run` inspect storage read-only.
+Stop the server before enforcing cleanup or running `dartclaw rebuild-index`. Both require the serving writer lock.
+`dartclaw-workflow rebuild-index` follows exactly the same server maintenance rules. Standalone workflow runs and
+their status checks use the local checkpoint.
 
 ## Search and Language
 
 `search.backend: lexical` uses PostgreSQL full-text search for memory, conversations, and knowledge-graph facts. It
 requires no vector extension, model download, or embedding call. `database.fts_language` selects one PostgreSQL text
-search configuration for the deployment. After changing it, restart and run `dartclaw rebuild-index` so stored memory
-and conversation projections use the new language.
+search configuration for the deployment. After changing it, stop DartClaw, run `dartclaw rebuild-index`, then restart the server
+so stored memory, conversation and evidence projections use the new language.
 
 `search.backend: hybrid` extends those lexical results with pgvector and the selected embedding provider. It does not
 replace lexical search. See [Search & Memory](search.md) for provider configuration and recovery behavior.
 
 ## Back Up and Restore
 
-The PostgreSQL database and canonical files are separate authorities and must be preserved separately.
-Stop DartClaw before capturing both so the database and file archive describe one stopped state. Set `instance_dir`
-to the effective `data_dir` from your config if it differs from the default shown here.
-These commands expect `DARTCLAW_DATABASE_URL` to point at the configured database. If the runtime uses
-`database.credential`, set it to an equivalent libpq URL for these commands.
+### Capture one stopped state
+
+1. Drain ingress, schedulers, imports, deployment hooks and administrative writers. Stop the service and every
+   maintenance process, disable automatic restarts and freeze external writers to the protected roots. Account
+   for in-flight work with receiver records. Keep an independent record of operation IDs, destinations, receipts,
+   manual schedule fires, deletions and revocations from capture through exclusion of the old host.
+2. Run `dartclaw status --offline --restore` against the effective configuration. Save its installation and
+   attachment checks, workspace identities, revisions and fingerprints and outstanding IDs in protected operator
+   storage. Inspect outstanding work with [the CLI](cli-operations.md#operator-recovery). Record one recovery ID,
+   timestamp, build, database identity and the inventory of matching roots. Include owner and named-agent homes,
+   retired homes with retained state, hidden identity markers, canonical memory, private approval journals,
+   witnesses and inverse data. Include wiki pages, inbox inputs, custom definitions, artifacts, repositories
+   including unpushed work, and each external root or mounted volume. A successful Git push covers only the
+   objects reachable from the pushed refs.
+3. Set `instance_dir` to the effective `data_dir`. Use a protected libpq service or password file. The examples
+   use a service called `dartclaw-backup` pointing at the selected database. Keep passwords out of command history.
+   The database holds durable originals, grants, application KV, claims, pending work, accounting and receipts.
+   Capture the matching files and database before allowing another write. For a same-version restore,
+   use `pg_dump` and `pg_restore` from that PostgreSQL major. Check both tools with `--version`.
+   A newer restore client can emit setup statements the destination refuses before loading any rows.
 
 ```bash
+umask 077
 instance_dir="${DARTCLAW_HOME:-$HOME/.dartclaw}"
-pg_dump --format=custom --file=dartclaw.dump "$DARTCLAW_DATABASE_URL"
-backup_entries=(dartclaw.yaml workspace sessions)
-for optional in agents projects.json thread-bindings.json credentials kv.json; do
+pg_dump --format=custom --file=dartclaw.dump 'service=dartclaw-backup'
+backup_entries=(dartclaw.yaml .dartclaw-installation attachments workspace)
+for optional in agents projects.json logs credentials pending-schedule-changes.json workflows tasks gateway_token; do
   if [ -e "$instance_dir/$optional" ]; then backup_entries+=("$optional"); fi
 done
 tar -C "$instance_dir" -czf dartclaw-files.tar.gz "${backup_entries[@]}"
+pg_restore --list dartclaw.dump > database-inventory.txt
+tar -tzf dartclaw-files.tar.gz > file-inventory.txt
 ```
 
-The optional `agents/` directory holds managed identity markers, agent behavior, and eligible personal memory. Treat
-the credential archive as sensitive. Audit and usage logs are optional retention targets; `turn_state.json` and
-webhook deduplication state are instance-local. Derived lexical and vector rows can be rebuilt and do not replace the
-canonical memory and session files. Keep each workspace’s hidden `.dartclaw-memory-corpus.json` with its private
-review receipts. Keep `kv.json` to preserve daily usage totals and warning state. Restore `sessions/.session_keys.json`
-with its matching session directories. A corrupt register blocks keyed writes and session deletion.
+Include the effective configuration, credential references and their protected backing stores, all job and
+one-shot definitions and `pending-schedule-changes.json`. Include audit partitions and the residual copies
+identified in [retention inventory](configuration.md#retention-inventory). Stop standalone workers and include their checkpoints if in use.
+Archive external paths and link targets separately, retaining permissions. Verify digests independently,
+restore a trial copy, and compare its protected inventory and denied reads before marking the copy usable.
+Keep the prior binary with its matching database, markers, attachments, configuration and roots.
 
-Restore into an empty compatible deployment while DartClaw is stopped:
+### Restore in isolation
+
+1. Exclude the former host at the database, shared mounts, network and receiver credentials. Disable delivery,
+   schedules, webhooks, imports and agent intake on the replacement. Keep service management stopped. Restore the
+   same binary and configuration into a separate empty environment with a compatible PostgreSQL database owned
+   by the application role. Point the libpq service `dartclaw-restore` at that empty target. Restore hidden files,
+   mounts and external roots at their original bindings before starting a process. Include the protected `logs/`
+   directory even when empty. Without it `doctor` reports a missing layout. If logs are mounted separately,
+   restore the mount and verify its ownership and permissions before continuing. A task may record an
+   absolute artifact path. Open a retained artifact from its task to verify that the binding resolves.
 
 ```bash
+umask 077
 instance_dir="${DARTCLAW_HOME:-$HOME/.dartclaw}"
-pg_restore --clean --if-exists --dbname="$DARTCLAW_DATABASE_URL" dartclaw.dump
 mkdir -p "$instance_dir"
 tar -C "$instance_dir" -xzf dartclaw-files.tar.gz
-dartclaw doctor
-dartclaw rebuild-index
+pg_restore --exit-on-error --no-owner --dbname='service=dartclaw-restore' dartclaw.dump
+dartclaw status --offline --restore
 ```
 
-Set `instance_dir` to the intended effective `data_dir` on the restore host. Restore into an empty instance directory;
-the relative archive layout keeps managed agent homes under that directory even when its absolute path changes. Retained
-sessions can still carry the old absolute workspace binding; create a new conversation for work in a relocated managed
-home. Verify both the database and canonical-file restore before serving traffic.
+2. Compare the report and independent hashes with capture. Check the protected `.dartclaw-installation`
+   in both roots against the original identity. Check the original workspace journals, manifests and
+   `agents/<id>/identity.json` before allowing scaffolding. Compare file hashes, session IDs, lifetimes,
+   grants, current keys, attempts, membership on branches, turns and receipts with independent evidence.
+   An absent home, mismatched fingerprint, damaged payload or unverified interval keeps the replacement
+   isolated. Restore the matching protected copy and repeat the check. Never run setup to fill gaps.
+3. Before **first serve**, compare every queued, claimed and uncertain ID with external effects through
+   the time of exclusion. The restored queue alone cannot establish that an action was unsent. Use
+   `dartclaw status --offline --operation 'schedule:<id>'` and the [offline hold](cli-operations.md#operator-recovery)
+   for each possibly sent schedule or workflow intent. Verify each hold again by ID. Keep the installation
+   offline if coverage is incomplete. An early manual fire can leave no row in the snapshot. Check even
+   future one-shot entries against the independent record. Remove a spent entry from restored configuration
+   before timers start only when both the job ID and exact definition match. Preserve later edits and keep
+   parked proposals pending approval. Hold uncertain work and its conflicts until independent evidence
+   settles that effect at its original revision.
+4. Replay post-capture erasures and access changes through the original owners. Match installation, stable
+   target, lifetime and revision or digest first. [Withdraw Slack evidence](slack.md#correct-or-withdraw-slack-evidence)
+   using the saved pre-withdrawal digest.
+   Run `dartclaw evidence <locator> --expect <digest> --withdraw`, then repeat with `--purge` and that same digest
+   when expiry authorizes removal.
+   For session removal use the original session deletion path against the isolated host, then
+   [`dartclaw sessions cleanup --enforce`](cli-reference.md#sessions-cleanup) with the server stopped. Restore current grants and membership
+   without revoked entries. Check the denied identity by ID, search, attachment and export, plus a permitted
+   control. Apply the same restrictions to remaining copies. If the interval from capture through exclusion
+   or any decision lacks independent proof, leave the affected stores isolated.
+5. Rebuild derived search from verified originals with `dartclaw rebuild-index`. Start in isolation with
+   deliveries disabled. Verify liveness and storage readiness independently, compare the recovery inventory
+   and check protected access, holds and sender counts before reconnecting channels, timers and users.
+   Keep the evidence for the deployment walkthrough and compare measured loss and downtime to approved limits.
+
+### Decide whether to roll back
+
+Before the first new application write, stop and exclude the replacement, then reopen the preserved binary
+with its matching roots and database only after checking the same access and delivery evidence. After any
+new application write, freeze both states. Compare operation IDs, revisions, acknowledgements, external effects,
+deletions and access changes. Reconcile independently confirmed outcomes through each owner before choosing one
+state to reopen. Never run the old binary over the newer stores.
 
 ## Upgrade from a SQLite Installation
 
-DartClaw 0.26.x and earlier kept their records in SQLite. Moving to PostgreSQL is a fresh start: tasks, turns,
-workflow runs, knowledge-graph facts and the other database records do not move, while the canonical files do.
-
-1. Stop the old DartClaw process and keep it stopped.
-2. Back up `sessions/`, `workspace/`, configuration, projects, credentials, any retained `agents/` homes, and logs you
-   need. Keep the old binary and `dartclaw.db` with them until the new deployment is accepted.
-3. To keep the knowledge-graph facts for reference, export them while the old store is still in place. Nothing imports
-   this file back:
-
-   ```bash
-   sqlite3 -header -csv "/path/to/old/data_dir/dartclaw.db" 'SELECT * FROM kg_facts;' > kg_facts.csv
-   ```
-
-4. Install and provision PostgreSQL, add exactly one `database.url` or `database.credential` to the existing config,
-   and remove any `database.backend: sqlite` setting. Keep the same effective `data_dir` and config path, then run
-   `dartclaw doctor --fix` with the new binary to bootstrap the empty schema.
-5. For configured named agents, DartClaw creates new managed homes under `agents/<id>/workspace`; it does not copy the
-   owner's files or memory into them. If selected content should move, run `dartclaw init --launch skip` against the
-   updated config to prepare marked homes, review any config edits, then copy only the selected files while stopped.
-   Do not copy an `identity.json` marker. See [Workspace](workspace.md#owner-and-named-agent-workspaces).
-6. Run `dartclaw doctor`, then `dartclaw rebuild-index`, which rebuilds the lexical and vector indexes from the
-   preserved canonical files.
-7. Start DartClaw, run a smoke check, and take a new PostgreSQL-plus-files backup before retiring the old
-   installation. Retained conversations with an obsolete workspace binding remain readable but need a new
-   conversation for further work in a managed home.
-
-Rolling back to the old binary, configuration and `dartclaw.db` is safe only before PostgreSQL accepts new writes;
-there is no reverse conversion.
+Keep the legacy binary, database and files together. For 0.33, [create a separate installation](#fresh-installation-for-033).
+Earlier records and session files have no import path.
 
 ## Failure Reference
 
@@ -347,13 +436,13 @@ there is no reverse conversion.
 |---|---|
 | Connection reference is missing | Rerun `dartclaw init --provision-database`, or add exactly one `database.url` or `database.credential`; database-independent commands remain available |
 | `init` finds no local PostgreSQL socket | Start the server, set `PGHOST`/`PGPORT`, or set `DARTCLAW_DATABASE_ADMIN_URL` |
-| `init` reports role `dartclaw` already exists without a stored connection | Rerun with `--reset-database-password`, or store the existing URL with `dartclaw secrets set dartclaw-postgres --type api-key` |
+| Provisioning finds an existing role or database | Preserve the existing installation. Use a new database and role for a fresh installation. |
 | `init` reports SQLSTATE `42501` | The administrator may not create roles or databases; use a superuser connection or provision manually |
 | PostgreSQL is unreachable | Restore the native service, network, DNS, or credentials, then rerun `dartclaw doctor` |
 | Runtime role is a superuser | Re-provision a restricted login; the warning does not grant permission to use an administrator credential at runtime |
 | Runtime role lacks schema permissions | Make it owner of its application schema; do not grant superuser, role-creation, database-creation, or extension-creation rights |
 | Server is older than PostgreSQL 14 | Upgrade the server/cluster before using DartClaw |
-| Schema compatibility is refused | Preserve a backup, then use an empty current schema or restore a backup made by the same schema epoch |
+| Installation verification fails | Preserve the database and files. Restore a matching set or initialize a separate fresh installation. |
 | A second server reports the advisory lock is held | Stop the competing process or use a separate database |
 | Hybrid reports pgvector unavailable | Have an administrator install `vector` in `public`; lexical mode does not require it |
 | Vector recovery remains incomplete | Repair the embedding provider, stop DartClaw, and rerun `dartclaw rebuild-index`; lexical search remains available |

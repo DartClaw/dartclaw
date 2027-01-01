@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../channel/channel_claims.dart';
 import 'atomic_write.dart';
 
 const _ttl = Duration(days: 7);
@@ -34,6 +35,19 @@ WebhookDeliveryStore openWebhookDeliveryStore(String path, {DateTime Function()?
 /// File-backed idempotency store for GitHub webhook delivery IDs.
 class WebhookDeliveryStore {
   new(this.directory, {DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  /// Repository identity applies only to triggers with no resolved project.
+  static bool sameReview(Map<String, String> inputs, String number, {String? projectId, required String repo}) =>
+      inputs['PR_NUMBER'] == number && (projectId == null ? inputs['REPO'] == repo : inputs['PROJECT'] == projectId);
+
+  static String _key(String delivery) => 'github:$delivery';
+
+  /// Returns the original run id, including after the PR has been reopened.
+  static Future<String?> runFor(ChannelClaims owner, String delivery) => owner.accepted(_key(delivery));
+
+  /// Register this delivery in the run insert transaction.
+  static Future<void> commitRun(ChannelClaims owner, String delivery, String run) =>
+      owner.admit(_key(delivery), 'github', run);
 
   final Directory directory;
   final DateTime Function() _now;

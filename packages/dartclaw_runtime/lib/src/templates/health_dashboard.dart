@@ -64,17 +64,7 @@ String healthDashboardTemplate({
 
   // Uptime and session count live in the KPI row above; the service cards carry
   // only the facts that row cannot express.
-  final cardDefs = <Map<String, dynamic>>[
-    {
-      'title': 'Storage',
-      'variant': 'success',
-      'badgeText': 'ok',
-      'rows': <Map<String, dynamic>>[
-        {'label': 'Database', 'value': 'PostgreSQL', 'valueClass': ''},
-        {'label': 'Sessions', 'value': 'NDJSON files', 'valueClass': ''},
-      ],
-    },
-  ];
+  final cardDefs = <Map<String, dynamic>>[];
 
   if (pubsubHealth != null) {
     final pubsubStatus = pubsubHealth['status'] as String? ?? 'disabled';
@@ -151,6 +141,7 @@ String healthDashboardTemplate({
     'version': version,
     'workerState': workerState,
     'workerValueClass': workerValueClass,
+    'hasServiceCards': cardDefs.isNotEmpty,
     'cardsHtml': cardsHtml,
     'metricsHtml': metricsHtml,
     'auditSection': auditSection,

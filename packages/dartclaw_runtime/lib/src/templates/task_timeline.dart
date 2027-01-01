@@ -140,9 +140,6 @@ Map<String, dynamic> _buildEventViewModel(TaskEvent event) {
     case TaskEventKind.structuredOutputFinalizerUsed:
       label = 'Structured finalization envelope';
       detail = truncate(details['outputKey']?.toString() ?? '(output)', 60);
-    case TaskEventKind.structuredOutputInlineUsed:
-      label = 'Structured output used inline';
-      detail = truncate(details['outputKey']?.toString() ?? '(output)', 60);
     case TaskEventKind.structuredOutputFallbackUsed:
       label = 'Structured output fallback';
       detail = _structuredOutputFailureDetail(details);

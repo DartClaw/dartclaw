@@ -155,7 +155,7 @@ void main() {
   test('recalls the approved value then the restored value in fresh chats', () async {
     final fixture = await ReviewFixture.open();
     final launch = (await fixture.corpus.readCorpus()).topics.single.entries.single;
-    await MemoryFileService(baseDir: fixture.corpus.workspaceDir, corpusService: fixture.corpus).appendDailyLog(
+    await MemoryFileService(corpusService: fixture.corpus).appendDailyLog(
       'Monday was proposed earlier',
       source: MemorySourceRef(
         originKind: MemoryOriginKind.dailyLog,
@@ -297,7 +297,6 @@ Future<_HybridFixture> _openHybrid(ReviewFixture fixture, InMemoryFullTextIndex 
     ),
     eventBus: eventBus,
     taskBackendFactory: (_) async => backend,
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         table == PostgresFtsTable.memoryChunks ? memoryIndex : InMemoryFullTextIndex(),
     embeddingProviderFactory: () => const CallbackEmbeddingProvider(),
@@ -362,7 +361,6 @@ final class _RecallRuntime {
           return worker;
         }),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       resolvedAssets: ResolvedAssets.fromSourceTree(

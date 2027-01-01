@@ -8,16 +8,24 @@ import 'package:dartclaw_cli/src/commands/workflow/workflow_run_command.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_show_command.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
-    show DartclawRuntime, DartclawRuntimeExecutionStack, ExitFn, WriteLine, dartclawVersion;
-import 'package:dartclaw_runtime/src/runtime/standalone_execution_lease.dart';
+    show
+        DartclawRuntime,
+        DartclawRuntimeExecutionStack,
+        ExitFn,
+        StandaloneExecutionLease,
+        StandaloneExecutionOwner,
+        WriteLine,
+        dartclawVersion;
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
+        FileWorkflowRunRepository,
         MergeResolveConfig,
         WorkflowDefinition,
         WorkflowDefinitionParser,
         WorkflowGitStrategy,
+        WorkflowRun,
         WorkflowStep,
         WorkflowTaskType;
 import 'package:dartclaw_workflow/testing.dart';
@@ -99,25 +107,13 @@ WorkflowRunCommand _standaloneCommand({
   Map<String, String>? environment,
   FakeProviderAuthPreflight? providerAuthPreflight,
   FakeSkillIntrospector? skillIntrospector,
-  InMemoryWorkflowRunRepository? runs,
   ExitFn exitFn = fakeExit,
 }) {
-  final tasks = InMemoryTaskRepository();
-  runs ??= InMemoryWorkflowRunRepository();
-  final agentExecutions = InMemoryAgentExecutionRepository();
-  final stepExecutions = InMemoryWorkflowStepExecutionRepository();
   return WorkflowRunCommand(
     config: config,
     reachabilityProbe: reachabilityProbe ?? (_) async => false,
     environment: environment,
     harnessFactory: harnessFactory ?? _harnessFactoryFor(() => FakeAgentHarness()),
-    taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
-    taskRepositoryFactory: (_) => tasks,
-    workflowRunRepositoryFactory: (_) => runs!,
-    agentExecutionRepositoryFactory: (_) => agentExecutions,
-    workflowStepExecutionRepositoryFactory: (_) => stepExecutions,
-    executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
     stdoutLine: stdoutLine ?? stdoutOutput?.add ?? (_) {},
     stderrLine: stderrOutput?.add ?? (_) {},
     exitFn: exitFn,
@@ -128,6 +124,16 @@ WorkflowRunCommand _standaloneCommand({
 
 Never _unexpectedRuntimeExit(int code) {
   throw StateError('Unexpected exit($code) during standalone runtime composition');
+}
+
+Future<List<WorkflowRun>> storedRuns(DartclawConfig config) async {
+  if (!File(config.standaloneExecutionPath).existsSync()) return const [];
+  final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+  try {
+    return await FileWorkflowRunRepository(store).list();
+  } finally {
+    await store.close();
+  }
 }
 
 void main() {
@@ -203,10 +209,10 @@ steps:
       'a second standalone run reports the active owner and exits 1',
       () async {
         final holder = await StandaloneLeaseHolder.start(config.standaloneDir, runId: 'active-run');
-        final runs = InMemoryWorkflowRunRepository();
+
         final output = <String>[];
         final errors = <String>[];
-        final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors, runs: runs);
+        final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors);
         final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
         await expectLater(
@@ -217,7 +223,7 @@ steps:
         expect(output, isEmpty);
         expect(errors, hasLength(1));
         expect(errors.single, contains('process ${holder.pid} owns run active-run'));
-        expect(await runs.list(), isEmpty);
+        expect(await storedRuns(config), isEmpty);
         await holder.release();
       },
       tags: 'slow',
@@ -235,10 +241,10 @@ steps:
     prompt: Inspect the repository.
 ''');
       final owners = <StandaloneExecutionOwner?>[];
-      final runs = InMemoryWorkflowRunRepository();
+
       final command = _standaloneCommand(
         config: config,
-        runs: runs,
+
         harnessFactory: _harnessFactoryFor(
           () => _AutoCompletingHarness(
             beforeCompletion: () async => owners.add(await StandaloneExecutionLease.probe(config.standaloneDir)),
@@ -252,7 +258,7 @@ steps:
         throwsA(isA<FakeExit>().having((error) => error.code, 'code', 0)),
       );
 
-      final run = (await runs.list()).single;
+      final run = (await storedRuns(config)).single;
       expect(owners.map((owner) => (owner?.pid, owner?.runId)), [(pid, run.id)]);
       expect(await StandaloneExecutionLease.probe(config.standaloneDir), isNull);
     });
@@ -490,8 +496,7 @@ steps:
     });
 
     test('run origin: a standalone run stores surface cli with no channel fields', () async {
-      final runs = InMemoryWorkflowRunRepository();
-      final command = _standaloneCommand(config: config, runs: runs);
+      final command = _standaloneCommand(config: config);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       await expectLater(
@@ -499,7 +504,7 @@ steps:
         throwsA(isA<FakeExit>().having((e) => e.code, 'code', 0)),
       );
 
-      final stored = await runs.list();
+      final stored = await storedRuns(config);
       expect(stored.single.origin.toJson(), {
         'surface': 'cli',
         'channelType': null,
@@ -513,19 +518,18 @@ steps:
 
     test('standalone run with no config exits with init workflow guidance', () async {
       final output = <String>[];
-      final command = WorkflowRunCommand(environment: {'HOME': tempDir.path}, stderrLine: output.add, exitFn: fakeExit);
+      final command = WorkflowRunCommand(
+        environment: {'HOME': tempDir.path},
+        stderrLine: output.add,
+        exitFn: fakeExit,
+        currentDirectory: tempDir.path,
+      );
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
-      final savedCwd = Directory.current;
 
-      try {
-        Directory.current = tempDir;
-        await expectLater(
-          () => runner.run(['run', 'code-review', '--standalone']),
-          throwsA(isA<FakeExit>().having((e) => e.code, 'code', 1)),
-        );
-      } finally {
-        Directory.current = savedCwd;
-      }
+      await expectLater(
+        () => runner.run(['run', 'code-review', '--standalone']),
+        throwsA(isA<FakeExit>().having((e) => e.code, 'code', 1)),
+      );
 
       expect(output.single, contains('No config found at ${p.join(tempDir.path, '.dartclaw', 'dartclaw.yaml')}'));
       expect(output.single, contains('dartclaw init --workflow'));
@@ -722,10 +726,9 @@ steps:
         [('project', 'alpha')],
       );
 
-      final runs = InMemoryWorkflowRunRepository();
       final output = <String>[];
       final errors = <String>[];
-      final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors, runs: runs);
+      final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors);
       final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
       // The started run then stops at its skill check: no AndThen skill is installed here.
@@ -736,7 +739,7 @@ steps:
 
       expect(errors, isEmpty);
       expect(output.first, startsWith('[workflow] Starting: code-review '));
-      final run = (await runs.list()).single;
+      final run = (await storedRuns(config)).single;
       expect(run.definitionName, 'code-review');
       expect(run.variablesJson['PROJECT'], 'alpha');
       expect(run.definitionJson, WorkflowDefinitionParser().parse(startingPoint.readAsStringSync()).toJson());
@@ -767,10 +770,9 @@ steps:
               'count 1. Re-run with --allow-dirty-localpath to override.',
         ),
       ]) {
-        final runs = InMemoryWorkflowRunRepository();
         final output = <String>[];
         final errors = <String>[];
-        final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors, runs: runs);
+        final command = _standaloneCommand(config: config, stdoutOutput: output, stderrOutput: errors);
         final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
 
         await expectLater(
@@ -780,7 +782,7 @@ steps:
 
         expect(errors, [message]);
         expect(output, isEmpty);
-        expect(await runs.list(), isEmpty);
+        expect(await storedRuns(config), isEmpty);
       }
     });
 
@@ -844,16 +846,11 @@ steps:
           definitions: {'alpha': ProjectDefinition(id: 'alpha', localPath: alphaDir.path)},
         ),
       );
-      final runs = InMemoryWorkflowRunRepository();
+
       final preflight = FakeProviderAuthPreflight();
       Future<List<String>> refusedRun(String name) async {
         final errors = <String>[];
-        final command = _standaloneCommand(
-          config: config,
-          stderrOutput: errors,
-          runs: runs,
-          providerAuthPreflight: preflight,
-        );
+        final command = _standaloneCommand(config: config, stderrOutput: errors, providerAuthPreflight: preflight);
         final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(command);
         await expectLater(
           () => runner.run(['run', name, '--standalone', '--project', 'alpha']),
@@ -868,7 +865,7 @@ steps:
       expect(unknown, contains('Unknown workflow: nope'));
       expect(unknown, contains(allOf(startsWith('Available: '), contains('ci-demo'), contains('implement-plan'))));
 
-      expect(await runs.list(), isEmpty);
+      expect(await storedRuns(config), isEmpty);
       expect(preflight.probed, isEmpty);
       final leaseFile = File(p.join(config.standaloneDir, 'execution.owner.lock'));
       expect(leaseFile.existsSync(), isFalse, reason: 'no execution lease was taken');
@@ -916,7 +913,6 @@ steps:
         config,
         dataDir: config.server.dataDir,
         harnessFactory: factory,
-        taskBackendFactory: (_) async => openPreparedTaskBackend(),
         stderrLine: (_) {},
         exitFn: _unexpectedRuntimeExit,
       );
@@ -952,7 +948,6 @@ steps:
         config,
         dataDir: config.server.dataDir,
         harnessFactory: factory,
-        taskBackendFactory: (_) async => openPreparedTaskBackend(),
         stderrLine: (_) {},
         exitFn: _unexpectedRuntimeExit,
       );
@@ -967,10 +962,7 @@ steps:
     });
 
     group('that names no project', () {
-      late InMemoryWorkflowRunRepository runs;
-
       setUp(() {
-        runs = InMemoryWorkflowRunRepository();
         for (final id in ['alpha', 'beta']) {
           final repository = Directory(p.join(tempDir.path, 'repos', id))..createSync(recursive: true);
           for (final args in [
@@ -1031,7 +1023,7 @@ steps:
           final errors = <String>[];
           final shown = <String>[];
           final runner = CommandRunner<void>('dartclaw', 'test')
-            ..addCommand(_standaloneCommand(config: config, runs: runs, stderrOutput: errors))
+            ..addCommand(_standaloneCommand(config: config, stderrOutput: errors))
             ..addCommand(
               WorkflowShowCommand(
                 config: config,
@@ -1051,7 +1043,7 @@ steps:
             await runner.run(['show', 'where', '--standalone', '--resolved', '--json']);
           });
 
-          final run = (await runs.list()).single;
+          final run = (await storedRuns(config)).single;
           expect((run.definitionJson['description'], run.variablesJson['PROJECT']), (owner, project));
           final preview = WorkflowDefinitionParser().parse((jsonDecode(shown.single) as Map)['yaml'] as String);
           expect((preview.description, preview.steps.single.prompts!.single), (owner, 'echo $project'));
@@ -1180,6 +1172,24 @@ steps:
 
       expect(requiredWorkflowProviders(definition, config), {'codex'});
     });
+
+    for (final (name, roleConfig, expected) in [
+      ('the agent provider', const DartclawConfig(agent: AgentConfig(provider: 'codex')), {'codex'}),
+      ('Claude when nothing is configured', const DartclawConfig.defaults(), {'claude'}),
+    ]) {
+      test('provider derivation gives an unset workflow role $name', () {
+        final definition = WorkflowDefinition(
+          name: 'roles',
+          description: 'Role aliases only',
+          steps: const [
+            WorkflowStep(id: 'build', name: 'Build', provider: '@executor', model: '@executor', prompts: ['Build']),
+            WorkflowStep(id: 'review', name: 'Review', provider: '@reviewer', model: '@reviewer', prompts: ['Review']),
+          ],
+        );
+
+        expect(requiredWorkflowProviders(definition, roleConfig), expected);
+      });
+    }
 
     test('provider derivation returns no providers for a deterministic workflow', () {
       final definition = WorkflowDefinition(

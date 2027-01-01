@@ -304,7 +304,7 @@ read-only (`cat`, `grep`, `find`, `test`, `pwd`, read-only `git` subcommands, an
 allowlist does not name is blocked, as is any command carrying a redirect, command substitution, environment
 assignment prefix, or `sudo`, any unterminated quote, and any shell input the guard cannot read as a command
 string. Quoting is resolved the way a shell resolves it, so `grep 'a|b'` is one command while `echo \" > f \"`
-is a redirect.
+is a redirect. The proof reads POSIX syntax, so a read-only session blocks every Claude `PowerShell` command.
 
 A command is on the list only if no invocation of it is *intended* to write a file or run another program. That
 excludes `awk` and `sed` (they execute shell commands from their program text), `rg` (`--pre` runs a command),
@@ -358,17 +358,7 @@ How it behaves:
 - **Activation is explicit.** A save response separates what became active immediately (hot-reloaded) from what is **pending restart**, and the UI surfaces the distinction so you know when a restart is still required.
 - **Admin-gated (fail closed).** Add, edit, delete, and test actions require admin access, enforced server-side. With gateway auth enabled every authenticated session has admin access and unauthenticated requests never reach these routes; with `gateway.auth_mode: none` the local instance acts as the single admin. Requests without admin context are rejected.
 
-Changes persist to the same YAML-backed config (`guards:` block above) that the file-based workflow uses — the editor is a safer authoring front end, not a separate store. Equivalent JSON endpoints back the UI for scripted use:
-
-| Endpoint | Purpose |
-|----------|---------|
-| `GET /api/config/guards` | Editable extension state plus read-only built-in summary and pending-restart status |
-| `POST /api/config/guards/<guard>/<field>` | Append an extension entry |
-| `PUT /api/config/guards/<guard>/<field>/<index>` | Replace an entry |
-| `DELETE /api/config/guards/<guard>/<field>/<index>` | Remove an entry |
-| `POST /api/config/guards/test` | Evaluate a sample input through real guard semantics |
-
-Mutation and test endpoints return `403` for requests without admin access.
+Changes persist to the same YAML-backed config (`guards:` block above) that the file-based workflow uses — the editor is a safer authoring front end, not a separate store. `POST /api/config/guards/test` evaluates a sample input through the same guard semantics for scripted use and returns `403` without admin access.
 
 ## Container Isolation
 
@@ -420,7 +410,7 @@ with:
 - Capability drops (`--cap-drop ALL`)
 - Read-only root filesystem
 - Host-mediated egress over framed `docker exec` pipes for `provider`, granted `mcp` tools and `registry` for `workspace` only. The container holds no credential.
-- Mount allowlist for workspace files. The data directory as a whole, with its credentials, logs, sessions and gateway
+- Mount allowlist for workspace files. The data directory as a whole, with its credentials, logs, protected attachments and gateway
   token, is never mounted; only DartClaw-owned subdirectories are. When `serve` runs from the data directory (as
   `dartclaw service install` sets it up), it works in the workspace directory instead, with no local repository and
   nothing at `/project`, and a mounted directory that contains the data directory shows it empty. Agents can write the
@@ -429,7 +419,7 @@ with:
   or masks.
 
 ACP agents have no container execution: DartClaw mediates no provider credential or host capability for an ACP client,
-so ACP registrations run on the host only and a container-requiring registration is rejected at startup.
+so ACP agents run on the host only, and only once their registration sets `runs_unguarded_on_host: true`.
 
 Container isolation is unavailable on native Windows even when Docker is installed. Its per-authority pipes and
 owner-only generated state require POSIX facilities, so `container.enabled: true` fails closed and directs
@@ -652,7 +642,7 @@ Only a row with [development access](configuration.md#channel-development-access
 primary agent. Set `agent.execution: container` and `container.enabled: true` to isolate its process and limit
 filesystem access to its mounts. Withhold tools the deployment does not need with `agent.disallowed_tools`.
 On the host the primary runs as the login user. Its shell can use credentials that user can reach, and
-`NetworkGuard` sees URLs in command text only.
+`NetworkGuard` sees only URLs in command text and the address of a Claude `Monitor` WebSocket.
 
 ```yaml
 agent:
@@ -676,8 +666,8 @@ tool deny list. Bind a knowledge-only row to a restricted container agent.
 
 Startup and `dartclaw doctor` report these configurations on enabled channels:
 
-- **Group row without an agent.** The warning names the `group_allowlist` key and row ID. A development grant
-  admits its turns to the primary agent. Other rows need a restricted container agent.
+- **DM or group row without an agent.** The warning names the allowlist key and row ID. A development grant
+  admits its turns to the primary agent. Other rows cannot chat without `development: true` or a restricted container agent.
 - **One agent bound to different domain sets.** The warning names the agent and every binding involved, including
   bindings on other channels. Shared execution and workspace access can expose files to both rows. Restrict mounts and development access by audience.
   An omitted `domains` key and `domains: []` are different sets for this check.
@@ -685,8 +675,8 @@ Startup and `dartclaw doctor` report these configurations on enabled channels:
   each reason. Host execution refuses filtered chat. Codex approval other than `on-request` limits
   interception, and ACP's host guard sees only reverse calls and permission requests. Run the bound agent in a
   `restricted` container with a guard-mediated provider.
-- **Open access on a channel with a filtered row.** The warning names the open `dm_access` or `group_access` key.
-  Chat without a bound row is refused. Set that key to `allowlist` to match the admitted rows.
+- **Open access.** The warning names the open `dm_access` or `group_access` key. It admits anyone, but a sender or
+  group without an allowlist row cannot chat. Set that key to `allowlist` or `pairing` and grant rows.
 - **Slack history feed channel without labels.** The warning names the channel under
   `channels.slack.history_feed.channels`. Its evidence records will be invisible to filtered readers. Set domains on
   the feed entry or let it inherit domains from the matching `group_allowlist` row.
@@ -956,10 +946,9 @@ skips the gate outright; and when the provider is a registered ACP agent (`harne
 refused on credential grounds whatever its `auth:` says – including a forced `subscription` or `api_key`. An ACP agent
 is also **credential-isolated**: it receives no DartClaw-managed provider credential at all – not a subscription token,
 which is never forwarded to a third-party client, and not `credentials.anthropic`/`credentials.openai` – unless its
-registration names one explicitly with `harness.acp.agents.<id>.credential` (an API-key entry only). `model_provider`
-routes and validates; it selects no credential. Otherwise the agent authenticates itself from its own configuration,
-keyring, or login, as with other ACP hosts. Outside those, a forced `auth: subscription` or `auth: api_key` is never rescued that way. So configure the
-credential you intend rather than relying on the fall-through. See
+registration names one explicitly with `harness.acp.agents.<id>.credential` (an API-key entry only). Otherwise the
+agent authenticates itself from its own configuration, keyring, or login, as with other ACP hosts. Outside those, a
+forced `auth: subscription` or `auth: api_key` is never rescued that way. So configure the credential you intend rather than relying on the fall-through. See
 [Configuration § Provider authentication](configuration.md#provider-authentication) for the selection key.
 
 ### Choosing Between Subscription and API Key
@@ -1095,24 +1084,31 @@ inherits the data directory's ACLs. See [Scheduling § Shell jobs](scheduling.md
 
 ## ACP and Logical-Agent Security Modes
 
-ACP registrations are admitted only when they match a verified target profile. The shipped wiring produces no
-guard-mediated ACP classification: `requires_guard_mediation: true` is refused at startup because terminal reverse-calls
-are not advertised and no live target probe is wired. Admitted ACP registrations are host-only.
+**An ACP agent runs unguarded on the host.** Goose and Vibe are third-party programs that do their own work. Each runs as
+the user running DartClaw, and can read or write any file that user can, run any command and use the network. DartClaw
+cannot run one in a container and cannot see what it does by itself. Startup is refused until the agent's
+`harness.acp.agents.<id>` entry accepts this with `runs_unguarded_on_host: true`.
+
+DartClaw checks only what an agent chooses to send it during a turn:
+
+- **File reads and writes** pass the guard chain and cannot leave the turn's workspace.
+- **Permission requests** are decided by the guard chain, and denied when a guard fails.
+- **Terminal requests** are always refused.
 
 | Mode | When to use | Security claim |
 |------|-------------|----------------|
-| Direct provider, verified | The registration matches a verified target profile and does not require guard mediation | Host-only. Filesystem reverse-calls are evaluated by DartClaw guards, but the shipped wiring makes no end-to-end guard-mediation claim |
-| Relay provider | The ACP target forwards work through another provider CLI or relay path | No guard-mediation claim, so a container is the only boundary it could have — and DartClaw has no ACP container mediation, so the registration is rejected at startup |
-| Unverified | The registration has no matching verified target profile | Rejected at startup; the shipped wiring has no path that promotes it to guard-mediated |
+| ACP agent | You accept that the agent acts with your user's full access | None beyond the file and permission requests listed above |
 | Codex agent sessions | Codex with `approval: on-request` | Guard-mediated for supported command, file-change, and MCP operations that emit provider approval requests; unevaluated authority is declined and the sandbox remains an independent boundary |
 
-Logical agents select providers through `agent.agents.<id>.provider` and may select `security_profile: workspace|restricted` independently. The built-in search agent requests `restricted`; other agents use an enforced ACP provider profile when present, otherwise `workspace`. Provider startup validation and exact provider/profile worker acquisition enforce the configured boundary before a logical-agent session can run. An unavailable `restricted` profile fails closed instead of falling back to host execution. An ACP provider runs on the host only, so give an agent that uses one an explicit `execution: host`; a resolved container policy is refused before the turn starts.
+Logical agents select providers through `agent.agents.<id>.provider` and may select `security_profile: workspace|restricted` independently. The built-in search agent requests `restricted`; other agents use `workspace`. Provider startup validation and exact provider/profile worker acquisition enforce the configured boundary before a logical-agent session can run. An unavailable `restricted` profile fails closed instead of falling back to host execution. An ACP provider runs on the host only, so give an agent that uses one an explicit `execution: host`; a resolved container policy is refused before the turn starts.
 
-DartClaw does not advertise ACP `terminal/create` on any host; filesystem reverse-calls remain available. Host terminal execution stays disabled until DartClaw can prove containment of the complete spawned process tree.
+DartClaw does not advertise ACP `terminal/create` on any host. It stays disabled until DartClaw can prove containment of the complete spawned process tree.
 
 ## Audit Logging
 
 Every guard warning and block is written to `audit-YYYY-MM-DD.ndjson` in the data directory with its timestamp, verdict, reason, and context, and logged. A refused `shell` call's entry also carries the command, with secrets masked by the same redaction as log output (built-in patterns plus `logging.redact_patterns`) and cut to 2048 characters, so you can see what was blocked without opening the provider transcript. The health dashboard's audit table, behind gateway auth, does not show the command. Post-tool-use events log success/failure to the process log.
+
+Failed authentication is recorded in the same files and logged once as a warning: a rejected login, API or MCP token, source link, or webhook signature. The entry has guard `FailedAuth`, the surface as `hook` (`gateway`, `login`, `mcp`, `source_link` or `webhook`), a reason such as `invalid_login_token`, and the caller's address as `peerId`, never the credential. Each surface records at most 20 failures per minute, and an address already refused with `429` adds none.
 
 Retention controls are explicit and disabled or conservative by default:
 
@@ -1121,7 +1117,7 @@ Retention controls are explicit and disabled or conservative by default:
 | Guard audit partitions | `guard_audit.max_retention_days` | Deletes dated guard audit files older than the limit |
 | Sessions | `sessions.maintenance.prune_after_days` | Archives or prunes inactive sessions when maintenance is enabled |
 | Cron sessions | `sessions.maintenance.cron_retention_hours` | Deletes orphaned cron sessions older than the limit |
-| Task artifacts | `tasks.artifact_retention_days` | Cleans terminal task artifacts after terminal tasks complete |
+| Task artifacts | `tasks.artifact_retention_days` | Deletes a finished task's artifacts once older than the limit, under `sessions.maintenance.mode: enforce`; failed tasks are skipped |
 | Knowledge inbox processed files | `knowledge.inbox.processed_retention_days` | Removes processed inbox files after the configured retention window |
 
 Set these values deliberately for production deployments. Retention reduces local data exposure, but it is not a substitute for provider-side data retention controls in Anthropic, OpenAI, Mistral, or another configured provider account.

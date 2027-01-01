@@ -11,27 +11,31 @@ import 'package:logging/logging.dart';
 
 final _log = Logger('WorkflowBudgetMonitor');
 
-/// Returns true if the workflow-level token budget has been exceeded.
-///
-/// [additionalTokens] widens the basis with tokens that have not yet reached
-/// [WorkflowRun.totalTokens] (foreach-scope consumption, in-flight loop body
-/// tokens). It is evaluation-only – callers must never persist an inflated run.
-bool workflowBudgetExceeded(WorkflowRun run, WorkflowDefinition definition, {int additionalTokens = 0}) {
-  if (definition.maxTokens == null) return false;
-  return run.totalTokens + additionalTokens >= definition.maxTokens!;
+// Retry already charged the recovered receipt and settled siblings. Their
+// checkpoints remain in the foreach basis until the controller completes.
+int _effectiveTokens(WorkflowRun run, int additionalTokens) {
+  final committed = run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0;
+  return run.totalTokens + (additionalTokens > committed ? additionalTokens - committed : 0);
 }
 
-/// Sums foreach-scope tokens that have not yet reached [WorkflowRun.totalTokens].
+/// Returns true if the workflow-level token budget has been exceeded.
+///
+/// [additionalTokens] includes foreach children and in-flight nested loops.
+/// The budget check subtracts the part already charged on recovery.
+bool workflowBudgetExceeded(WorkflowRun run, WorkflowDefinition definition, {int additionalTokens = 0}) {
+  if (definition.maxTokens == null) return false;
+  return _effectiveTokens(run, additionalTokens) >= definition.maxTokens!;
+}
+
+/// Sums the saved foreach charges, including any overlap with [WorkflowRun.totalTokens].
 ///
 /// Covers the persisted per-child iteration counts (`<childId>[<i>].tokenCount`,
 /// written as each child settles – settled iterations, sibling in-flight
 /// iterations, and the current iteration's earlier children) plus in-flight
 /// nested-loop checkpoints (`_loop.<loopId>.foreach.<foreachStepId>[<i>].tokens`).
 /// A converged loop clears its checkpoint before its `tokenCount` key is
-/// written, so the two sources never overlap. The result is an evaluation-only
-/// budget basis: the foreach completion sum remains the single write path into
-/// `run.totalTokens`. [excludeKeys] lets a nested loop drop its own checkpoint
-/// and prior-attempt count, both superseded by its local accumulator.
+/// written, so the two sources never overlap. [excludeKeys] lets a nested loop
+/// drop its own checkpoint and prior count, both superseded by its local accumulator.
 int foreachScopeConsumedTokens(
   Map<String, dynamic> contextData, {
   required String foreachStepId,
@@ -68,7 +72,7 @@ Future<WorkflowRun> checkWorkflowBudgetWarning({
   if (definition.maxTokens == null) return run;
   if (run.contextJson['_budget.warningFired'] == true) return run;
   final threshold = (definition.maxTokens! * 0.8).toInt();
-  final effectiveTokens = run.totalTokens + additionalTokens;
+  final effectiveTokens = _effectiveTokens(run, additionalTokens);
   if (effectiveTokens < threshold) return run;
 
   eventBus.fire(

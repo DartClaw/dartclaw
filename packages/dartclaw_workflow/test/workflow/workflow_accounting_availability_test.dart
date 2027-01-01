@@ -97,6 +97,10 @@ void main() {
     final completed = (await h.repository.getById(run.id))!;
     expect(dispatchCount, 2, reason: 'retry dispatches only the previously unstarted next step');
     expect(completed.totalTokens, 18);
+    final data = completed.contextJson['data'] as Map;
+    expect(data['first.error'], isNull);
+    expect(data['step.first.outcome.reason'], isNull);
+    expect(data['first.status'], 'accepted');
     expect(completed.tokenUsageComplete, isTrue);
   });
 

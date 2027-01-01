@@ -6,6 +6,7 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:uuid/uuid.dart';
 
 import 'cron_parser.dart';
+import 'scheduled_job.dart';
 import 'pending_schedule_change.dart';
 
 final _scheduleMutationLock = RepoLock();
@@ -542,23 +543,17 @@ class ScheduleMutationService {
 
   Future<ScheduleMutationResult> deleteTask(String id) => _synchronized(() => _delete(id, taskScoped: true));
 
-  /// Drops [ids] from `scheduling.jobs`, leaving every other entry untouched.
-  ///
-  /// The persistence half of an unload the runtime has already performed — the
-  /// caller has composed the surviving job list itself — so this commits without
-  /// re-applying.
-  Future<void> removeJobs(Iterable<String> ids) => _synchronized(() => _removeJobs(ids));
-
-  Future<void> _removeJobs(Iterable<String> ids) async {
-    final drop = ids.toSet();
+  /// Commit the runtime's unload only if the stored definition is still the one it consumed.
+  Future<void> removeJobs(Map<String, String> expected) => _synchronized(() async {
     final jobs = await readJobs();
     final remaining = [
       for (final job in jobs)
-        if (!drop.contains(SchedulingConfig.configuredJobId(job))) Map<String, dynamic>.from(job),
+        if (expected[SchedulingConfig.configuredJobId(job)] != ScheduledJob.digest(job)) job,
     ];
-    if (remaining.length == jobs.length) return;
-    await commit(remaining);
-  }
+    if (remaining.length != jobs.length) await commit(remaining);
+  });
+
+  Future<void> removeSpent(String id, String expected) => removeJobs({id: expected});
 
   Future<ScheduleMutationResult> _delete(String id, {required bool taskScoped}) async {
     final jobs = await readJobs();
@@ -577,6 +572,13 @@ class ScheduleMutationService {
     Future<void> Function()? afterCommit,
     Future<void> Function(List<Map<String, dynamic>> previousJobs, Object error)? recoverAfterCommitFailure,
   }) async {
+    if (value != null) {
+      final undeclared = ConfigMeta.fields['scheduling.jobs']!.entry!.undeclaredKeys(value).firstOrNull;
+      if (undeclared != null) {
+        final path = 'scheduling.jobs.${SchedulingConfig.configuredJobId(value)}.$undeclared';
+        return _refused(400, 'INVALID_INPUT', unknownConfigFieldMessage(path), undeclared);
+      }
+    }
     try {
       await commitAndApply(jobs, afterCommit: afterCommit, recoverAfterCommitFailure: recoverAfterCommitFailure);
       return ScheduleMutationApplied(value);

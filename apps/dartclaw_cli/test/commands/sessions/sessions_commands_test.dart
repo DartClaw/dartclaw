@@ -4,6 +4,7 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/sessions/sessions_delete_command.dart';
 import 'package:dartclaw_cli/src/commands/sessions/sessions_archive_command.dart';
 import 'package:dartclaw_cli/src/commands/sessions/sessions_list_command.dart';
+import 'package:dartclaw_cli/src/commands/sessions/sessions_messages_command.dart';
 import 'package:dartclaw_cli/src/commands/sessions/sessions_show_command.dart';
 import 'package:dartclaw_cli/src/commands/sessions_command.dart';
 import 'package:dartclaw_client/dartclaw_client.dart';
@@ -84,6 +85,44 @@ void main() {
       expect(output.join('\n'), contains('sess-1'));
       expect(output.join('\n'), contains('codex'));
       expect(transport.requests.single.uri.query, contains('type=user'));
+    });
+
+    group('messages --limit', () {
+      late FakeApiTransport transport;
+      late List<String> output;
+
+      Future<void> run(String limit) {
+        transport = FakeApiTransport(
+          sendResponses: [
+            jsonResponse(200, [
+              for (final text in ['first', 'second', 'third']) {'role': 'user', 'content': text},
+            ]),
+          ],
+        );
+        output = [];
+        return (CommandRunner<void>('dartclaw', 'test')..addCommand(
+              SessionsMessagesCommand(
+                apiClient: DartclawApiClient(baseUri: Uri.parse('http://localhost:3333'), transport: transport),
+                writeLine: output.add,
+              ),
+            ))
+            .run(['messages', 'sess-1', '--limit', limit]);
+      }
+
+      test('shows the newest messages, oldest first', () async {
+        await run('2');
+        expect(output, [endsWith('second'), endsWith('third')]);
+      });
+
+      for (final limit in ['abc', '-1', '2.5']) {
+        test('refuses $limit without a request', () async {
+          await expectLater(
+            run(limit),
+            throwsA(isA<UsageException>().having((e) => e.message, 'message', contains('--limit'))),
+          );
+          expect(transport.requests, isEmpty);
+        });
+      }
     });
 
     test('show renders session details', () async {

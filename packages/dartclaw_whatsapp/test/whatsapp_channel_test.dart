@@ -23,6 +23,7 @@ class FakeGowaManager extends GowaManager {
   final List<String> lifecycleEvents = [];
   Completer<void>? nextPresenceGate;
   bool failNextPresence = false;
+  Object? mediaError;
   GowaStatus statusResult = (isConnected: false, isLoggedIn: false, deviceId: null);
   GowaLoginQr loginQrResult = (url: null, durationSeconds: 60);
 
@@ -58,6 +59,7 @@ class FakeGowaManager extends GowaManager {
 
   @override
   Future<void> sendMedia(String jid, String filePath, {String? caption}) async {
+    if (mediaError case final error?) throw error;
     sentMedia.add((jid, filePath));
   }
 
@@ -186,6 +188,20 @@ void main() {
       expect(gowa.sentTexts, [('123@s.whatsapp.net', 'Caption')]);
     });
 
+    test('sendMessage reports a file that did not send, and sends no caption for it', () async {
+      gowa.mediaError = StateError('upload refused');
+
+      expect(channel.sendsFiles, isTrue);
+      await expectLater(
+        channel.sendMessage(
+          '123@s.whatsapp.net',
+          ChannelResponse(text: 'Caption', mediaAttachments: ['/tmp/photo.jpg']),
+        ),
+        throwsStateError,
+      );
+      expect(gowa.sentTexts, isEmpty);
+    });
+
     test('sendMessage skips empty text', () async {
       await channel.sendMessage('123@s.whatsapp.net', ChannelResponse(text: '', mediaAttachments: ['/tmp/photo.jpg']));
       expect(gowa.sentMedia, hasLength(1));
@@ -293,6 +309,23 @@ void main() {
     });
 
     // ---- v8 webhook parsing ----
+
+    // ADR-073: Webhook redelivery reuses the native source, even on a replacement process.
+    test('stable ingress scopes a GOWA message ID to its sender and chat', () {
+      String emit(String sender, {String? group}) {
+        channel.handleWebhook(
+          _v8Envelope(
+            payload: {'from': sender, 'chat_id': group ?? sender, 'message_id': 'native-123', 'body': 'Same text'},
+          ),
+        );
+        return ChannelClaims.source(channelManager.received.last);
+      }
+
+      final first = emit('123@s.whatsapp.net');
+      expect(emit('123@s.whatsapp.net'), first);
+      expect(emit('456@s.whatsapp.net'), isNot(first));
+      expect(emit('123@s.whatsapp.net', group: 'grp@g.us'), isNot(first));
+    });
 
     test('handleWebhook routes DM message (v8 envelope)', () {
       channel.handleWebhook(
@@ -431,7 +464,7 @@ void main() {
 
     test('formatResponse overrides Channel default with WhatsApp formatting', () {
       final responses = channel.formatResponse('Test output');
-      expect(responses.first.text, contains('Claude'));
+      expect(responses.first.text, '*DartClaw*\n\nTest output');
     });
 
     test('formatResponse converts standard Markdown to WhatsApp markup', () {
@@ -445,7 +478,7 @@ Use **bold**, _italic_, ~~old~~, and [docs](https://example.com).
 
       final response = channel.formatResponse(markdown).single;
 
-      expect(response.text, '''*Claude* — _DartClaw_
+      expect(response.text, '''*DartClaw*
 
 *Summary*
 
@@ -608,6 +641,42 @@ Build | *Pass*''');
         _v8Envelope(payload: {'from': 'sender@s.whatsapp.net', 'body': 'hi', 'chat_id': '999@g.us', 'is_group': true}),
       );
       expect(channelManager.received, hasLength(1));
+    });
+  });
+
+  group('response prefix', () {
+    WhatsAppChannel configured(Map<String, dynamic> yaml, {String agentName = 'Botti'}) => WhatsAppChannel(
+      gowa: gowa,
+      config: WhatsAppConfig.fromYaml(yaml, []),
+      dmAccess: DmAccessController(mode: DmAccessMode.open),
+      mentionGating: MentionGating(requireMention: false, mentionPatterns: [], ownJid: ''),
+      agentName: agentName,
+    );
+
+    test('the default names the instance and claims no model', () {
+      expect(configured({}).formatResponse('Hello').single.text, '*Botti*\n\nHello');
+    });
+
+    test('a configured template replaces the default on the first chunk only', () {
+      final chunks = configured({'response_prefix': '[bot] _{agent.identity.name}_', 'max_chunk_size': 100})
+          .formatResponse('word ' * 60);
+
+      expect(chunks.length, greaterThan(1));
+      expect(chunks.first.text, startsWith('[bot] _Botti_\n\n'));
+      expect(chunks.skip(1).map((chunk) => chunk.text), everyElement(isNot(contains('[bot]'))));
+      expect(chunks.map((chunk) => chunk.text.length), everyElement(lessThanOrEqualTo(100)));
+    });
+
+    test('an empty template sends the reply alone', () {
+      expect(configured({'response_prefix': ''}).formatResponse('Hello').single.text, 'Hello');
+    });
+
+    test('a template naming the model is refused, because a reply does not carry its model', () {
+      final warns = <String>[];
+      final config = WhatsAppConfig.fromYaml({'response_prefix': '{model} -- {agent.identity.name}'}, warns);
+
+      expect(config.responsePrefix, const WhatsAppConfig().responsePrefix);
+      expect(warns, ['Invalid value for whatsapp.response_prefix: {model} is not available – using default']);
     });
   });
 }

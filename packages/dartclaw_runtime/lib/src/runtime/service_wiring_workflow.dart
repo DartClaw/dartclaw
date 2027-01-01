@@ -50,16 +50,14 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
   Future<({WorkflowGitCleanupPlan plan, List<Task> runTasks})?> cleanupOf(String runId, String projectId) async {
     final resolvedProject = await resolveProject(projectId);
     if (resolvedProject == null && !_isLocalProjectId(projectId)) return null;
-    final runTasks = (await storage.taskService.list()).where((task) => task.workflowRunId == runId).toList();
+    final runTasks = await storage.taskService.listByWorkflowRunIds([runId]);
     final projectDir = resolvedProject?.localPath ?? await projectDirFor(projectId);
     return (plan: buildWorkflowCleanupPlan(runId, runTasks, projectDir: projectDir), runTasks: runTasks);
   }
 
   return WorkflowTurnAdapter(
     workflowWorkspaceDir: config.workflow.workspaceDir ?? p.join(ctx.dataDir, 'workflow-workspace'),
-    recordImprovementProposals: ImprovementWiring.of(storage).recorder(project, task, pullRequests, localFallbackDir),
     resolveStartContext: (definition, variables, {projectId, allowDirtyLocalPath = false, required mayPublish}) async {
-      await ImprovementWiring.of(storage).startGuard.check(definition, variables, projectId: projectId);
       final declaresProject = definition.variables.containsKey('PROJECT');
       final declaresBranch = definition.variables.containsKey('BRANCH');
 
@@ -240,13 +238,15 @@ WorkflowTurnAdapter _buildWorkflowTurnAdapter(
       if (preserveWorktrees) return;
       final cleanup = await cleanupOf(runId, projectId);
       if (cleanup == null) return;
-      final deleteRemote = config.workflow.cleanup.deleteRemoteBranchOnFailure && status == 'failed';
+      final failed = status == WorkflowRunStatus.failed.name;
+      final deleteRemote = config.workflow.cleanup.deleteRemoteBranchOnFailure && failed;
       await _runWorkflowGitCleanupPlan(
         cleanup.plan,
         remoteBranchesToDelete: deleteRemote
             ? await workflowPushedBranches(storage.taskService, cleanup.runTasks)
             : const <String>{},
         run: await storage.workflowRunRepository.getById(runId),
+        keepForRetry: failed && storage.workflowRunRepository.ownsContext,
         restoreFromKeptBranch: true,
       );
     },
@@ -652,24 +652,4 @@ Future<WorkflowGitPublishResult> publishWorkflowBranchWithProjectAuth({
     pushOnly: pushOnly,
     pullRequest: pullRequest,
   );
-}
-
-const _legacySessionCostFreshInputKey = 'new_input_tokens';
-final _serviceWiringLog = Logger('DartclawRuntime');
-
-Future<void> _dropLegacySessionCostEntries(KvService kvService) async {
-  final entries = await kvService.getByPrefix('session_cost:');
-  var dropped = 0;
-  for (final entry in entries.entries) {
-    try {
-      final decoded = jsonDecode(entry.value);
-      if (decoded is Map<String, dynamic> && decoded.containsKey(_legacySessionCostFreshInputKey)) {
-        await kvService.delete(entry.key);
-        dropped++;
-      }
-    } catch (_) {
-      continue; // Malformed or deleted key — skip silently; migration is best-effort.
-    }
-  }
-  _serviceWiringLog.info('Dropped $dropped legacy session_cost entries (pre-Tier-1b schema)');
 }

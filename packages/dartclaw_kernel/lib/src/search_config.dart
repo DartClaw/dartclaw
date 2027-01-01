@@ -85,9 +85,6 @@ class SearchConfig {
   /// `lexical` for PostgreSQL text search, or `hybrid` to add embeddings.
   final String backend;
 
-  /// defaultDepth.
-  final String defaultDepth;
-
   /// providers.
   final Map<String, SearchProviderEntry> providers;
 
@@ -95,12 +92,7 @@ class SearchConfig {
   final EmbeddingConfig embedding;
 
   /// Creates a [SearchConfig] value.
-  const new({
-    this.backend = 'lexical',
-    this.defaultDepth = 'standard',
-    this.providers = const {},
-    this.embedding = const EmbeddingConfig(),
-  });
+  const new({this.backend = 'lexical', this.providers = const {}, this.embedding = const EmbeddingConfig()});
 
   /// Default configuration.
   const new defaults() : this();
@@ -110,11 +102,9 @@ class SearchConfig {
       identical(this, other) ||
       other is SearchConfig &&
           backend == other.backend &&
-          defaultDepth == other.defaultDepth &&
           const MapEquality<String, SearchProviderEntry>().equals(providers, other.providers) &&
           embedding == other.embedding;
 
   @override
-  int get hashCode =>
-      Object.hash(backend, defaultDepth, const MapEquality<String, SearchProviderEntry>().hash(providers), embedding);
+  int get hashCode => Object.hash(backend, const MapEquality<String, SearchProviderEntry>().hash(providers), embedding);
 }

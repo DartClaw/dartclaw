@@ -57,15 +57,9 @@ void main() {
     });
 
     test('omits the year within the current local calendar year and states it otherwise', () {
-      final now = DateTime.now();
-      // A fixed in-year date avoids the ambiguity of counting back from today.
-      final sameYear = DateTime(now.year, 1, 5, 10, 0);
-      if (now.difference(sameYear).inDays > 30) {
-        expect(formatRelativeTime(sameYear), '5 Jan');
-      }
-
-      final crossYear = DateTime(now.year - 2, 3, 9, 10, 0);
-      expect(formatRelativeTime(crossYear), '9 Mar ${now.year - 2}');
+      final now = DateTime(2026, 6, 15, 12);
+      expect(formatRelativeTime(DateTime(2026, 1, 5, 10), now: now), '5 Jan');
+      expect(formatRelativeTime(DateTime(2025, 12, 31, 10), now: now), '31 Dec 2025');
     });
 
     test('renders the absolute date in server-local time, not UTC', () {

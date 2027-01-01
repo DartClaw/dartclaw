@@ -40,7 +40,7 @@ void main() {
         sections: {
           'acp': {
             'agents': {
-              'goose': {'binary': Platform.resolvedExecutable, 'topology': 'direct'},
+              'goose': {'binary': Platform.resolvedExecutable, 'runs_unguarded_on_host': true},
             },
           },
         },

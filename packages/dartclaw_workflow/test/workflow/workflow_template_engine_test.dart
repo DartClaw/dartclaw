@@ -15,6 +15,24 @@ void main() {
     engine = WorkflowTemplateEngine();
   });
 
+  group('WorkflowTemplateEngine.resolveProjectId', () {
+    test('names the trimmed project', () {
+      expect(engine.resolveProjectId(' {{PROJECT}} ', _ctx(variables: {'PROJECT': 'alpha'})), 'alpha');
+    });
+
+    test('resolves map references for an iteration only', () {
+      final item = _mapCtx(item: const {'repo': 'beta'}, index: 0, length: 1);
+      expect(engine.resolveProjectId('{{map.item.repo}}', _ctx(), mapCtx: item), 'beta');
+      expect(engine.resolveProjectId('{{map.item.repo}}', _ctx()), isNull);
+    });
+
+    test('is null for an absent template, an unset variable and a blank value', () {
+      expect(engine.resolveProjectId(null, _ctx()), isNull);
+      expect(engine.resolveProjectId('{{PROJECT}}', _ctx()), isNull);
+      expect(engine.resolveProjectId('{{PROJECT}}', _ctx(variables: {'PROJECT': '  '})), isNull);
+    });
+  });
+
   group('WorkflowTemplateEngine.resolve', () {
     test('resolves variable reference', () {
       final ctx = _ctx(variables: {'NAME': 'Alice'});

@@ -65,12 +65,10 @@ class GroupEntry {
   /// - Duplicate IDs: last entry wins. A repeated map row warns, or throws
   ///   [FormatException] if either row declares [domains].
   /// - Whitespace-only [name] is treated as null.
-  /// - Unknown keys in a map entry are ignored with a warning.
   static List<GroupEntry> parseList(List<dynamic>? raw, {required String field, void Function(String)? onWarning}) {
     if (raw == null || raw.isEmpty) return const [];
 
     final seen = <String, GroupEntry>{};
-    const knownKeys = {'id', 'name', 'project', 'model', 'effort', 'agent', 'domains', 'development'};
 
     for (final item in raw) {
       final GroupEntry entry;
@@ -83,12 +81,6 @@ class GroupEntry {
           continue;
         }
         final id = idRaw;
-
-        for (final key in item.keys) {
-          if (!knownKeys.contains(key.toString())) {
-            onWarning?.call('$field: unknown key "$key" in entry for id "$id" — ignoring');
-          }
-        }
 
         final nameRaw = item['name'];
         final name = nameRaw is String && nameRaw.trim().isNotEmpty ? nameRaw.trim() : null;

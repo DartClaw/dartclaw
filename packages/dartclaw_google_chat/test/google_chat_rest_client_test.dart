@@ -107,41 +107,6 @@ void main() {
     expect(requests.map((request) => request.method), ['POST']);
   });
 
-  test('withholds a Google Chat unquoted fallback after revocation', () async {
-    var permitted = true;
-    final requests = <http.Request>[];
-    final client = GoogleChatRestClient(
-      authClient: MockClient((request) async {
-        requests.add(request);
-        if (requests.length == 1) {
-          permitted = false;
-          return http.Response('{}', 403);
-        }
-        return http.Response('{"name":"spaces/AAA/messages/BBB"}', 200);
-      }),
-      delay: (_) async {},
-    );
-    addTearDown(client.close);
-    final channel = GoogleChatChannel(
-      config: const GoogleChatConfig(quoteReplyMode: QuoteReplyMode.native),
-      restClient: client,
-    );
-    await channel.sendMessage(
-      'spaces/AAA',
-      ChannelResponse(
-        text: 'protected reply',
-        metadata: const {
-          'spaceType': 'SPACE',
-          'messageName': 'spaces/AAA/messages/inbound',
-          threadIdMetadataKey: 'spaces/AAA/threads/ONE',
-        },
-        canDeliver: () => permitted,
-      ),
-    );
-    expect(requests, hasLength(1));
-    expect(requests.single.body, contains('quotedMessageMetadata'));
-  });
-
   group('GoogleChatRestClient.send text', () {
     test('sends POST to correct URL with JSON body', () async {
       late http.Request captured;
@@ -187,73 +152,6 @@ void main() {
 
       expect((await client.send(spaceName: 'users/123', text: 'Hello')).messageName, isNull);
       expect(calls, 0);
-    });
-
-    test('includes lastUpdateTime in quotedMessageMetadata when provided', () async {
-      late http.Request captured;
-      final client = GoogleChatRestClient(
-        authClient: MockClient((request) async {
-          captured = request;
-          return http.Response(jsonEncode({'name': 'spaces/AAA/messages/BBB'}), 200);
-        }),
-      );
-
-      await client.send(
-        spaceName: 'spaces/AAA',
-        text: 'Hello',
-        quotedMessageName: 'spaces/AAA/messages/source',
-        quotedMessageLastUpdateTime: '2024-03-15T10:30:00.260127Z',
-      );
-
-      expect(jsonDecode(captured.body), {
-        'text': 'Hello',
-        'quotedMessageMetadata': {
-          'name': 'spaces/AAA/messages/source',
-          'lastUpdateTime': '2024-03-15T10:30:00.260127Z',
-        },
-      });
-    });
-
-    test('returns null when fallbackOnQuoteFailure is false and quote gets 403', () async {
-      var calls = 0;
-      final client = GoogleChatRestClient(
-        authClient: MockClient((request) async {
-          calls++;
-          return http.Response('{"code":403,"message":"Permission denied"}', 403);
-        }),
-      );
-
-      final result = await client.send(
-        spaceName: 'spaces/AAA',
-        text: 'Hello',
-        quotedMessageName: 'spaces/AAA/messages/source',
-        fallbackOnQuoteFailure: false,
-      );
-
-      expect(result.messageName, isNull);
-      expect(result.usedQuotedMessageMetadata, isFalse);
-      expect(calls, 1, reason: 'should not retry when fallbackOnQuoteFailure is false');
-    });
-
-    test('retries without quote when fallbackOnQuoteFailure is true (default)', () async {
-      var calls = 0;
-      final client = GoogleChatRestClient(
-        authClient: MockClient((request) async {
-          calls++;
-          if (calls == 1) return http.Response('{"code":403}', 403);
-          return http.Response(jsonEncode({'name': 'spaces/AAA/messages/BBB'}), 200);
-        }),
-      );
-
-      final result = await client.send(
-        spaceName: 'spaces/AAA',
-        text: 'Hello',
-        quotedMessageName: 'spaces/AAA/messages/source',
-      );
-
-      expect(result.messageName, 'spaces/AAA/messages/BBB');
-      expect(result.usedQuotedMessageMetadata, isFalse);
-      expect(calls, 2);
     });
   });
 
@@ -390,31 +288,6 @@ void main() {
 
       expect((await client.send(spaceName: 'users/123', card: const {'cardsV2': []})).messageName, isNull);
       expect(calls, 0);
-    });
-
-    test('includes lastUpdateTime in quotedMessageMetadata when provided', () async {
-      late http.Request captured;
-      final client = GoogleChatRestClient(
-        authClient: MockClient((request) async {
-          captured = request;
-          return http.Response(jsonEncode({'name': 'spaces/AAA/messages/CARD'}), 200);
-        }),
-      );
-
-      await client.send(
-        spaceName: 'spaces/AAA',
-        card: const {'cardsV2': []},
-        quotedMessageName: 'spaces/AAA/messages/source.with.dot',
-        quotedMessageLastUpdateTime: '2024-03-15T10:30:00.260127Z',
-      );
-
-      expect(jsonDecode(captured.body), {
-        'cardsV2': [],
-        'quotedMessageMetadata': {
-          'name': 'spaces/AAA/messages/source.with.dot',
-          'lastUpdateTime': '2024-03-15T10:30:00.260127Z',
-        },
-      });
     });
   });
 
@@ -583,33 +456,8 @@ void main() {
     });
   });
 
-  group('GoogleChatRestClient.send card retry on 400', () {
-    test('retries without quote when quoted card send fails with 400', () async {
-      final requests = <http.Request>[];
-      final client = GoogleChatRestClient(
-        authClient: MockClient((request) async {
-          requests.add(request);
-          if (requests.length == 1) {
-            return http.Response('bad request', 400);
-          }
-          return http.Response(jsonEncode({'name': 'spaces/AAA/messages/CARD'}), 200);
-        }),
-      );
-
-      final result = (await client.send(
-        spaceName: 'spaces/AAA',
-        card: const {'cardsV2': []},
-        quotedMessageName: 'spaces/AAA/messages/source',
-        quotedMessageLastUpdateTime: '2024-03-15T10:30:00.260127Z',
-      )).messageName;
-
-      expect(result, 'spaces/AAA/messages/CARD');
-      expect(requests, hasLength(2));
-      final retryBody = jsonDecode(requests.last.body) as Map<String, dynamic>;
-      expect(retryBody.containsKey('quotedMessageMetadata'), isFalse);
-    });
-
-    test('does not retry on 400 when no quote was provided', () async {
+  group('GoogleChatRestClient.send card refused with 400', () {
+    test('sends once', () async {
       var calls = 0;
       final client = GoogleChatRestClient(
         authClient: MockClient((request) async {

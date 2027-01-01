@@ -55,6 +55,8 @@ final class HttpEmbeddingProvider implements EmbeddingProvider {
     final stopwatch = Stopwatch()..start();
     HttpClient? client;
     try {
+      final payload = utf8.encode(jsonEncode({'model': _model, 'input': inputs}));
+      if (payload.length > 1024 * 1024) throw const _EmbeddingFailure('HTTP embedding request exceeded the size limit');
       await _checkNetworkAccess(_endpoint).timeout(_remaining(_requestTimeout, stopwatch, operation));
       client = _httpClientFactory()..connectionTimeout = _remaining(_requestTimeout, stopwatch, operation);
       final request = await client
@@ -63,7 +65,7 @@ final class HttpEmbeddingProvider implements EmbeddingProvider {
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
       if (_apiKey != null) request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_apiKey');
-      request.add(utf8.encode(jsonEncode({'model': _model, 'input': inputs})));
+      request.add(payload);
       final response = await request.close().timeout(_remaining(_requestTimeout, stopwatch, operation));
       if (response.statusCode >= 300 && response.statusCode < 400) {
         throw _EmbeddingFailure('$operation to host "${_endpoint.host}" refused a redirect');

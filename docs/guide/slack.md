@@ -92,7 +92,9 @@ channels:
     bot_token_credential: slack-bot
     app_token_credential: slack-app
     dm_access: allowlist         # allowlist | pairing | open | disabled
-    dm_allowlist: [U0123ABCDEF]
+    dm_allowlist:
+      - id: U0123ABCDEF
+        development: true        # you chat and start work on the host
     group_access: disabled       # disabled | allowlist | open
     group_allowlist: []
     require_mention: true
@@ -109,10 +111,12 @@ channels:
     signing_secret_credential: slack-signing
     webhook_path: /integrations/slack
     dm_access: allowlist
-    dm_allowlist: [U0123ABCDEF]
+    dm_allowlist:
+      - id: U0123ABCDEF
+        development: true        # you chat and start work on the host
 ```
 
-Setting the references of both transports loads with one warning naming the one that is unused. An enabled section with both `dm_access` and `group_access` disabled, a malformed ID, or a `webhook_path` that does not start with `/` or equals the Google Chat or GitHub webhook path is refused at startup, naming the key and the fix.
+Setting the references of both transports loads with one warning naming the one that is unused. An enabled section with both `dm_access` and `group_access` disabled, a malformed ID, or a `webhook_path` that does not start with `/` or equals the Google Chat or GitHub webhook path is refused at startup, naming the key and the fix. The settings page refuses to save a change that would cause such a refusal.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -133,25 +137,27 @@ Setting the references of both transports loads with one warning naming the one 
 | `channels.slack.history_feed.interval_minutes` | `integer` | `60` | Minutes between feed runs |
 | `channels.slack.history_feed.channels` | `list` | `[]` | Channel IDs or entries with `id` and optional `domains` |
 
-The generated reference in [Configuration](configuration.md) carries the same keys with their descriptions. All of them need a restart.
+The generated reference in [Configuration](configuration.md) carries the same keys with their descriptions. All of them need a restart. Edit them at **Settings > Channels > Slack** (`/settings/channels/slack`), which shows credential names only, or in `dartclaw.yaml`.
 
 ## DM Access Control
 
 `dm_access` uses the same policy model as the other channels:
 
-- `allowlist` (default): only user IDs in `dm_allowlist` can DM the bot. Find a member ID in Slack under the member's profile > **More** > **Copy member ID**.
-- `pairing`: an unknown sender's first DM is answered with a pairing code. Confirm it with `POST /api/channels/slack/dm-pairing/confirm` (body `{"code": "ABC12345"}`), after which the sender is appended to `dm_allowlist`; `GET /api/channels/slack/dm-pairing` lists pending codes, and `/api/config/channels/slack/dm-allowlist` manages the list directly ([Web UI & API](web-ui-and-api.md)). The settings page has no Slack surface yet, so confirmation is API-only.
-- `open`: any workspace member who can reach the app can DM it.
+- `allowlist` (default): only user IDs in `dm_allowlist` are admitted. Find a member ID in Slack under the member's profile > **More** > **Copy member ID**.
+- `pairing`: an unknown sender's first DM is answered with a pairing code and waits for approval at `/settings/channels/slack`, with or without development access. An approved sender is appended to `dm_allowlist`. The API does the same: `GET /api/channels/slack/dm-pairing` lists pending codes, and `POST /api/channels/slack/dm-pairing/confirm` takes `{"code": "ABC12345", "development": true}` ([Web UI & API](web-ui-and-api.md)).
+- `open`: any workspace member who can reach the app is admitted, but an unlisted sender can never chat.
 - `disabled`: direct messages are ignored.
 
-An empty `dm_allowlist` with the default mode admits nobody: add your own member ID before the first DM.
+An empty `dm_allowlist` with the default mode admits nobody: add your own member ID with `development: true` before the first DM.
+
+Admission alone does not let anyone chat. A contact or group also needs [development access or a bound restricted agent](configuration.md#channel-development-access) on its allowlist row; without it every message is answered with a refusal.
 
 ## Channels and Threads
 
 `group_access` is `disabled` by default, so the bot ignores every channel until you open some:
 
 - `allowlist`: only channels in `group_allowlist` reach the agent
-- `open`: any channel the bot is in
+- `open`: any channel the bot is in is admitted, but an unlisted channel can never chat
 
 Invite the bot to a channel first (`/invite @dartclaw`); a public channel needs `channels:history` and a private one `groups:history`, both in the manifest.
 
@@ -187,11 +193,31 @@ knowledge:
     enabled: true
 ```
 
-Omit `domains` to inherit the matching `group_allowlist` row’s labels. Set `domains: []` to leave records unlabelled even if the row has labels. Startup and `dartclaw doctor` warn in `channels.exposure` when a feed channel’s evidence will be invisible to filtered readers. Restart after changing the feed configuration. With the saved cursor intact, label changes apply to newly imported messages. If the cursor is lost or restored to an earlier value, replayed messages use the current labels, which can change who sees their evidence.
+Omit `domains` to inherit the matching `group_allowlist` row’s labels. Set `domains: []` to leave records unlabelled even if the row has labels. Startup and `dartclaw doctor` warn in `channels.exposure` when a feed channel’s evidence will be invisible to filtered readers. Restart after changing the feed configuration. Replaying an older cursor keeps the original labels, text, author and source URL. Only messages first seen after the change receive the new labels.
 
-The first run imports messages from the last 14 days. Later runs import after a cursor stored per channel in `kv.json`. Replies are collected from threads whose parents fall within 14 days before that cursor. Messages and replies posted during a run remain eligible for the next run. The feed skips bot and app messages and keeps the original Slack text. Edits and deletions older than the cursor are not picked up.
+The first run imports messages from the last 14 days. Later runs import after a cursor stored per channel in PostgreSQL. Replies are collected from threads whose parents fall within 14 days before that cursor. Messages and replies posted during a run remain eligible for the next run. The feed skips bot and app messages and keeps the original Slack text. Edits and deletions older than the cursor are not picked up.
 
-Each channel gets an append drop in the [knowledge inbox](recipes/04-knowledge-inbox.md#evidence-drops). The feed saves its cursor after the drop is published. Replaying a drop after a restart preserves one record per Slack message. The inbox imports the records with their message URL, author and timestamp, without starting a model turn.
+Each channel gets an append drop in the [knowledge inbox](recipes/04-knowledge-inbox.md#evidence-drops). The inbox commits the matching cursor with the evidence and its text index. A complete window containing only excluded messages advances directly. A failed page or rejected file leaves that channel at its earlier cursor. Check the inbox and quarantine, then let the feed read that range again.
+
+### Correct or withdraw Slack evidence
+
+Run the first command with the locator returned by search. It reads the current content digest while the server is running. Stop the server before applying a change with that digest. Keep the configured database and workspace together.
+
+```bash
+dartclaw evidence 'evidence:slack%3AC0ENG:1732190400.000100'
+dartclaw evidence 'evidence:slack%3AC0ENG:1732190400.000100' --expect "$digest" --replace 'Corrected launch date'
+dartclaw evidence 'evidence:slack%3AC0ENG:1732190400.000100' --expect "$digest" --withdraw
+```
+
+Edits, withdrawals and purges acquire the maintenance lock. A stale digest refuses the edit. A correction replaces only the body and keeps the original author, URL, time and audience. Withdrawal removes the searchable text and vectors and hides the locator. Keep the locator and the digest you used for withdrawal in the protected recovery record. An ordinary cleanup reports the remaining body. If the record is approved for erasure, run the following command separately.
+
+```bash
+dartclaw evidence 'evidence:slack%3AC0ENG:1732190400.000100' --expect "$digest" --purge
+```
+
+Purge clears the stored body, title, source URL, author, labels and metadata. The locator, original digest,
+source timestamp and withdrawal time remain to refuse replay. Published decisions keep their own lifecycle.
+Verify upstream expiry, copies in workspaces and storage snapshots separately. Processed drops and backups can retain earlier copies. These edits preserve feed progress. An ordinary drop cannot change or revive earlier Slack records.
 
 The append feed can retain an earlier version after a Slack edit or deletion. Check the date of an imported Slack
 proposal alongside the effective dates of any [published decision](context-engine.md#read-decisions-and-research-coverage).
@@ -200,15 +226,19 @@ Ordinary Slack conversation indexing stays on the conversation search surface.
 
 ## Streaming and Status
 
-With `channels.slack.streaming` on (the default), a reply in a thread or DM is written into Slack as the agent produces it and ends as one message holding exactly the turn's reply. Text written before a tool call streams too. Text goes out only through the last complete word and after secrets are masked, in appends of at most 12,000 characters, a second apart. Slack edits a message only up to 4,000 characters and stops a stream at 12,000 in total, so a longer reply that differs from what streamed is split: its first chunk is written over the stream message and the rest are posted as further messages in the thread. When the stream cannot start or fails midway, DartClaw edits the message into the complete reply or posts it, so the reply arrives once and whole. With `streaming: false` the reply is posted in chunks when the turn ends. A slash command carries no thread, so nothing streams there.
+On the PostgreSQL writer, both Socket Mode and the Events API identify a turn by Slack event ID. The server
+sends each part of the settled answer to its original thread. A retry or replacement host can recognize the original
+even after Slack's in-memory replay window expires. See [Channel delivery evidence](postgresql.md#channel-delivery-evidence).
+
+With file storage and `channels.slack.streaming` on (the default), a reply in a thread or DM is written into Slack as the agent produces it and ends as one message holding exactly the turn's reply. Text written before a tool call streams too. Text goes out only through the last complete word and after secrets are masked, in appends of at most 12,000 characters, a second apart. Slack edits a message only up to 4,000 characters and stops a stream at 12,000 in total, so a longer reply that differs from what streamed is split: its first chunk is written over the stream message and the rest are posted as further messages in the thread. When the stream cannot start or fails midway, DartClaw edits the message into the complete reply or posts it, so the reply arrives once and whole. With `streaming: false` the reply is posted in chunks when the turn ends. A slash command carries no thread, so nothing streams there.
 
 Each thread DartClaw answers is a Slack agent session. While a turn runs, DartClaw sets the session to `processing`, so Slack shows its own "Working..." indicator in the thread, in a DM as in a channel thread. When the turn completes, fails or is cancelled, DartClaw sets it to `active`, which removes the indicator; Slack does not remove it when the reply posts. Slack ends a session that stays `processing` for an hour on its own, so a turn running longer loses the indicator before it finishes. A failed status call is logged and never delays or fails the turn. Streaming and the status need the `chat:write` scope; `dartclaw doctor` names a missing scope in `slack.scopes`.
 
 ## Inbound Files
 
-Files posted with a message reach the agent's turn, stored in the session like a web attachment, with text files inlined in the turn context. Images (PNG, JPEG, GIF and WebP up to 5 MiB) reach the model as image input on the Claude Code and Codex harnesses, so the reply can describe them; a harness without image input receives the image by name only.
+Files posted with a message reach the agent's turn, with the [same text and image handling as web uploads](web-ui-and-api.md#upload-an-attachment). DartClaw inlines up to 20,000 characters per UTF-8 text, JSON or XML file. Images (PNG, JPEG, GIF and WebP up to 5 MiB) reach the model as image input on the Claude Code and Codex harnesses, so the reply can describe them; a harness without image input receives the image by name only.
 
-Each file may be up to 20 MB and a message may carry 5. A file over either bound, a file shared from another Slack workspace (Slack Connect), a file hosted outside Slack and an empty file are refused, and one reply in the thread names each refusal and its reason; the message text is still processed. Downloading needs the `files:read` scope. Without it Slack answers the download with a sign-in page, and the reply names the missing scope. A message with files is processed once its downloads finish, so a later text message from the same sender can be processed first.
+Each file may be up to 20 MiB and a message may carry 5. A file over either bound, a file shared from another Slack workspace (Slack Connect), a file hosted outside Slack and an empty file are refused, and one reply in the thread names each refusal and its reason; the message text is still processed. Downloading needs the `files:read` scope. Without it Slack answers the download with a sign-in page, and the reply names the missing scope. A message with files is processed once its downloads finish, so a later text message from the same sender can be processed first.
 
 ## Run Notifications
 
@@ -221,17 +251,16 @@ workflow:
     recipient: C0123ABCDEF       # Slack channel ID
 ```
 
-A Slack conversation that started a task or run receives its notices on the original authorized route. The
-binding flag `features.thread_binding.enabled` enables `task_bind`. Replies in a bound thread keep the Slack conversation session and give the channel agent the task ID. An approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
+A Slack conversation that started a task or run receives its notices on the original authorized route. An
+approval post links the run page, `<base_url>/workflows/<runId>`, when the top-level `base_url` is set. Posts to one channel go out at least a second apart.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `workflow.chat_notifications.channel` | `enum` | `none` | `googlechat`, `signal`, `slack` or `whatsapp`; required with `recipient`, or runs started outside chat post nothing |
 | `workflow.chat_notifications.recipient` | `string` | `none` | The conversation identifier on that channel; for Slack, a channel ID |
 | `workflow.chat_notifications.events` | `list` | `started`, `awaiting_approval`, `finished`, `failed` | Add `step_completed` for one line per step |
-| `features.thread_binding.enabled` | `boolean` | `false` | Task context in bound threads |
 
-The generated entries are [`workflow.chat_notifications.*`](configuration.md#workflow-run-notifications) and [`features.thread_binding.enabled`](configuration.md#full-config-reference); the rule that decides where a run's posts go is in [Workflow run notifications](configuration.md#workflow-run-notifications).
+The rule that decides where a run's posts go is in [Workflow run notifications](configuration.md#workflow-run-notifications).
 
 ## Run Approvals
 
@@ -298,7 +327,7 @@ The manifests register three slash commands, all admin-only (`governance.admin_s
 | `/pause` | Pause message processing |
 | `/resume` | Resume queued message processing |
 
-Slash commands run the same access checks as ordinary messages but skip `require_mention`, and each is answered ephemerally to the sender. Slack's slash payload carries no thread, so `/bind` and `/unbind` are not registered on Slack (they exist on [Google Chat](google-chat.md#thread-binding)); Bind a Slack thread with the agent's `task_bind` tool or the operator API.
+Slash commands run the same access checks as ordinary messages but skip `require_mention`, and each is answered ephemerally to the sender.
 
 ## Socket Mode Setup to First DM
 
@@ -306,7 +335,7 @@ Slash commands run the same access checks as ordinary messages but skip `require
 2. Open **Install App** > **Install to Workspace** and allow it. Copy the **Bot User OAuth Token** (`xoxb-…`) from **OAuth & Permissions**.
 3. Open **Basic Information** > **App-Level Tokens** > **Generate Token and Scopes**, add the `connections:write` scope and copy the `xapp-…` token.
 4. Store both: `dartclaw secrets set slack-bot --type api-key` and `dartclaw secrets set slack-app --type api-key`.
-5. Add the Socket Mode `channels.slack` block above, with your member ID in `dm_allowlist`.
+5. Add the Socket Mode `channels.slack` block above, with your member ID and `development: true` in `dm_allowlist`.
 6. Run `dartclaw serve`. At connect DartClaw verifies the bot token and opens the socket; a rejected token stops the Slack channel from starting.
 7. Run `dartclaw doctor`. Expect `slack.credentials` pass, `slack.auth` pass, `slack.scopes` pass and `slack.transport` pass with the last connect time.
 8. In Slack, open **Apps** > DartClaw (or the app's Messages tab) and send a DM. The reply arrives in a thread.
@@ -318,12 +347,12 @@ Slash commands run the same access checks as ordinary messages but skip `require
 3. In Slack, open [api.slack.com/apps](https://api.slack.com/apps) > **Create New App** > **From a manifest** and paste the edited manifest. Create the app, then **Install App** > **Install to Workspace** and copy the **Bot User OAuth Token** (`xoxb-…`).
 4. From **Basic Information** > **App Credentials**, copy the **Signing Secret**.
 5. Store both: `dartclaw secrets set slack-bot --type api-key` and `dartclaw secrets set slack-signing --type api-key`.
-6. Add the Events API `channels.slack` block above, with your member ID in `dm_allowlist`, and run `dartclaw serve`. Start DartClaw before the next step: Slack verifies the URL by sending a signed `url_verification` request that DartClaw answers with its challenge.
+6. Add the Events API `channels.slack` block above, with your member ID and `development: true` in `dm_allowlist`, and run `dartclaw serve`. Start DartClaw before the next step: Slack verifies the URL by sending a signed `url_verification` request that DartClaw answers with its challenge.
 7. In **Event Subscriptions**, confirm the request URL shows **Verified** (retry the verification if you saved the manifest before the server was up).
 8. Run `dartclaw doctor`. Expect `slack.credentials` pass, `slack.auth` pass, `slack.scopes` pass, and `slack.transport` warn "no request arrived yet" until Slack's first request.
 9. Send a DM to the app. The reply arrives in a thread, and `slack.transport` passes with the last verified request time.
 
-Each request is checked against the signing secret over the exact received bytes, and a timestamp more than 300 seconds from the server's clock is refused, so keep the server clock accurate (NTP). A request without a valid signature gets `401` and no turn starts; a body over 1 MiB gets `413`. Slack requires an acknowledgement within 3 seconds, and DartClaw answers `200` before processing, however long the turn runs. While the bot token is not yet verified (the server just started, or Slack rejected the token), a signed event, slash command or interaction gets `503`, so Slack redelivers an event instead of losing it; the `url_verification` request is still answered. When Slack retries an event it already delivered, the retry carries the same event ID: DartClaw acknowledges it and does not process it again. It remembers the last 1,000 event IDs per process. A turn that fails is not retried by DartClaw either.
+Each request is checked against the signing secret over the exact received bytes, and a timestamp more than 300 seconds from the server's clock is refused, so keep the server clock accurate (NTP). A request without a valid signature gets `401` and no turn starts; a body over 1 MiB gets `413`. Slack requires an acknowledgement within 3 seconds, and DartClaw answers `200` before processing, however long the turn runs. While the bot token is not yet verified (the server just started, or Slack rejected the token), a signed event, slash command or interaction gets `503`, so Slack redelivers an event instead of losing it; the `url_verification` request is still answered. When Slack retries an event it already delivered, the retry carries the same event ID: DartClaw acknowledges it and does not process it again. A 1,000-event process cache filters short-term retries. PostgreSQL retains the admitted event ID with the turn. A turn that fails is not retried by DartClaw either.
 
 ## Doctor
 
@@ -351,6 +380,7 @@ Each request is checked against the signing secret over the exact received bytes
 |---|---|
 | DartClaw refuses to start with an `Invalid Slack configuration` message | A missing or literal credential reference, both access modes disabled, or a bad `webhook_path`; the message names the key |
 | DMs are ignored | `dm_access` is `allowlist` and your member ID is missing, `disabled`, or a pairing awaits confirmation |
+| Every message is answered with "Channel chat requires development: true…" | The allowlist row grants neither development access nor a restricted agent; see [DM Access](#dm-access-control) |
 | Channel messages are ignored | `group_access` is `disabled` or the channel is not listed, the bot was not invited, or the message did not name the bot |
 | `401` on the Events API URL | Wrong signing secret, an unsigned or forged request, or a clock more than 300 s off; a proxy rewriting the body gives the same symptom |
 | Slack shows the request URL as failed | DartClaw is not running in `mode: events`, the path differs from `webhook_path`, or a proxy blocks it |

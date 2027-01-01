@@ -93,7 +93,6 @@ Future<StorageWiring> _openReviewStorage(ReviewFixture fixture, DatabaseBackend?
     config: config,
     eventBus: EventBus(),
     taskBackendFactory: (_) async => preparedBackend ?? await openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     exitFn: (code) => throw StateError('unexpected exit $code'),

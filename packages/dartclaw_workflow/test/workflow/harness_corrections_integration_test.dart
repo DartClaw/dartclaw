@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show SessionType, WorkflowRunStatus;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show TestPostgresInstallation;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         ContextExtractor,
@@ -206,11 +207,8 @@ void main() {
   });
 
   test('PostgreSQL restart rechecks pending accounting and preserves settled work through pause and resume', () async {
-    final dsn = Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!;
-    final temp = Directory.systemTemp.createTempSync('harness_corrections_pg_');
-    addTearDown(() async {
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-    });
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final temp = fixture.root;
     final settledPath = '${temp.path}/settled';
     final readyPath = '${temp.path}/ready';
     final definition = WorkflowDefinition(
@@ -235,7 +233,7 @@ void main() {
       ],
     );
 
-    var h = await _PersistedWorkflowHarness.open(dsn, temp);
+    var h = await _PersistedWorkflowHarness.open(await fixture.open(initialize: true), temp);
     String? settledTaskId;
     final sub = h.eventBus.on<TaskStatusChangedEvent>().where((event) => event.newStatus == TaskStatus.queued).listen((
       event,
@@ -288,7 +286,7 @@ void main() {
     expect(File(settledPath).readAsStringSync(), 'x');
     await h.close();
 
-    h = await _PersistedWorkflowHarness.open(dsn, temp);
+    h = await _PersistedWorkflowHarness.open(await fixture.open(), temp);
     final stored = (await h.runs.getById(run.id))!;
     expect(stored.status, WorkflowRunStatus.failed);
     final retry = stored.copyWith(status: WorkflowRunStatus.running);
@@ -303,10 +301,11 @@ void main() {
     await h.close();
 
     File(readyPath).writeAsStringSync('ready');
-    h = await _PersistedWorkflowHarness.open(dsn, temp);
+    h = await _PersistedWorkflowHarness.open(await fixture.open(), temp);
     addTearDown(h.close);
     final storedPause = (await h.runs.getById(run.id))!;
     expect(storedPause.status, WorkflowRunStatus.paused);
+    await h.runs.effects.reopenFailures(run.id);
     final resume = storedPause.copyWith(status: WorkflowRunStatus.running);
     await h.runs.update(resume);
     await h.executor.execute(
@@ -321,7 +320,7 @@ void main() {
     expect(completed.totalTokens, 9);
     expect(File(settledPath).readAsStringSync(), 'x');
     expect((await h.tasks.list()).where((task) => task.id == settledTaskId), hasLength(1));
-  }, skip: Platform.environment['DARTCLAW_TEST_POSTGRES_URL'] == null ? 'requires disposable PostgreSQL URL' : false);
+  }, tags: 'integration');
 }
 
 final class _FaultingPersistedKv extends KvService {
@@ -362,12 +361,10 @@ final class _PersistedWorkflowHarness {
   final DatabaseWorkflowStepExecutionRepository stepExecutions;
   final WorkflowExecutor executor;
 
-  static Future<_PersistedWorkflowHarness> open(String dsn, Directory temp) async {
-    final backend = await PostgresBackend.open(dsn: dsn, poolSize: 3);
-    await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
+  static Future<_PersistedWorkflowHarness> open(PostgresBackend backend, Directory temp) async {
     final eventBus = EventBus();
     final taskRepository = DatabaseTaskRepository(backend);
-    final agentExecutions = DatabaseAgentExecutionRepository(backend, eventBus: eventBus);
+    final agentExecutions = DatabaseAgentExecutionRepository(backend);
     final stepExecutions = DatabaseWorkflowStepExecutionRepository(backend);
     final transactor = DatabaseExecutionRepositoryTransactor(backend);
     final tasks = TaskService(

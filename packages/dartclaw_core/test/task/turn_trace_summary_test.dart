@@ -40,26 +40,6 @@ void main() {
     expect(json['traceCount'], 2);
   });
 
-  test('fromJson round-trip', () {
-    const original = TurnTraceSummary(
-      totalInputTokens: 500,
-      totalOutputTokens: 200,
-      totalCacheReadTokens: 300,
-      totalCacheWriteTokens: 0,
-      totalDurationMs: 8000,
-      totalToolCalls: 5,
-      traceCount: 3,
-    );
-    final restored = TurnTraceSummary.fromJson(original.toJson());
-    expect(restored.totalInputTokens, original.totalInputTokens);
-    expect(restored.totalOutputTokens, original.totalOutputTokens);
-    expect(restored.totalCacheReadTokens, original.totalCacheReadTokens);
-    expect(restored.totalCacheWriteTokens, original.totalCacheWriteTokens);
-    expect(restored.totalDurationMs, original.totalDurationMs);
-    expect(restored.totalToolCalls, original.totalToolCalls);
-    expect(restored.traceCount, original.traceCount);
-  });
-
   test('equality and hashCode', () {
     const a = TurnTraceSummary(totalInputTokens: 100, traceCount: 2);
     const b = TurnTraceSummary(totalInputTokens: 100, traceCount: 2);

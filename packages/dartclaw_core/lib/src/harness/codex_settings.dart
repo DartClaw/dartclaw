@@ -6,9 +6,20 @@ class CodexSettings {
     'danger-full-access': 'dangerFullAccess',
   };
 
-  static const Map<String, String> _approvalTranslations = {
+  // Codex answers a category set to false itself, with a refusal the guard chain never sees.
+  static const _granularApproval = {
+    'granular': {
+      'mcp_elicitations': true,
+      'request_permissions': true,
+      'rules': true,
+      'sandbox_approval': true,
+      'skill_approval': true,
+    },
+  };
+
+  static const Map<String, Object> _approvalTranslations = {
     'on-request': 'on-request',
-    'unless-allow-listed': 'granular',
+    'unless-allow-listed': _granularApproval,
     'never': 'never',
   };
 
@@ -16,9 +27,17 @@ class CodexSettings {
     return _translate(_sandboxTranslations, yamlValue);
   }
 
-  static String? translateApproval(String? yamlValue) {
+  /// The `approvalPolicy` value for [yamlValue]: a string, or an object for a
+  /// policy that names approval categories.
+  static Object? translateApproval(String? yamlValue) {
     return _translate(_approvalTranslations, yamlValue);
   }
+
+  /// The `initialize` params the approval in [yamlValue] depends on: Codex
+  /// refuses an object policy from a client without `experimentalApi`.
+  static Map<String, dynamic> initializeCapabilities(String? yamlValue) => {
+    if (translateApproval(yamlValue) is Map) 'capabilities': {'experimentalApi': true},
+  };
 
   static Map<String, dynamic> buildDynamicSettings({
     String? model,
@@ -44,7 +63,7 @@ class CodexSettings {
     };
   }
 
-  static String? _translate(Map<String, String> translations, String? yamlValue) {
+  static T? _translate<T>(Map<String, T> translations, String? yamlValue) {
     if (!_hasContent(yamlValue)) {
       return null;
     }

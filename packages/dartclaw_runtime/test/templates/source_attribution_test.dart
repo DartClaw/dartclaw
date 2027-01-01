@@ -18,7 +18,6 @@ void main() {
 
   group('source attribution', () {
     const wikiRef = SourceRef(layer: CitationLayer.wiki, locator: 'wiki/layered-context.md', label: 'Layered context');
-    const memoryRef = SourceRef(layer: CitationLayer.memory, locator: 'MEMORY.md', label: 'Memory note');
 
     test('renders layer badge, marker, and escaped resolvable link', () async {
       final html = await sourceAttributionFragment(
@@ -101,12 +100,8 @@ void main() {
         final placements = [
           await sourceAttributionFragment(sourceRef: ref, marker: 1, resolver: resolver),
           await sourceAttributionFragment(sourceRef: ref, marker: 1, resolver: resolver, showLayerBadge: false),
-          await citationStatementHtml(
-            statement: CitationStatement(text: 'Release moved.', sourceRefs: [ref]),
-            resolver: resolver,
-          ),
         ];
-        expect(placements.map((html) => 'layer-badge--evidence'.allMatches(html).length), [2, 1, 2]);
+        expect(placements.map((html) => 'layer-badge--evidence'.allMatches(html).length), [2, 1]);
         for (final html in placements) {
           expect(html, contains('>Evidence</span>'));
           expect(html, contains('>third-party</span>'));
@@ -127,27 +122,20 @@ void main() {
     });
 
     test('flags unresolvable and missing citations without valid links', () async {
-      final fabricatedHtml = await citationStatementHtml(
-        statement: const CitationStatement(
-          text: 'Fabricated retry claim.',
-          sourceRefs: [SourceRef(layer: CitationLayer.wiki, locator: 'wiki/missing.md', label: 'Missing')],
-        ),
-        resolver: const _MapResolver({
-          CitationLayer.wiki: {'wiki/layered-context.md'},
-        }),
-      );
-      final uncitedHtml = await citationStatementHtml(
-        statement: const CitationStatement(text: 'Uncited claim.', sourceRefs: []),
-        resolver: const _MapResolver({}),
-      );
+      const resolver = _MapResolver({
+        CitationLayer.wiki: {'wiki/layered-context.md'},
+      });
+      for (final ref in const [
+        SourceRef(layer: CitationLayer.wiki, locator: 'wiki/missing.md', label: 'Missing'),
+        null,
+      ]) {
+        final html = await sourceAttributionFragment(sourceRef: ref, marker: 1, resolver: resolver);
 
-      expect(fabricatedHtml, contains('Fabricated retry claim.'));
-      expect(fabricatedHtml, contains('attribution-statement--unattributed'));
-      expect(fabricatedHtml, contains('class="unverified-flag"'));
-      expect(fabricatedHtml, contains('Unverified'));
-      expect(fabricatedHtml, isNot(contains('href=')));
-      expect(uncitedHtml, contains('Uncited claim.'));
-      expect(uncitedHtml, contains('Unverified'));
+        expect(html, contains('source-attribution--unattributed'));
+        expect(html, contains('class="unverified-flag"'));
+        expect(html, contains('Unverified'));
+        expect(html, isNot(contains('href=')));
+      }
     });
 
     test('exposes popover controller and keeps source preview reachable', () async {
@@ -165,20 +153,6 @@ void main() {
       expect(html, isNot(contains('mouseleave->dc-attribution#hide')));
       expect(html, contains('guards intercept the dispatch path'));
       expect(html, contains('Open source'));
-    });
-
-    test('reuses identical attribution markup across packet hub and timeline fixtures', () async {
-      final resolver = const _MapResolver({
-        CitationLayer.memory: {'MEMORY.md'},
-      });
-      final packet = await sourceAttributionFragment(sourceRef: memoryRef, marker: 1, resolver: resolver);
-      final hub = await hubItemAttributionFixture(sourceRef: memoryRef, resolver: resolver);
-      final timeline = await timelineItemAttributionFixture(sourceRef: memoryRef, resolver: resolver);
-
-      expect(hub, contains(packet));
-      expect(timeline, contains(packet));
-      expect(_extractAttribution(hub), packet);
-      expect(_extractAttribution(timeline), packet);
     });
 
     test('wires accessible marker CSS and controller registration', () {
@@ -203,14 +177,6 @@ void main() {
       expect(controller, contains('toggle(event)'));
     });
   });
-}
-
-String _extractAttribution(String html) {
-  final match = RegExp(r'<span class="source-attribution[\s\S]*?</span>\s*</span>').firstMatch(html);
-  if (match == null) {
-    fail('Expected source attribution markup in $html');
-  }
-  return match.group(0)!;
 }
 
 final class _MapResolver implements CitationSourceResolver {

@@ -40,8 +40,10 @@ class TracesListCommand extends ConnectedCommand {
     final traces = ((payload['traces'] as List?) ?? const [])
         .map((trace) => Map<String, dynamic>.from(trace as Map))
         .toList(growable: false);
+    final idWidth = idColumnWidth(traces.map((trace) => trace['id']), 12);
+    final sessionWidth = idColumnWidth(traces.map((trace) => trace['sessionId']), 12);
     writeLine(
-      '  ${'TURN_ID'.padRight(12)}  ${'SESSION'.padRight(12)}  ${'PROVIDER'.padRight(8)}  ${'MODEL'.padRight(12)}  ${'DURATION'.padRight(10)}  ${'IN_TOKENS'.padRight(10)}  ${'OUT_TOKENS'.padRight(10)}  ${'CACHE_R'.padRight(8)}  ${'CACHE_W'.padRight(8)}  TOOLS',
+      '  ${'TURN_ID'.padRight(idWidth)}  ${'SESSION'.padRight(sessionWidth)}  ${'PROVIDER'.padRight(8)}  ${'MODEL'.padRight(12)}  ${'DURATION'.padRight(10)}  ${'IN_TOKENS'.padRight(10)}  ${'OUT_TOKENS'.padRight(10)}  ${'CACHE_R'.padRight(8)}  ${'CACHE_W'.padRight(8)}  TOOLS',
     );
     for (final trace in traces) {
       final retainedToolCalls = ((trace['toolCalls'] as List?) ?? const []).length;
@@ -50,8 +52,8 @@ class TracesListCommand extends ConnectedCommand {
           ? '$toolCallCount ($retainedToolCalls retained)'
           : '$toolCallCount';
       writeLine(
-        '  ${truncate(trace['id']?.toString() ?? '', 12).padRight(12)}  '
-        '${truncate(trace['sessionId']?.toString() ?? '', 12).padRight(12)}  '
+        '  ${(trace['id']?.toString() ?? '').padRight(idWidth)}  '
+        '${(trace['sessionId']?.toString() ?? '').padRight(sessionWidth)}  '
         '${(trace['provider']?.toString() ?? '—').padRight(8)}  '
         '${truncate(trace['model']?.toString() ?? '—', 12).padRight(12)}  '
         '${humanizeDurationMs(trace['durationMs'] as num?, dropZeroRemainder: false).padRight(10)}  '

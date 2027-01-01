@@ -70,9 +70,6 @@
       <button type="button" class="palette-item menu-item" role="menuitemradio" data-inbox-group="none">
         <span class="menu-tick"></span><span class="palette-item-label">None</span>
       </button>
-      <button type="button" class="palette-item menu-item" role="menuitemradio" data-inbox-group="project" data-project-controls hidden>
-        <span class="menu-tick"></span><span class="palette-item-label">Project</span>
-      </button>
       <button type="button" class="palette-item menu-item" role="menuitemradio" data-inbox-group="status">
         <span class="menu-tick"></span><span class="palette-item-label">Status</span>
       </button>
@@ -262,16 +259,6 @@
   <div tl:if="${navOnly}" class="session-list"></div>
 
   <div tl:if="${hasNav}" class="sidebar-footer">
-    <nav tl:if="${showExtensionNav}" class="sidebar-section sidebar-extension-nav"
-      aria-label="Extension navigation">
-      <div class="sidebar-section-label">Extensions</div>
-      <a tl:each="nav : ${extensionNavItems}" class="sidebar-nav-item"
-        tl:classappend="${nav.active} ? 'active' : ''"
-        tl:attr="href=${nav.href},hx-get=${nav.href},aria-current=${nav.ariaCurrent},data-icon=${nav.icon}"
-        hx-target="#main-content" hx-select="#main-content" hx-swap="outerHTML" hx-push-url="true"
-        hx-select-oob="#topbar,#restart-banner-slot,#sidebar"
-        tl:text="${nav.label}">Link</a>
-    </nav>
     <details tl:if="${showSystemNav}" class="sidebar-system-menu">
       <summary class="sidebar-system-trigger">
         <span class="sidebar-system-trigger-label" data-icon="server"

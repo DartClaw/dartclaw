@@ -6,13 +6,10 @@ import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
-import '../api/api_helpers.dart';
 import 'page_registry.dart';
 import 'sidebar_data_builder.dart';
 import 'web_utils.dart';
 import 'whatsapp_pairing.dart';
-
-const _maxPairingFormBytes = 8 * 1024;
 
 final _log = Logger('whatsappPairing');
 
@@ -32,82 +29,50 @@ Router whatsappPairingRoutes({
   // GET /pairing — WhatsApp pairing/status page.
   router.get('/pairing', (Request request) async {
     final sidebarData = await buildMinimalSidebarData(sessions, tasksEnabled: tasksEnabled);
-    final fragment = wantsFragment(request);
-    final pairingCode = request.requestedUri.queryParameters['code'];
+    final gowa = whatsAppChannel.gowa;
 
-    // Sidecar crashed / restarting
-    if (!whatsAppChannel.gowa.isRunning && whatsAppChannel.gowa.restartCount > 0) {
-      return Response.ok(
-        whatsappPairingTemplate(
-          showReconnecting: true,
-          restartAttempt: whatsAppChannel.gowa.restartCount,
-          maxRestartAttempts: whatsAppChannel.gowa.maxRestartAttempts,
-          sidebarData: sidebarData,
-          navItems: pageRegistry.navItems(activePage: 'Settings'),
-          fragmentOnly: fragment,
-          appName: appName,
-        ),
-        headers: htmlHeaders,
-      );
-    }
-
-    if (!whatsAppChannel.gowa.isRunning) {
-      return Response.ok(
-        whatsappPairingTemplate(
-          sidebarData: sidebarData,
-          navItems: pageRegistry.navItems(activePage: 'Settings'),
-          fragmentOnly: fragment,
-          appName: appName,
-        ),
-        headers: htmlHeaders,
-      );
-    }
-
-    try {
-      final status = await whatsAppChannel.gowa.status();
-      if (status.isLoggedIn) {
-        return Response.ok(
-          whatsappPairingTemplate(
-            isConnected: true,
-            connectedPhone: jidToPhone(whatsAppChannel.gowa.pairedJid ?? status.deviceId),
-            sidebarData: sidebarData,
-            navItems: pageRegistry.navItems(activePage: 'Settings'),
-            fragmentOnly: fragment,
-          ),
-          headers: htmlHeaders,
-        );
+    var isConnected = false;
+    String? connectedPhone;
+    String? qrImageUrl;
+    var qrDuration = 60;
+    if (gowa.isRunning) {
+      try {
+        final status = await gowa.status();
+        if (status.isLoggedIn) {
+          isConnected = true;
+          connectedPhone = jidToPhone(gowa.pairedJid ?? status.deviceId);
+        } else {
+          final loginQr = await gowa.loginQr();
+          // Use local proxy URL to avoid CSP img-src blocking.
+          if (loginQr.url != null) qrImageUrl = '/whatsapp/pairing/qr';
+          qrDuration = loginQr.durationSeconds;
+        }
+      } catch (e) {
+        // Sidecar unreachable (e.g. connection refused) — fall through to the
+        // clean "Not Connected" setup card rather than leaking the raw exception
+        // (errno/address/port) into the UI. Log server-side for diagnosability.
+        _log.fine('GOWA status check failed: $e');
       }
-      // GOWA reachable but not logged in — show QR + pairing code
-      final loginQr = await whatsAppChannel.gowa.loginQr();
-      // Use local proxy URL to avoid CSP img-src blocking.
-      final proxyUrl = loginQr.url != null ? '/whatsapp/pairing/qr' : null;
-      return Response.ok(
-        whatsappPairingTemplate(
-          qrImageUrl: proxyUrl,
-          qrDuration: loginQr.durationSeconds,
-          pairingCode: pairingCode,
-          sidebarData: sidebarData,
-          navItems: pageRegistry.navItems(activePage: 'Settings'),
-          fragmentOnly: fragment,
-          appName: appName,
-        ),
-        headers: htmlHeaders,
-      );
-    } catch (e) {
-      // Sidecar unreachable (e.g. connection refused) — render the clean
-      // "Not Connected" setup card rather than leaking the raw exception
-      // (errno/address/port) into the UI. Log server-side for diagnosability.
-      _log.fine('GOWA status check failed: $e');
-      return Response.ok(
-        whatsappPairingTemplate(
-          sidebarData: sidebarData,
-          navItems: pageRegistry.navItems(activePage: 'Settings'),
-          fragmentOnly: fragment,
-          appName: appName,
-        ),
-        headers: htmlHeaders,
-      );
     }
+
+    return Response.ok(
+      whatsappPairingTemplate(
+        isConnected: isConnected,
+        showReconnecting: !gowa.isRunning && gowa.restartCount > 0,
+        connectedPhone: connectedPhone,
+        qrImageUrl: qrImageUrl,
+        qrDuration: qrDuration,
+        // Shown while connected too: a failed Disconnect leaves the phone linked.
+        error: request.requestedUri.queryParameters['error'],
+        restartAttempt: gowa.restartCount,
+        maxRestartAttempts: gowa.maxRestartAttempts,
+        sidebarData: sidebarData,
+        navItems: pageRegistry.navItems(activePage: 'Settings'),
+        fragmentOnly: wantsFragment(request),
+        appName: appName,
+      ),
+      headers: htmlHeaders,
+    );
   });
 
   // GET /pairing/qr — proxy QR image from GOWA to avoid CSP issues.
@@ -162,28 +127,6 @@ Router whatsappPairingRoutes({
       return Response.found('/whatsapp/pairing');
     } catch (e) {
       final msg = Uri.encodeQueryComponent('Failed to disconnect: $e');
-      return Response.found('/whatsapp/pairing?error=$msg');
-    }
-  });
-
-  // POST /pairing/code — request pairing code for a phone number.
-  router.post('/pairing/code', (Request request) async {
-    try {
-      final bodyResult = await readRequestBody(request, maxBytes: _maxPairingFormBytes);
-      if (bodyResult.error != null) return bodyResult.error!;
-      final params = Uri.splitQueryString(bodyResult.body!);
-      final phone = params['phone'] ?? '';
-      if (phone.isEmpty) {
-        return Response.found('/whatsapp/pairing?error=${Uri.encodeQueryComponent('Phone number is required')}');
-      }
-      final result = await whatsAppChannel.gowa.requestPairingCode(phone);
-      final code = result['code']?.toString() ?? result['pairing_code']?.toString();
-      if (code != null) {
-        return Response.found('/whatsapp/pairing?code=${Uri.encodeQueryComponent(code)}');
-      }
-      return Response.found('/whatsapp/pairing?error=${Uri.encodeQueryComponent('No pairing code returned')}');
-    } catch (e) {
-      final msg = Uri.encodeQueryComponent('Failed to get pairing code: $e');
       return Response.found('/whatsapp/pairing?error=$msg');
     }
   });

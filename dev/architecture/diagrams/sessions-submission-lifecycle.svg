@@ -113,7 +113,7 @@
     <text class="name" x="36" y="135">preparing</text>
     <text class="sub" x="36" y="153">commitState</text>
     <g class="chip k-neu"><rect x="36" y="162" width="64" height="16" rx="8"/><text x="43" y="174">↻ replay</text></g>
-    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">preparing</tspan> · the claim is persisted in meta.json before any other step</text><text class="p2" x="36" y="600">then attachments (sha256), the transcript message, the record file, and commit. A restart replays the sequence idempotently.</text></g>
+    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">preparing</tspan> · standalone saves the claim to meta.json before writing the transcript</text><text class="p2" x="36" y="600">The installed server commits original, search terms, queue identity and verified attachment uses together.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#submission-lifecycle"><g class="n tint k-host" id="accepted">
     <rect class="box" x="222" y="112" width="170" height="74" rx="9"/>
@@ -133,9 +133,9 @@
   <a href="../session-state-architecture.md#submission-lifecycle"><g class="n solid k-host" id="running">
     <rect class="box" x="680" y="112" width="296" height="74" rx="9"/>
     <text class="name" x="692" y="135">running</text>
-    <text class="sub" x="692" y="153">turn reserved, executeTurn started</text>
+    <text class="sub" x="692" y="153">turn reserved, attempt recorded</text>
     <g class="chip k-neu"><rect x="692" y="162" width="82" height="16" rx="8"/><text x="699" y="174">↻ recover</text></g>
-    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">running</tspan> · workState running carries the turnId; _observeOutcome waits for the stored outcome</text><text class="p2" x="36" y="600">After restart, a linked successful original confirms completion. Otherwise the claim becomes uncertain and is never resent.</text></g>
+    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">running</tspan> · workState running carries the turnId; _observeOutcome waits for the stored outcome</text><text class="p2" x="36" y="600">A receipt confirms completion after restart. An open provider claim blocks retry until independent evidence resolves it.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#submission-lifecycle"><g class="n tint k-ext" id="queued">
     <rect class="box" x="222" y="262" width="170" height="74" rx="9"/>
@@ -157,7 +157,7 @@
     <text class="name" x="692" y="285">terminal</text>
     <text class="sub" x="692" y="303">completed | failed | cancelled</text>
     <text class="sub" x="692" y="321">success records the linked exchange</text>
-    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">terminal</tspan> · _observeOutcome records the terminal state and the tool records</text><text class="p2" x="36" y="600">A completed answer stores its request ID and completion position before the next queued request can dispatch.</text></g>
+    <g class="d"><text class="p1" x="36" y="580"><tspan class="b">terminal</tspan> · _observeOutcome records the terminal state and the tool records</text><text class="p2" x="36" y="600">The original, request link, position and provider receipt commit before another queued request starts.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#shutdown"><g class="n tint k-sec" id="held">
     <rect class="box" x="222" y="408" width="408" height="62" rx="9"/>

@@ -18,6 +18,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowLoop,
         WorkflowRun,
+        WorkflowService,
         WorkflowStep,
         WorkflowTaskType,
         WorkflowVariable;
@@ -35,6 +36,11 @@ const _credentials = CredentialsConfig(entries: {'github': CredentialEntry.githu
 const _shipTitle = 'Add search';
 const _shipBody = '## Ship summary\n\nAdds search.';
 const _prUrl = 'https://github.com/acme/app/pull/7';
+
+/// Advances the run's integration branch by one commit, from the project checkout a bash step runs in.
+const _commitOnIntegrationBranch =
+    r'branch=$(git for-each-ref --format="%(refname)" refs/heads/dartclaw) && '
+    r'git update-ref "$branch" "$(git commit-tree "$branch^{tree}" -p "$branch" -m "Add search")"';
 
 /// Pushes to the local bare repository standing in for the GitHub remote, so
 /// the publish lane's remote-tracking refresh finds the pushed revision.
@@ -66,8 +72,7 @@ void main() {
   late Directory invocationRepo;
   late String checkout;
   late String bareRepo;
-  late InMemoryWorkflowRunRepository workflowRuns;
-  late InMemoryTaskRepository tasks;
+  late WorkflowService workflowRuns;
   late _BareRepoPushService pushService;
   late FakeGitHubApi gitHub;
 
@@ -109,8 +114,6 @@ void main() {
     // The clone a remote-backed config project lives in. Every fetch and push
     // publish makes to the GitHub remote lands in the bare repository instead.
     checkout = clone(p.join(tempDir.path, 'projects', 'app'), github: true);
-    workflowRuns = InMemoryWorkflowRunRepository();
-    tasks = InMemoryTaskRepository();
     pushService = _BareRepoPushService(bareRepo);
   });
 
@@ -161,54 +164,54 @@ void main() {
       environment: environment,
       runtimeCwd: cwd ?? invocationRepo.path,
       harnessFactory: harnessFactoryFor(harness),
-      taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
-      taskRepositoryFactory: (_) => tasks,
-      workflowRunRepositoryFactory: (_) => workflowRuns,
-      agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),
-      workflowStepExecutionRepositoryFactory: (_) => InMemoryWorkflowStepExecutionRepository(),
-      executionRepositoryTransactorFactory: (_) => const InMemoryExecutionRepositoryTransactor(),
       stderrLine: (_) {},
       exitFn: unexpectedExit,
       providerAuthPreflight: FakeProviderAuthPreflight(),
       remotePushServiceOverride: pushService,
     );
     final runtime = await staging.completeForExecution({config.agent.provider});
+    workflowRuns = runtime.workflowService;
     addTearDown(runtime.shutdown);
     return runtime;
   }
 
-  WorkflowDefinition definition({bool approvalGate = false, String? handoffPath}) => WorkflowDefinition(
-    name: 'ship-pr',
-    description: 'Publishes the pull request a step hands off',
-    variables: const {'PROJECT': WorkflowVariable(required: true, description: 'Target project')},
-    project: '{{PROJECT}}',
-    gitStrategy: const WorkflowGitStrategy(
-      integrationBranch: true,
-      promotion: 'none',
-      publish: true,
-      publishPullRequest: 'pull_request',
-      worktree: WorkflowGitWorktreeStrategy(mode: WorkflowGitWorktreeMode.inline),
-    ),
-    steps: [
-      // Stands in for the built-ins' `ship` step, which hands publish the pull
-      // request in place of opening it.
-      WorkflowStep(
-        id: 'ship',
-        name: 'Ship',
-        taskType: WorkflowTaskType.bash,
-        prompts: [
-          if (handoffPath == null)
-            "printf '%s' '${jsonEncode({'title': _shipTitle, 'body': _shipBody})}'"
-          else
-            "printf '%s' '$handoffPath'",
+  WorkflowDefinition definition({bool approvalGate = false, bool changes = true, String? handoffPath}) =>
+      WorkflowDefinition(
+        name: 'ship-pr',
+        description: 'Publishes the pull request a step hands off',
+        variables: const {'PROJECT': WorkflowVariable(required: true, description: 'Target project')},
+        project: '{{PROJECT}}',
+        gitStrategy: const WorkflowGitStrategy(
+          integrationBranch: true,
+          promotion: 'none',
+          publish: true,
+          publishPullRequest: 'pull_request',
+          worktree: WorkflowGitWorktreeStrategy(mode: WorkflowGitWorktreeMode.inline),
+        ),
+        steps: [
+          // Stands in for the built-ins' steps: it commits a change, then hands publish the pull request in place of
+          // opening it.
+          WorkflowStep(
+            id: 'ship',
+            name: 'Ship',
+            taskType: WorkflowTaskType.bash,
+            prompts: [
+              if (handoffPath == null)
+                [
+                  if (changes) _commitOnIntegrationBranch,
+                  "printf '%s' '${jsonEncode({'title': _shipTitle, 'body': _shipBody})}'",
+                ].join(' && ')
+              else
+                "printf '%s' '$handoffPath'",
+            ],
+            outputs: {
+              'pull_request': OutputConfig(format: handoffPath == null ? OutputFormat.json : OutputFormat.path),
+            },
+          ),
+          if (approvalGate)
+            const WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Ship it?']),
         ],
-        outputs: {'pull_request': OutputConfig(format: handoffPath == null ? OutputFormat.json : OutputFormat.path)},
-      ),
-      if (approvalGate)
-        const WorkflowStep(id: 'gate', name: 'Gate', taskType: WorkflowTaskType.approval, prompts: ['Ship it?']),
-    ],
-  );
+      );
 
   /// Has the checkout's `origin` name acme/app on GitHub, served by the bare repository.
   GitHubSshRemote originOnGitHub() => GitHubSshRemote.install(
@@ -243,6 +246,7 @@ void main() {
   /// [handsOff] false the run pushes its branch and hands off no pull request.
   WorkflowDefinition baseDefinition({
     bool handsOff = true,
+    bool changes = false,
     String handoffBase = '{{BASE_BRANCH}}',
     String? publishWhen,
   }) {
@@ -280,7 +284,12 @@ void main() {
             outputs: const {'pull_request': OutputConfig(format: OutputFormat.path)},
           )
         else
-          const WorkflowStep(id: 'work', name: 'Work', taskType: WorkflowTaskType.bash, prompts: ['true']),
+          WorkflowStep(
+            id: 'work',
+            name: 'Work',
+            taskType: WorkflowTaskType.bash,
+            prompts: [changes ? _commitOnIntegrationBranch : 'true'],
+          ),
       ],
     );
   }
@@ -475,7 +484,7 @@ void main() {
   Future<WorkflowRun> settled(String runId, Set<WorkflowRunStatus> statuses) async {
     WorkflowRun? current;
     await waitFor(() {
-      unawaited(workflowRuns.getById(runId).then((value) => current = value));
+      unawaited(workflowRuns.get(runId).then((value) => current = value));
       return current != null && statuses.contains(current!.status);
     }, timeout: const Duration(seconds: 20));
     return current!;
@@ -640,7 +649,7 @@ void main() {
         'PUBLISH': 'false',
       });
       expect((await finished(local.id)).status, WorkflowRunStatus.completed);
-      final named = await start(runtime, baseDefinition(handsOff: false), {'BASE_BRANCH': 'main'});
+      final named = await start(runtime, baseDefinition(handsOff: false, changes: true), {'BASE_BRANCH': 'main'});
       expect((await finished(named.id)).status, WorkflowRunStatus.completed);
       expect(pullRequestPayload()['base'], 'main');
     });
@@ -768,9 +777,23 @@ void main() {
     final done = await finished((await start(runtime, worktreeDefinition(capped: false), {'PROJECT': ''})).id);
 
     expect(done.status, WorkflowRunStatus.completed, reason: '${done.errorMessage}');
-    final artifacts = [for (final task in await tasks.list()) ...await tasks.listArtifactsByTask(task.id)]
-        .where((artifact) => artifact.kind == ArtifactKind.branch);
+    final artifacts = [
+      for (final task in await runtime.taskService.list()) ...await runtime.taskService.listArtifacts(task.id),
+    ].where((artifact) => artifact.kind == ArtifactKind.branch);
     expect(artifacts.map((artifact) => artifact.path), [dataOf(done)['publish.branch']]);
+  });
+
+  test('a run that changed nothing completes without a push or a pull request', () async {
+    final runtime = await standaloneProcess(configFor(strategy: PrStrategy.githubPr));
+
+    final run = await start(runtime, definition(changes: false));
+    final done = await finished(run.id);
+
+    expect(done.status, WorkflowRunStatus.completed, reason: '${done.errorMessage}');
+    expect(dataOf(done)['publish.status'], 'unchanged');
+    expect(dataOf(done)['publish.pr_url'], isEmpty);
+    expect(pushService.pushedBranches, isEmpty);
+    expect(pullRequestCreations(gitHub), isEmpty);
   });
 
   test('a github-pr project with no remote opens no pull request and fails the publish that promised one', () async {
@@ -1010,7 +1033,7 @@ void main() {
     runGitSync(checkout, ['fetch', 'origin', 'release/1.0:release/1.0']);
     final runtime = await standaloneProcess(configFor(strategy: PrStrategy.githubPr));
 
-    final against = await start(runtime, baseDefinition(handsOff: false), {
+    final against = await start(runtime, baseDefinition(handsOff: false, changes: true), {
       'BRANCH': 'release/1.0',
       'BASE_BRANCH': 'release/1.0',
     });

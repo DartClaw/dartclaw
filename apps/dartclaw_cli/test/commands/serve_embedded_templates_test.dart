@@ -55,7 +55,6 @@ void main() {
         config: config,
         environment: {'DARTCLAW_HOME': tempDir.path},
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: _inMemorySearchIndex,
         harnessFactory: _harnessFactoryFor(worker),
         serverFactory: (server) => server,

@@ -67,11 +67,9 @@ final class ChannelAllowlists(
   final List<GroupEntry> dmRows,
   final List<GroupEntry> groupRows,
 ) {
-  String get groupPath => 'channels.$key.group_allowlist';
-
   List<({String path, List<GroupEntry> rows})> get lists => [
     (path: 'channels.$key.dm_allowlist', rows: dmRows),
-    (path: groupPath, rows: groupRows),
+    (path: 'channels.$key.group_allowlist', rows: groupRows),
   ];
 }
 

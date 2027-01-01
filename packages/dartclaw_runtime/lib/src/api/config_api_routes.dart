@@ -127,87 +127,6 @@ Router configApiRoutes({
       guardEditorService ??
       GuardEditorService(writer: writer, dataDir: dataDir, configNotifier: configNotifier, guardChain: guardChain);
 
-  // GET /api/config/guards — editable extension state.
-  router.get('/api/config/guards', (Request request) {
-    return jsonResponse(200, guardEditor.readState());
-  });
-
-  // POST /api/config/guards/<guard>/<field> — append an editable extension.
-  router.post('/api/config/guards/<guard>/<field>', (Request request, String guard, String field) async {
-    final denied = _requireGuardEditorAdmin(request, 'Guard editing requires an admin user');
-    if (denied != null) return denied;
-    final parsedBody = await readJsonObject(
-      request,
-      maxBytes: _maxConfigJsonBodyBytes,
-      invalidMessage: 'Request body must be valid JSON',
-    );
-    if (parsedBody.error != null) return parsedBody.error;
-    final body = parsedBody.value!;
-    late final GuardEditorResult result;
-    return _writeConfigOrError(
-      () async {
-        result = await guardEditor.createEntry(guard, field, body.containsKey('value') ? body['value'] : body);
-      },
-      () => jsonResponse(201, result.toJson()),
-      onValidation: _guardEditorValidationResponse,
-    );
-  });
-
-  // PUT /api/config/guards/<guard>/<field>/<index> — replace an editable extension.
-  router.put('/api/config/guards/<guard>/<field>/<index>', (
-    Request request,
-    String guard,
-    String field,
-    String index,
-  ) async {
-    final denied = _requireGuardEditorAdmin(request, 'Guard editing requires an admin user');
-    if (denied != null) return denied;
-    const invalidBody = 'Request body must be valid JSON and index must be numeric';
-    final parsedBody = await readJsonObject(request, maxBytes: _maxConfigJsonBodyBytes, invalidMessage: invalidBody);
-    if (parsedBody.error != null) return parsedBody.error;
-    final body = parsedBody.value!;
-    final parsedIndex = int.tryParse(index);
-    if (parsedIndex == null) {
-      return errorResponse(400, 'INVALID_INPUT', invalidBody);
-    }
-    late final GuardEditorResult result;
-    return _writeConfigOrError(
-      () async {
-        result = await guardEditor.updateEntry(
-          guard,
-          field,
-          parsedIndex,
-          body.containsKey('value') ? body['value'] : body,
-        );
-      },
-      () => jsonResponse(200, result.toJson()),
-      onValidation: _guardEditorValidationResponse,
-    );
-  });
-
-  // DELETE /api/config/guards/<guard>/<field>/<index> — remove an editable extension.
-  router.delete('/api/config/guards/<guard>/<field>/<index>', (
-    Request request,
-    String guard,
-    String field,
-    String index,
-  ) async {
-    final denied = _requireGuardEditorAdmin(request, 'Guard editing requires an admin user');
-    if (denied != null) return denied;
-    final parsedIndex = int.tryParse(index);
-    if (parsedIndex == null) {
-      return errorResponse(400, 'INVALID_INPUT', 'Index must be numeric');
-    }
-    late final GuardEditorResult result;
-    return _writeConfigOrError(
-      () async {
-        result = await guardEditor.deleteEntry(guard, field, parsedIndex);
-      },
-      () => jsonResponse(200, result.toJson()),
-      onValidation: _guardEditorValidationResponse,
-    );
-  });
-
   // POST /api/config/guards/test — evaluate a sample through real guard semantics.
   router.post('/api/config/guards/test', (Request request) async {
     final denied = _requireGuardEditorAdmin(request, 'Guard testing requires an admin user');
@@ -297,69 +216,11 @@ Router configApiRoutes({
     );
   });
 
-  // PUT /api/scheduling/jobs/<name> — update existing job
-  router.put('/api/scheduling/jobs/<name>', (Request request, String rawName) async {
-    final name = decodePathSegment(rawName);
-    final parsedBody = await readJsonObject(
-      request,
-      maxBytes: _maxConfigJsonBodyBytes,
-      invalidMessage: 'Request body must be a non-empty JSON object',
-      requireNonEmpty: true,
-    );
-    if (parsedBody.error != null) return parsedBody.error;
-    return _scheduleMutationResponse(
-      await scheduleMutations.updateJob(name, parsedBody.value!),
-      applied: (job) => jsonResponse(200, {'job': job}),
-    );
-  });
-
   // DELETE /api/scheduling/jobs/<name>
   router.delete('/api/scheduling/jobs/<name>', (Request request, String rawName) async {
     final name = decodePathSegment(rawName);
     return _scheduleMutationResponse(
       await scheduleMutations.deleteJob(name),
-      applied: (_) => jsonResponse(200, {'deleted': true}),
-    );
-  });
-
-  // --- Automation scheduled task CRUD ---
-
-  // POST /api/scheduling/tasks — create a new scheduled task
-  router.post('/api/scheduling/tasks', (Request request) async {
-    final parsedBody = await readJsonObject(
-      request,
-      maxBytes: _maxConfigJsonBodyBytes,
-      invalidMessage: 'Request body must be a non-empty JSON object',
-      requireNonEmpty: true,
-    );
-    if (parsedBody.error != null) return parsedBody.error;
-    return _scheduleMutationResponse(
-      await scheduleMutations.createTask(parsedBody.value!),
-      applied: (task) => jsonResponse(201, {'task': task}),
-    );
-  });
-
-  // PUT /api/scheduling/tasks/<id> — update existing scheduled task
-  router.put('/api/scheduling/tasks/<id>', (Request request, String rawId) async {
-    final id = decodePathSegment(rawId);
-    final parsedBody = await readJsonObject(
-      request,
-      maxBytes: _maxConfigJsonBodyBytes,
-      invalidMessage: 'Request body must be a non-empty JSON object',
-      requireNonEmpty: true,
-    );
-    if (parsedBody.error != null) return parsedBody.error;
-    return _scheduleMutationResponse(
-      await scheduleMutations.updateTask(id, parsedBody.value!),
-      applied: (task) => jsonResponse(200, {'task': task}),
-    );
-  });
-
-  // DELETE /api/scheduling/tasks/<id>
-  router.delete('/api/scheduling/tasks/<id>', (Request request, String rawId) async {
-    final id = decodePathSegment(rawId);
-    return _scheduleMutationResponse(
-      await scheduleMutations.deleteTask(id),
       applied: (_) => jsonResponse(200, {'deleted': true}),
     );
   });
@@ -474,7 +335,10 @@ Router configApiRoutes({
       invalidMessage: 'Request body must be valid JSON',
     );
     if (parsedBody.error != null) return parsedBody.error;
-    return _channelAccessResponse(await channelAccess.confirmPairing(type, parsedBody.value!['code']));
+    final body = parsedBody.value!;
+    return _channelAccessResponse(
+      await channelAccess.confirmPairing(type, body['code'], development: body['development']),
+    );
   });
 
   // POST /api/channels/<type>/dm-pairing/reject — reject a pairing
@@ -486,16 +350,6 @@ Router configApiRoutes({
     );
     if (parsedBody.error != null) return parsedBody.error;
     return _channelAccessResponse(channelAccess.rejectPairing(type, parsedBody.value!['code']));
-  });
-
-  // GET /api/channels/pairing-counts — pending counts for badge display
-  router.get('/api/channels/pairing-counts', (Request request) {
-    return jsonResponse(200, {
-      'whatsapp': whatsAppChannel?.dmAccess.pendingPairings.length ?? 0,
-      'signal': signalChannel?.dmAccess.pendingPairings.length ?? 0,
-      'google_chat': googleChatChannel?.dmAccess?.pendingPairings.length ?? 0,
-      'slack': slackChannel?.dmAccess.pendingPairings.length ?? 0,
-    });
   });
 
   return router;
@@ -517,28 +371,6 @@ Response _channelAccessResponse(ChannelAccessResult result, {int successStatus =
   ChannelAccessApplied(:final body) => jsonResponse(successStatus, body),
   ChannelAccessRefused(:final status, :final code, :final message) => errorResponse(status, code, message),
 };
-
-/// Runs [write], returning [onSuccess] on completion. Maps the shared config-write
-/// failure modes to their canonical responses: [StateError] → 500 `BACKUP_FAILED`,
-/// [FileSystemException] → 500 `WRITE_FAILED`. When [onValidation] is supplied, a
-/// [GuardEditorValidationException] is routed through it instead of propagating.
-Future<Response> _writeConfigOrError(
-  Future<void> Function() write,
-  Response Function() onSuccess, {
-  Response Function(GuardEditorValidationException)? onValidation,
-}) async {
-  try {
-    await write();
-    return onSuccess();
-  } on GuardEditorValidationException catch (e) {
-    if (onValidation == null) rethrow;
-    return onValidation(e);
-  } on StateError catch (e) {
-    return errorResponse(500, 'BACKUP_FAILED', e.message);
-  } on FileSystemException catch (e) {
-    return errorResponse(500, 'WRITE_FAILED', 'Config write failed: ${e.message}');
-  }
-}
 
 /// Returns a 403 response when [request] lacks guard-editor admin access, else null.
 Response? _requireGuardEditorAdmin(Request request, String message) {

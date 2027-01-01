@@ -1,8 +1,24 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+
+import 'host_worktree_git.dart';
+
+import 'package:uuid/uuid.dart';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
+        systemReviewResolver,
+        DatabaseAgentExecutionRepository,
+        DatabaseExecutionRepositoryTransactor,
+        DatabaseTaskRepository,
+        PostgresBackend,
+        TaskEventService,
+        ReviewResolver,
+        ReviewResolverKind,
         ArtifactKind,
         EventBus,
         ReviewFeedback,
@@ -16,11 +32,14 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         TaskStatus,
         TaskStatusChangedEvent,
         WorkflowTaskService;
-import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunRepository;
+import 'package:dartclaw_workflow/dartclaw_workflow.dart'
+    show WorkflowRunRepository, WorkflowEffects, DatabaseWorkflowRunRepository;
 
 import 'delegated_turn_provenance.dart';
 import 'task_config_view.dart';
 import 'task_event_recorder.dart';
+
+part 'task_effects.dart';
 
 /// Thrown when a task transition fails because the stored version does not
 /// match the expected version (concurrent modification detected).
@@ -44,6 +63,8 @@ final class WorkAdmissionRefused extends StateError {
 /// Business logic layer for task CRUD and lifecycle operations.
 class TaskService implements WorkflowTaskService {
   final TaskRepository _repo;
+  final TaskEffects? effects;
+  bool _recovering = false;
   final AgentExecutionRepository? _agentExecutionRepository;
   final ExecutionRepositoryTransactor? _executionTransactor;
   final EventBus? _eventBus;
@@ -58,6 +79,7 @@ class TaskService implements WorkflowTaskService {
   /// Standalone records the timeline and omits the hosted review feedback row.
   new(
     this._repo, {
+    this.effects,
     AgentExecutionRepository? agentExecutionRepository,
     ExecutionRepositoryTransactor? executionTransactor,
     EventBus? eventBus,
@@ -109,7 +131,6 @@ class TaskService implements WorkflowTaskService {
     required String title,
     required String description,
     bool autoStart = false,
-    String? goalId,
     String? acceptanceCriteria,
     String? createdBy,
     String? provider,
@@ -186,7 +207,6 @@ class TaskService implements WorkflowTaskService {
       id: id,
       title: title,
       description: description,
-      goalId: goalId,
       acceptanceCriteria: acceptanceCriteria,
       configJson: sanitizedConfig,
       createdAt: timestamp,
@@ -233,6 +253,12 @@ class TaskService implements WorkflowTaskService {
   /// Returns the task with [id], or null when missing.
   @override
   Future<Task?> get(String id) => _repo.getById(id);
+
+  /// Run-list fields only on the hosted store.
+  Future<List<Task>> summaries({TaskStatus? status}) => switch (_repo) {
+    final DatabaseTaskRepository db when effects != null => db.summaries(status: status),
+    _ => list(status: status),
+  };
 
   /// Lists tasks with an optional status filter.
   @override
@@ -283,9 +309,19 @@ class TaskService implements WorkflowTaskService {
     final task = await _requireTask(taskId, expectedVersion: expectedVersion);
     if (newStatus == TaskStatus.queued || newStatus == TaskStatus.running) await requireExecutionAuthority(task);
     final oldStatus = task.status;
+    if (!_recovering) {
+      await effects?.requireClear(
+        task.id,
+        accepting: newStatus == TaskStatus.accepted || oldStatus == TaskStatus.running,
+      );
+    }
     final timestamp = now ?? DateTime.now();
     final source = configJson == null ? task : task.copyWith(configJson: configJson);
-    final transitioned = source.transition(newStatus, now: timestamp);
+    // A verified late receipt can complete the original interrupted execution without a second checkout.
+    final active = _recovering && oldStatus == TaskStatus.interrupted
+        ? source.copyWith(status: TaskStatus.running)
+        : source;
+    final transitioned = active.transition(newStatus, now: timestamp);
     final nextExecution = _nextAgentExecutionForTransition(task, transitioned);
     final persistedTransition = transitioned.copyWith(agentExecution: nextExecution);
     final updated = await _persistTransition(
@@ -330,6 +366,14 @@ class TaskService implements WorkflowTaskService {
 
   static const _sentinel = Object();
 
+  /// Persist the revision before handing its reply to the channel.
+  Future<Task> finishRevision(Task task, TaskStatus status) => transition(
+    task.id,
+    status,
+    expectedVersion: task.version,
+    configJson: {...task.configJson}..remove('pushBackComment'),
+  );
+
   /// Updates mutable fields on a non-terminal task. Supply [expectedVersion]
   /// when the change depends on an earlier read of the task.
   ///
@@ -350,6 +394,7 @@ class TaskService implements WorkflowTaskService {
     int? expectedVersion,
   }) async {
     final task = await _requireTask(taskId, expectedVersion: expectedVersion);
+    await effects?.requireClear(task.id);
     if (task.status.terminal) {
       throw StateError('Cannot update terminal task: ${task.status.name}');
     }
@@ -389,7 +434,7 @@ class TaskService implements WorkflowTaskService {
     if (nextExecution != currentExecution && nextExecution != null && agentExecutionRepository != null) {
       persisted = await _commit(() async {
         if (!await _repo.updateMutableFieldsIfStatus(updated, expectedStatus: task.status)) return false;
-        await _persistAgentExecution(agentExecutionRepository, nextExecution, trigger: 'system');
+        await _persistAgentExecution(agentExecutionRepository, nextExecution);
         return true;
       });
     } else {
@@ -432,6 +477,7 @@ class TaskService implements WorkflowTaskService {
     if (task.status.terminal) {
       return task;
     }
+    await effects?.requireClear(taskId);
     await _repo.mergeConfigJsonIfStatus(taskId, patch, expectedStatus: task.status);
     // Return the freshest snapshot even when the merge was a no-op (e.g.
     // status drifted); callers downstream read-through this state.
@@ -444,13 +490,24 @@ class TaskService implements WorkflowTaskService {
     if (!task.status.terminal) {
       throw StateError('Cannot delete non-terminal task: ${task.status.name}');
     }
+    await requireArtifactRelease(task);
+    if (effects case final owner?) {
+      await owner._retire(task);
+    } else {
+      await _repo.delete(taskId);
+    }
+  }
+
+  /// Deletion and age-based cleanup both preserve unproven external effects.
+  Future<void> requireArtifactRelease(Task task) async {
     if (task.workflowRunId case final runId?) {
+      if (effects case final owner?) await WorkflowEffects(owner._db).requireSettled(runId, recovering: true);
       final status = (await _workflowRuns?.getById(runId))?.status;
       if (status != WorkflowRunStatus.completed && status != WorkflowRunStatus.cancelled) {
         throw StateError('Cannot delete a workflow task until run $runId is completed or cancelled');
       }
     }
-    await _repo.delete(taskId);
+    await effects?.requireClear(task.id);
   }
 
   /// Adds an artifact row for a task.
@@ -479,11 +536,19 @@ class TaskService implements WorkflowTaskService {
   }
 
   /// Returns the artifact with [id], or null when missing.
-  Future<TaskArtifact?> getArtifact(String id) => _repo.getArtifactById(id);
+  Future<TaskArtifact?> getArtifact(String id) async {
+    final artifact = await _repo.getArtifactById(id);
+    if (artifact != null) await effects?.verifyArtifacts(artifact.taskId, [artifact]);
+    return artifact;
+  }
 
   /// Lists artifacts for the task.
   @override
-  Future<List<TaskArtifact>> listArtifacts(String taskId) => _repo.listArtifactsByTask(taskId);
+  Future<List<TaskArtifact>> listArtifacts(String taskId) async {
+    final rows = await _repo.listArtifactsByTask(taskId);
+    await effects?.verifyArtifacts(taskId, rows);
+    return rows;
+  }
 
   /// Deletes an artifact row.
   Future<void> deleteArtifact(String id) => _repo.deleteArtifact(id);
@@ -503,7 +568,7 @@ class TaskService implements WorkflowTaskService {
   }
 
   void _fireEvent(TaskStatusChangedEvent event) {
-    _eventBus?.fire(event);
+    _eventBus?.fireAfterCommit(event);
   }
 
   AgentExecution? _nextAgentExecutionForTransition(Task current, Task transitioned) {
@@ -535,13 +600,16 @@ class TaskService implements WorkflowTaskService {
     final executionChanged =
         execution != null && repository != null && nextExecution != null && nextExecution != execution;
     final feedbackStore = feedback == null ? null : _reviewFeedback;
-    if (!executionChanged && feedbackStore == null && _eventRecorder == null) {
+    if (effects == null && !executionChanged && feedbackStore == null && _eventRecorder == null) {
       return _repo.updateIfStatus(transitioned, expectedStatus: original.status);
     }
     return _commit(() async {
       if (!await _repo.updateIfStatus(transitioned, expectedStatus: original.status)) return false;
+      if (original.status == TaskStatus.running || transitioned.status == TaskStatus.accepted || _recovering) {
+        await effects?.settled(original.id);
+      }
       if (executionChanged) {
-        await _persistAgentExecution(repository, nextExecution, trigger: trigger, timestamp: timestamp);
+        await _persistAgentExecution(repository, nextExecution);
       }
       if (feedback != null) await feedbackStore?.append(feedback);
       await _eventRecorder?.recordStatusChanged(
@@ -563,17 +631,12 @@ class TaskService implements WorkflowTaskService {
     return EventBus.publishAfterCommit(() => transactor.transaction(write));
   }
 
-  Future<void> _persistAgentExecution(
-    AgentExecutionRepository repository,
-    AgentExecution execution, {
-    required String trigger,
-    DateTime? timestamp,
-  }) async {
+  Future<void> _persistAgentExecution(AgentExecutionRepository repository, AgentExecution execution) async {
     final existing = await repository.get(execution.id);
     if (existing == null) {
       await repository.create(execution);
     } else if (existing != execution) {
-      await repository.update(execution, trigger: trigger, timestamp: timestamp);
+      await repository.update(execution);
     }
   }
 

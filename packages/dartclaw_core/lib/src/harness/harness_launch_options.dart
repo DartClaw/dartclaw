@@ -11,7 +11,7 @@ class HarnessLaunchOptions {
   /// Optional model override for spawned turns.
   ///
   /// Supports bare names (`opus`, `sonnet`, `haiku`) and context-window
-  /// suffixes (`opus[1m]`). When null, the harness falls back to `opus[1m]`.
+  /// suffixes (`opus[1m]`). When null, the provider's own default applies.
   final String? model;
 
   /// Optional reasoning effort level, passed verbatim to the provider binary.

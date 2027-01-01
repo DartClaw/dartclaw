@@ -97,7 +97,7 @@ void main() {
       await pumpEventQueue();
 
       expect(turns.startTurnCallCount, 1);
-      expect(records.calls, ['insert', 'finish'], reason: 'only the in-flight fire is recorded');
+      expect(records.calls, ['store', 'finish'], reason: 'only the in-flight fire is recorded');
     });
 
     test('a callback job and a shell job', () async {
@@ -151,7 +151,7 @@ void main() {
       expect(run.endedAt, isNotNull);
       expect(run.endedAt!.isBefore(run.startedAt), isFalse);
       expect(_tokens(run), (1000, 200, 500, 50));
-      expect(records.calls, ['insert', 'finish']);
+      expect(records.calls, ['store', 'finish']);
     });
 
     test('an on-demand run leaves one completed record', () async {
@@ -163,7 +163,7 @@ void main() {
 
       expect(records.single.status, PromptJobRunStatus.completed);
       expect(records.single.inputTokens, 7);
-      expect(records.calls, ['insert', 'finish']);
+      expect(records.calls, ['store', 'finish']);
       expect(delivery.calls, hasLength(1));
     });
 
@@ -180,7 +180,7 @@ void main() {
       expect(run.status, PromptJobRunStatus.completed);
       expect(run.error, isNull);
       expect(_tokens(run), (400, 40, 4, 6));
-      expect(records.calls, ['insert', 'finish']);
+      expect(records.calls, ['store', 'finish']);
       expect(failures, isEmpty);
     });
   });
@@ -200,9 +200,22 @@ void main() {
     expect(run.error, contains('second attempt broke'));
     expect(run.sessionId, turns.sessionIds.last);
     expect(_tokens(run), (33, 3, 3, 4));
-    expect(records.calls, ['insert', 'finish']);
+    expect(records.calls, ['store', 'finish']);
     expect(failures, hasLength(1));
     expect(failures.single.error, run.error);
+  });
+
+  test('a cancelled turn is one failed record that alerts with its cause and delivers nothing', () async {
+    final turns = _ScriptedTurns([_failed('Turn exceeded its 1800s wall-clock budget', status: TurnStatus.cancelled)]);
+    final job = promptJob();
+
+    expect(service(turns, jobs: [job]).runJobNow(job.id), RunScheduledJobResult.started);
+    await pumpEventQueue();
+
+    expect(records.single.status, PromptJobRunStatus.failed);
+    expect(records.single.error, contains('Turn cancelled: Turn exceeded its 1800s wall-clock budget'));
+    expect(failures.single.error, records.single.error);
+    expect(delivery.calls, isEmpty);
   });
 
   test('a turn that throws before its outcome adds no tokens', () async {
@@ -255,7 +268,7 @@ void main() {
       expect(completing.startTurnCallCount, 1, reason: 'a delivered fire is not retried');
       expect(delivery.calls.map((call) => call.result), ['done']);
       expect(failures, hasLength(1));
-      expect(throwing.calls, ['insert', 'finish', 'insert', 'finish']);
+      expect(throwing.calls, ['store', 'finish', 'store', 'finish']);
       expect(
         warnings.where((message) => message.contains('"daily-summary"') && message.contains('run record')),
         hasLength(2),
@@ -299,11 +312,18 @@ _Step _completed({int input = 0, int output = 0, int cacheRead = 0, int cacheWri
       completedAt: DateTime.now(),
     );
 
-_Step _failed(String error, {int input = 0, int output = 0, int cacheRead = 0, int cacheWrite = 0}) =>
+_Step _failed(
+  String error, {
+  TurnStatus status = TurnStatus.failed,
+  int input = 0,
+  int output = 0,
+  int cacheRead = 0,
+  int cacheWrite = 0,
+}) =>
     (sessionId, turnId) => TurnOutcome(
       turnId: turnId,
       sessionId: sessionId,
-      status: TurnStatus.failed,
+      status: status,
       errorMessage: error,
       inputTokens: input,
       outputTokens: output,
@@ -324,6 +344,7 @@ class _ScriptedTurns extends ConfigurableTurnManager {
 
   @override
   Future<TurnOutcome> waitForOutcome(String sessionId, String turnId) async {
+    await super.waitForOutcome(sessionId, turnId);
     sessionIds.add(sessionId);
     final step = _script[sessionIds.length - 1];
     if (step is _Step) return step(sessionId, turnId);
@@ -331,7 +352,7 @@ class _ScriptedTurns extends ConfigurableTurnManager {
   }
 }
 
-/// Keeps inserted records by id and applies [finish] as the repository does; [throwOnWrite] makes every write throw,
+/// Keeps stored records by id and applies [finish] as the repository does; [throwOnWrite] makes every write throw,
 /// [throwOnFinish] only [finish].
 class _RecordingRunRecords implements PromptJobRunRepository {
   new({this.throwOnWrite = false, this.throwOnFinish = false});
@@ -344,10 +365,11 @@ class _RecordingRunRecords implements PromptJobRunRepository {
   PromptJobRun get single => runs.values.single;
 
   @override
-  Future<void> insert(PromptJobRun run) async {
-    calls.add('insert');
+  Future<bool> store(PromptJobRun run) async {
+    calls.add('store');
     if (throwOnWrite) throw StateError('database unavailable');
     runs[run.id] = run;
+    return true;
   }
 
   @override

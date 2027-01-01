@@ -30,23 +30,31 @@ final class PausingInsertMessageService extends MessageService {
   @override
   Future<Message> insertMessageWithIdentity({
     required String sessionId,
+    int? expectedLifetime,
     required String messageId,
     required String role,
     required String content,
     String? metadata,
     required DateTime createdAt,
     bool notifyObserver = true,
+    ConversationAdmissionRecord? admission,
+    List<ChannelMessage> channelInputs = const [],
+    ConversationSettlementRecord? settlement,
   }) async {
     insertStarted.complete();
     await resumeInsert.future;
     return super.insertMessageWithIdentity(
       sessionId: sessionId,
+      expectedLifetime: expectedLifetime,
       messageId: messageId,
       role: role,
       content: content,
       metadata: metadata,
       createdAt: createdAt,
       notifyObserver: notifyObserver,
+      admission: admission,
+      channelInputs: channelInputs,
+      settlement: settlement,
     );
   }
 }

@@ -128,9 +128,15 @@ void main() {
       expect(config.warnings, anyElement(contains('Invalid type for env_allowlist')));
     });
 
-    test('security.bash_step.extra_strip_patterns parses as additive list', () {
-      final config = loadYaml('security:\n  bash_step:\n    extra_strip_patterns:\n      - CUSTOM_FLAG\n');
-      expect(config.security.bashStep.extraStripPatterns, ['CUSTOM_FLAG']);
+    test('the removed extra_strip_patterns loads with a warning that it never filtered output', () {
+      final config = loadYaml(
+        'security:\n  bash_step:\n    env_allowlist: [CUSTOM_ALLOWED]\n    extra_strip_patterns: [CUSTOM_FLAG]\n',
+      );
+      expect(config.security.bashStep.envAllowlist, contains('CUSTOM_ALLOWED'));
+      expect(
+        config.warnings,
+        contains(allOf(contains('security.bash_step.extra_strip_patterns'), contains('never filtered'))),
+      );
     });
   });
 }

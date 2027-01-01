@@ -538,8 +538,8 @@ class WorkflowStep {
 
   /// Optional entry-gate expression evaluated before the step runs.
   ///
-  /// When [entryGate] evaluates false the step is skipped (a `StepSkippedEvent`
-  /// fires, the cursor advances, and the run continues). Mirrors the loop-level
+  /// When [entryGate] evaluates false the step is skipped (the cursor
+  /// advances and the run continues). Mirrors the loop-level
   /// [WorkflowLoop.entryGate] semantic. `null` means "no entry gate – run the
   /// step". Author a `type: approval` step when the run should pause instead.
   final String? entryGate;
@@ -1094,7 +1094,7 @@ class WorkflowGitStrategy {
   /// `auto`) plus nested worktree-only settings.
   final WorkflowGitWorktreeStrategy? worktree;
 
-  /// Promotion strategy (`merge`, `rebase`, `none`).
+  /// Promotion strategy (`merge`, `none`).
   final String? promotion;
 
   /// Publish behavior setting from `publish.enabled`.

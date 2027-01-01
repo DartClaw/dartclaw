@@ -172,6 +172,52 @@ void main() {
         expect(spawnCount, 2);
       });
 
+      for (final (name, end) in [
+        ('cancel', (ClaudeCodeHarness h) => h.cancel()),
+        ('stop', (ClaudeCodeHarness h) => h.stop()),
+      ]) {
+        test('$name during initialize ends the start without waiting for the handshake', () async {
+          final spawned = Completer<void>();
+          final process = FakeProcess(completeExitOnKill: true);
+          final h = buildClaudeHarness(
+            processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) async {
+              spawned.complete();
+              return process;
+            },
+            initializeTimeout: const Duration(seconds: 6),
+          );
+          addTeardownAsync(() => h.dispose());
+
+          final started = expectLater(h.start(), throwsStateError);
+          await spawned.future;
+          await pumpEventQueue();
+          await end(h);
+          await started;
+          expect(h.state, WorkerState.stopped);
+        }, timeout: const Timeout(Duration(seconds: 3)));
+      }
+
+      test('stop while the process spawns ends the start without a handshake', () async {
+        final spawning = Completer<void>();
+        final spawned = Completer<Process>();
+        final h = buildClaudeHarness(
+          processFactory: (exe, args, {workingDirectory, environment, includeParentEnvironment = true}) {
+            spawning.complete();
+            return spawned.future;
+          },
+          initializeTimeout: const Duration(seconds: 6),
+        );
+        addTeardownAsync(() => h.dispose());
+
+        final started = expectLater(h.start(), throwsStateError);
+        await spawning.future;
+        final stopped = h.stop();
+        spawned.complete(FakeProcess(completeExitOnKill: true));
+        await stopped;
+        await started;
+        expect(h.state, WorkerState.stopped);
+      }, timeout: const Timeout(Duration(seconds: 3)));
+
       test('throws when ANTHROPIC_API_KEY missing and OAuth check fails', () async {
         var callCount = 0;
         final h = buildClaudeHarness(

@@ -13,7 +13,7 @@ WorkflowRunNotificationSubscriber? wireRunNotifications({
   required EventBus eventBus,
   required Future<WorkflowRun?> Function(String runId) lookupRun,
   required ChannelManager? channelManager,
-  required ThreadBindingStore? threadBindings,
+  required RunThreadBindingStore? threadBindings,
   IssueApprovalInteraction? issueInteraction,
   BindApprovalPost? bindPost,
   ChannelWorkAuthority workAuthority = const ChannelWorkAuthority.unavailable(),
@@ -74,22 +74,12 @@ WorkflowRunControl wireRunControl({
   auditLogger: auditLogger,
 );
 
-/// Drops the bindings left behind by a stopped server and returns how many were dropped.
-///
-/// A binding survives only while the task or run it names is still active, so a task binding whose task
-/// finished and a run binding whose run finished or no longer exists go, and an active run's thread stays.
+/// Drops the thread bindings of runs that ended while the server was stopped or no longer exist.
 @visibleForTesting
-Future<int> reconcileThreadBindings(
-  ThreadBindingStore store, {
-  required TaskService tasks,
-  required WorkflowService workflows,
-}) async {
-  final activeTasks = (await tasks.list()).where((task) => !task.status.terminal);
-  final activeRuns = (await workflows.list()).where((run) => !run.status.terminal);
-  return store.reconcile(
-    activeTaskIds: {for (final task in activeTasks) task.id},
-    activeRunIds: {for (final run in activeRuns) run.id},
-  );
+Future<void> reconcileRunThreads(RunThreadBindingStore store, {required WorkflowService workflows}) async {
+  final active = (await workflows.summaries()).where((run) => !run.status.terminal);
+  final pruned = await store.retainRuns({for (final run in active) run.id});
+  if (pruned > 0) _notificationsLog.info('Pruned $pruned stale run thread binding(s) during startup reconciliation');
 }
 
 void _configureChannelWarningNotifiers({
@@ -155,7 +145,12 @@ Future<void> sendNotificationToOriginChannel({
       ? task.deliveryOrigin
       : await taskService.workOrigin(task);
   if (!origin.isChannelOrigin) return;
-  await delivery.sendTextToOrigin(channelManager, origin, text, '$label for ${task?.id ?? sessionId}');
+  await delivery.sendTextToOrigin(
+    channelManager,
+    origin,
+    text,
+    '$label for ${task?.id ?? sessionId} request ${provenance?.requestId ?? task?.version}',
+  );
 }
 
 void _configureCurrentAndFutureRunners(ExecutionCoordinator executions, void Function(TurnRunner runner) configure) {
@@ -169,36 +164,6 @@ void _configureCurrentAndFutureRunners(ExecutionCoordinator executions, void Fun
 }
 
 extension _RuntimeChannelNotifications on _RuntimeAssembly {
-  Future<ThreadBindingLifecycleManager?> _wireThreadBinding(
-    _WiringContext ctx,
-    StorageWiring storage,
-    WorkflowService workflowService,
-    ChannelWiring channel,
-  ) async {
-    final threadBindingStore = channel.threadBindingStore;
-    if (threadBindingStore == null) return null;
-
-    final pruned = await reconcileThreadBindings(
-      threadBindingStore,
-      tasks: storage.taskService,
-      workflows: workflowService,
-    );
-    if (pruned > 0) {
-      _notificationsLog.info('Pruned $pruned stale thread binding(s) during startup reconciliation');
-    }
-
-    final idleTimeoutMinutes = config.features.threadBinding.idleTimeoutMinutes;
-    final lifecycleManager = ThreadBindingLifecycleManager(
-      store: threadBindingStore,
-      eventBus: ctx.eventBus,
-      idleTimeout: Duration(minutes: idleTimeoutMinutes),
-    );
-    lifecycleManager.start();
-    _notificationsLog.info('ThreadBindingLifecycleManager started (idle timeout: ${idleTimeoutMinutes}m)');
-
-    return lifecycleManager;
-  }
-
   /// Delivers push-back feedback as a new turn on the session of the chat the task came from.
   ///
   /// The turn carries the origin channel as its provenance but no sender, because the review seam does not carry
@@ -223,6 +188,9 @@ extension _RuntimeChannelNotifications on _RuntimeAssembly {
       final dmRoute = collapsedDmRoute(sessionKey, ref, provenance.recipientId);
       final turns = ctx.turnManagerGetter();
       var cancelled = false;
+      final tasks = storage.taskService;
+      final effects = tasks.effects;
+      TaskEffect? dispatch;
       StreamSubscription<TaskStatusChangedEvent>? cancellation;
 
       void requireRevision(Task? current) {
@@ -286,6 +254,11 @@ extension _RuntimeChannelNotifications on _RuntimeAssembly {
               });
               requireRevision(await storage.taskService.get(taskId));
               if (_channelDevelopment.workRefusal(origin) case final refusal?) throw StateError(refusal);
+              dispatch = await effects?.claim(task, 'revision', turnId);
+              if (_channelDevelopment.workRefusal(origin) case final refusal?) {
+                if (dispatch case final claim?) await effects!.release(claim);
+                throw StateError(refusal);
+              }
               turns.executeTurn(
                 session.id,
                 turnId,
@@ -309,15 +282,27 @@ extension _RuntimeChannelNotifications on _RuntimeAssembly {
           next = await admit(deferIfBusy: false);
         }
         final outcome = await turns.waitForOutcome(next.sessionId, next.turnId);
-        if (outcome.status != TurnStatus.completed) throw StateError('Revision did not complete.');
-        requireRevision(await storage.taskService.get(taskId));
-        final reply = outcome.responseText;
+        final completed = outcome.status == TurnStatus.completed || outcome.responseRefused;
+        if (dispatch case final claim?) {
+          final result = completed ? TaskStatus.review : TaskStatus.interrupted;
+          await effects!.confirm(claim, result.name);
+          requireRevision(await tasks.get(taskId));
+          await tasks.finishRevision(task, result);
+        } else if (!completed) {
+          throw StateError('Revision did not complete.');
+        } else {
+          requireRevision(await tasks.get(taskId));
+        }
+        if (!completed) return;
         final manager = channel?.channelManager;
-        if (reply != null && reply.isNotEmpty && manager != null) {
-          await ChannelNotificationDelivery(
-            authority: _workAuthority,
-            sourceLinks: channel?.sourceLinks,
-          ).sendTextToOrigin(manager, origin, reply, 'push-back for task $taskId', stillActive: () => !cancelled);
+        if (manager == null) return;
+        final delivery = ChannelNotificationDelivery(authority: _workAuthority, sourceLinks: channel?.sourceLinks);
+        final subject = 'push-back for task $taskId revision ${task.version}';
+        if (outcome.responseRefused) {
+          // Record the lost route without handing the withheld text to the transport.
+          delivery.originRoute(manager, origin, subject);
+        } else if (outcome.responseText case final reply? when reply.isNotEmpty) {
+          await delivery.sendTextToOrigin(manager, origin, reply, subject, stillActive: () => !cancelled);
         }
       } finally {
         await cancellation?.cancel();

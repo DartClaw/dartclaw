@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import '../scoping/group_config_resolver.dart';
 import '../scoping/group_entry.dart';
 import '../scoping/live_scope_config.dart';
+import '../storage/postgres_backend.dart';
 import 'channel.dart';
 import 'channel_task_bridge.dart';
 import 'message_queue.dart';
@@ -19,6 +20,7 @@ import 'threaded_notifications.dart';
 class ChannelManager {
   static final _log = Logger('ChannelManager');
 
+  final PostgresInterlock? writer;
   final MessageQueue queue;
   final ChannelConfig config;
   final LiveScopeConfig liveScopeConfig;
@@ -32,8 +34,11 @@ class ChannelManager {
   final bool Function()? _isPaused;
   final bool Function(ChannelMessage, Channel, String)? _enqueueForPause;
   final String Function()? _pausedByName;
+  final Future<bool> Function(ChannelMessage, Channel, String)? persistHeld;
 
   new({
+    this.writer,
+    this.persistHeld,
     required this.queue,
     required this.config,
     LiveScopeConfig? liveScopeConfig,
@@ -82,6 +87,12 @@ class ChannelManager {
   ///
   /// Drops the message with a warning if no registered channel owns the sender JID.
   void handleInboundMessage(ChannelMessage message) {
+    final owner = writer;
+    if (owner == null) return _handleInbound(message);
+    if (owner.canDispatch) owner.admit(() => _handleInbound(message));
+  }
+
+  void _handleInbound(ChannelMessage message) {
     final channel = _findOwningChannel(message);
     if (channel == null) {
       _log.warning('No channel owns JID "${message.senderJid}" — dropping message ${message.id}');
@@ -94,14 +105,19 @@ class ChannelManager {
     }
     final sessionKey = deriveSessionKey(message);
     final taskBridge = _taskBridge;
-    if (taskBridge?.isReservedCommand(message.text) != true && _enqueueDuringPause(message, channel, sessionKey)) {
+    if (taskBridge?.isReservedCommand(message.text) != true && _isPaused?.call() == true) {
+      unawaited(
+        _hold(message, channel, sessionKey).catchError((Object error) {
+          _log.warning('Could not commit held message ${message.id} (${error.runtimeType})');
+        }),
+      );
       return;
     }
 
     if (taskBridge != null) {
       unawaited(
         taskBridge.tryHandle(message, channel).then((handled) {
-          if (!handled) queue.enqueue(message, channel, sessionKey);
+          if (!handled && writer?.canDispatch != false) queue.enqueue(message, channel, sessionKey);
         }),
       );
       return;
@@ -118,8 +134,12 @@ class ChannelManager {
   /// Forgets the loaded development grant when settings remove a DM's allowlist row.
   void revokeDmDevelopment(ChannelType channel, String peerId) => _rows?.revokeDmDevelopment(channel, peerId);
 
+  /// Applies the development grant an administrator stored while approving a DM pairing.
+  void grantDmDevelopment(ChannelType channel, String peerId) => _rows?.grantDmDevelopment(channel, peerId);
+
   /// Checks that a direct result can still use the conversation that admitted it.
   bool canDeliver(String sessionKey, ChannelMessage message, Channel channel, {bool dmAllowed = true}) {
+    if (writer?.canDispatch == false) return false;
     final group = message.groupJid;
     final recipient = resolveRecipientId(message);
     final refusal = switch (message) {
@@ -218,27 +238,33 @@ class ChannelManager {
     }
   }
 
+  /// Restores a held original only through its registered native transport.
+  bool restoreHeld(ChannelMessage message, String grant, String? Function(ChannelMessage, Channel) currentGrant) {
+    final channel = _findOwningChannel(message);
+    if (channel == null || currentGrant(message, channel) != grant) return false;
+    return _enqueueForPause?.call(message, channel, deriveSessionKey(message)) ?? false;
+  }
+
   /// Disconnect all channels and dispose the queue.
   Future<void> dispose() async {
     await disconnectAll();
     queue.dispose();
   }
 
-  /// Intercept a message during pause. Returns `true` if the message was consumed.
-  ///
-  /// When pause callbacks are not wired (`_isPaused == null`), always returns `false`
-  /// for backward compatibility.
-  bool _enqueueDuringPause(ChannelMessage message, Channel channel, String sessionKey) {
-    final isPaused = _isPaused;
-    if (isPaused == null || !isPaused()) return false;
-
-    final enqueueForPause = _enqueueForPause;
+  Future<void> _hold(ChannelMessage message, Channel channel, String sessionKey) async {
     final adminName = _pausedByName?.call() ?? 'admin';
-    final queued =
-        queue.canEnqueue(sessionKey, message.senderJid) &&
-        (enqueueForPause?.call(message, channel, sessionKey) ?? false);
+    var queued = queue.canEnqueue(sessionKey, message.senderJid);
+    final persist = persistHeld;
+    if (queued && persist != null) {
+      if (!await persist(message, channel, sessionKey) || writer?.canDispatch == false) return;
+      if (_isPaused?.call() != true) {
+        queue.enqueue(message, channel, sessionKey);
+        return;
+      }
+    }
+    queued = queued && (_enqueueForPause?.call(message, channel, sessionKey) ?? false);
+    if (!queued && persist != null) await queue.claims?.decline(message);
     _sendPauseAcknowledgment(message, channel, queued: queued, adminName: adminName);
-    return true;
   }
 
   void _sendPauseAcknowledgment(

@@ -7,7 +7,7 @@ execution, the shared API client, the server route families, and the workflow tr
 [observability-operations-architecture.md](observability-operations-architecture.md); package topology and the
 composition root in [system-architecture.md](system-architecture.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -40,7 +40,8 @@ Two binaries share one runner class (`apps/dartclaw_cli/lib/src/runner.dart`):
 Registration lives in `runner.dart` so the shipped command set is reachable from tests. Both runners mount the same
 `workflowSubcommands()` list, `workflow runs` included.
 
-The lean runner always takes the standalone lane: it accepts and ignores `--standalone`, exposes no `--server` or
+The lean runner executes workflows in standalone mode. Its `rebuild-index` command maintains the installed server
+under the PostgreSQL writer lock. The runner accepts and ignores `--standalone`, exposes no `--server` or
 `--token`, and registers neither `serve` nor the server `status`. Its commands hold a client-free `WorkflowConnection`
 interface; only the full runner supplies `ApiWorkflowConnection`. A `dart:io` health probe (`server_reachability.dart`)
 keeps the live-server writer guard without the API client. `apps/dartclaw_cli/test/tool/build_tool_test.dart` builds both
@@ -130,9 +131,9 @@ Route files live in `packages/dartclaw_runtime/lib/src/api/`. `authMiddleware` g
 | Family | Routes | File(s) | CLI |
 |---|---|---|---|
 | Workflows | `/api/workflows/definitions*`, `/run`, `/run-form`, `/runs*` (`/cancel`, `/pause`, `/resume`, `/retry`, `/request-changes`, `/events` SSE) | `workflow_routes.dart` | `workflow` |
-| Tasks, goals | `/api/tasks*` (`/start`, `/cancel`, `/review`, `/checkout`, `/artifacts`, `/bindings`), `/api/goals*`, SSE `/api/tasks/events`, `/api/agent-executions/events` | `task_routes.dart`, `goal_routes.dart`, `task_sse_routes.dart` | `tasks` |
+| Tasks | `/api/tasks*` (`/start`, `/cancel`, `/review`), SSE `/api/tasks/events` | `task_routes.dart`, `task_sse_routes.dart` | `tasks` |
 | Sessions, conversation | `/api/sessions*` (messages, send, steer, stream, queue, attempts, context, export, attachments, turn-status), `/api/inbox*`, `/api/attention*`, `/api/conversation-search*`, `/api/command-catalog`, `/api/command-actions` | `session_*_routes.dart`, `conversation_search_command_routes.dart` | `sessions` |
-| Config and settings | `/api/config*` (including guards and channel allowlists), `/api/settings/*`, `/api/scheduling/jobs*`, `/api/scheduling/tasks*`, `/api/system/restart` | `config_api_routes.dart`, `config_routes.dart` | `config`, `jobs` |
+| Config and settings | `/api/config*` (including the guard tester and channel allowlists), `/api/settings/heartbeat/toggle`, `/api/scheduling/jobs*`, `/api/system/restart` | `config_api_routes.dart`, `config_routes.dart` | `config`, `jobs` |
 | Projects | `/api/projects*` | `project_routes.dart` | `projects` |
 | Runners, providers | `/api/runners*`, `/api/providers` | `runner_routes.dart`, `provider_routes.dart` | `runners` |
 | Traces | `/api/traces*` | `trace_routes.dart` | `traces` |
@@ -141,7 +142,7 @@ Route files live in `packages/dartclaw_runtime/lib/src/api/`. `authMiddleware` g
 | Memory | `/api/memory/*` | `memory_routes.dart` | none |
 | Search inspection | `POST /api/search/inspect` | `search_inspection_routes.dart` | `search inspect` |
 | Emergency stop | `/api/emergency-stop` | `emergency_stop_routes.dart` | `stop` |
-| Channel pairing | `/api/channels/<type>/dm-pairing*`, `/api/channels/pairing-counts` | `config_api_routes.dart` | none |
+| Channel pairing | `/api/channels/<type>/dm-pairing*` | `config_api_routes.dart` | none |
 | Webhooks | `/webhook/whatsapp`, plus the configured `webhook_path` of Google Chat, GitHub (default `/webhook/github`) and Slack events | `webhook_routes.dart` | none |
 | Other | `/health`, `/mcp`, global SSE broadcast `/api/events` | `server.dart`, `config_api_routes.dart` | `status` |
 

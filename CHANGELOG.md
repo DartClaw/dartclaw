@@ -5,12 +5,286 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Every section names a version and the actual date from `date +%Y-%m-%d`: `## [<version>] - YYYY-MM-DD`.
-Date the section when the version is pinned; never use `Unreleased`. `dev/tools/check_versions.sh` holds the heading
-to the pinned version. Nothing rolls
-forward from release to release: a deprecation is recorded once, under the version that deprecated the key. What the
-loader *currently* tolerates is a live inventory, not history, and lives in *Deprecated Keys* in
-`docs/guide/configuration.md`.
+When pinning a release, use `## [<version>] - YYYY-MM-DD` with the date from `date +%Y-%m-%d`.
+`dev/tools/check_versions.sh` checks the first release heading against the pinned version.
+Keep draft notes above it until then. Never use an `Unreleased` heading.
+Record each deprecation once, in the release that deprecated the key.
+See [Deprecated Keys](docs/guide/configuration.md#deprecated-keys) for the settings still accepted today.
+
+## [0.33.0] - 2027-01-01
+
+### Upgrade and breaking changes
+
+**Installation.** Fresh server setup pairs a separate PostgreSQL database with a protected
+`.dartclaw-installation` file. Keep the previous binary and both previous stores together.
+[Setup and restore](docs/guide/postgresql.md#fresh-installation-for-033).
+
+**Server storage.** Start a [fresh installation](docs/guide/postgresql.md#fresh-installation-for-033).
+PostgreSQL now stores durable conversations and recovery records. Startup and writer recovery read schema
+metadata in batches to reduce database round trips. Restore the matching installation marker,
+protected attachment directory and workspaces with the database. Serving waits for writer recovery.
+Stop the server before enforcing cleanup or rebuilding indexes.
+Cleanup reports retained copies by store. Operators can prune managed artifacts after terminal task deletion
+under the task age policy and explicitly purge withdrawn Slack evidence by locator and content digest.
+Remove `sessions.maintenance.max_disk_mb` from existing configurations. Cleanup ignores this obsolete
+setting. Archived history stays available regardless of directory size. Standalone workflow runs still use local files.
+
+**Attachments.** The server keeps original files in a protected `attachments/` directory.
+Back it up with the [matching database and installation marker](docs/guide/postgresql.md#fresh-installation-for-033).
+
+**Configuration.** Startup now refuses an unknown key inside a named entry, such as a misspelt
+`denied_tools` under `agent.agents.<id>` or a misspelt key in a channel allowlist row. Earlier versions ignored most of
+them. The error lists every path. Correct or delete each in `dartclaw.yaml`, then start again. Extra keys under
+`providers.<id>` still load. Eight retired entry keys load with a warning
+([Deprecated Keys](docs/guide/configuration.md#deprecated-keys)).
+`PATCH /api/config` and `dartclaw config set` now merge a map of named entries by name. An entry you leave out stays,
+where it used to be deleted. Send `null` to delete one ([Update configuration](docs/guide/web-ui-and-api.md#update-configuration)).
+`dartclaw config get` no longer calls a valid key unknown when the server does not report its value.
+
+**Removed settings.** These settings did nothing, or not what their name said. All but the first load with
+a warning ([Deprecated Keys](docs/guide/configuration.md#deprecated-keys)).
+- `gitStrategy.promotion: rebase` squashed instead. It now fails validation; use `merge` or `none`.
+- `projects.<id>.clone.strategy: sparse` made a full clone.
+- `usage` and its `usage.jsonl` file. Use `governance.budget.daily_tokens`.
+- `search.default_depth`.
+- `security.bash_step.extra_strip_patterns` never filtered step output. Use `security.bash_step.env_allowlist` to limit
+  what a step sees.
+- `channels.google_chat.mention_patterns`, `max_chunk_size` and `response_prefix`, `channels.signal.response_prefix`, and
+  `channels.google_chat.quote_reply: native` (use `sender`).
+
+**ACP agents.** Goose and Vibe run on the host, outside DartClaw's guards and containers, so startup is
+refused until each `harness.acp.agents.<id>` entry sets `runs_unguarded_on_host: true`. `dartclaw doctor` reports an
+entry the server would refuse as a failure. `topology`, `verification`,
+`model_provider`, `required_builtins`, `requires_guard_mediation`, `container_isolation_required` and
+`container_profile` never protected an agent and are ignored with a warning. `GET /api/providers` no longer returns
+`securityClassification` or `validationEvidence`.
+
+**Channel threads.** A chat thread no longer binds to a task. `/bind`, `/unbind`, the `task_bind` and
+`task_unbind` tools, the Bound Channels list on the task page and `features.thread_binding.*` are removed. The config key
+loads with a warning, and stored task bindings are ignored. Task notices still go to the conversation the task came from,
+and a workflow run keeps the thread it opened.
+
+**Google Chat.** Space Events now follow `channels.google_chat.require_mention` (default `true`), as Slack
+does: a mention opens a thread, replies in that thread need no mention, also after a restart, and other messages are
+dropped. Set `require_mention: false` to keep answering every message. Mentions in a space are now answered when
+`bot_user` is unset. [Google Chat configuration](docs/guide/google-chat.md).
+
+**Task goals.** DartClaw removes the `/api/goals` endpoints, a task's `goalId`, the goal field in
+the New Task dialog, the goal text in the task prompt, and the `Goal`, `GoalService` and `GoalRepository` types in the
+SDK. `POST /api/tasks` ignores a `goalId`. Put shared context in the task description, the project's instruction files
+or a workflow. Goals already stored stay in the database or `execution.json`, unread.
+
+**Improvement proposals.** Replace your 0.32 copy of `propose-improvements` with the
+[new starting point](plugin/workflows/propose-improvements.yaml) when you update the plugin. Its step edits the
+project's own `workflows/*.yaml` and `.agents/skills/`, and the run opens one pull request citing the runs behind each
+change. Suggestions for AndThen skills, and for the project's `.claude/skills/`, which Claude Code does not let an
+unattended step edit, are in the run's `skill_suggestions` output. The Improvements page, stored proposals, approval rate and
+the `improvement_proposals` output schema are removed. The signal window defaults to the last 30 days.
+A workflow that publishes but changed no file now completes with `publish.status: unchanged`, with no push and no pull
+request, where it used to fail.
+
+**Command line.** List commands print full IDs you can pass to `show`.
+- `dartclaw --config X service ...` acts on the instance X names; it used to ignore X.
+- `dartclaw-workflow validate` and `cleanup-skills` read the same config as `run`, including `./.dartclaw/dartclaw.yaml`.
+- `init --launch background` and `--launch service` wait for the server and exit 1 when it does not come up.
+- `sessions messages --limit N` shows the newest N, not the oldest. It and `tasks list` refuse an invalid `--limit`.
+- `rebuild-index --json` prints failures as `{"error": ...}`. `config set` prints `Applied` or `Saved (restart required)`.
+
+**Removed endpoints.** Nothing in DartClaw called these.
+- Tasks: `POST /api/tasks/<id>/checkout`, `GET /api/tasks/<id>/artifacts` and `/artifacts/<id>`,
+  `/api/tasks/<id>/bindings`, `GET /api/tasks/sidebar-state`, `GET /api/agent-executions/events`.
+- Settings and scheduling: `POST /api/settings/git-sync/toggle`, `GET /api/settings/runtime`,
+  `POST /api/scheduling/jobs/<name>/toggle`, `PUT /api/scheduling/jobs/<name>`, `/api/scheduling/tasks`,
+  `/api/config/guards` (`/api/config/guards/test` stays).
+- Other: `GET /api/channels/pairing-counts`, `GET /api/memory/status`, `POST /api/memory/prune`,
+  `POST /api/sessions/<id>/turn/stop`, `GET /api/sessions/<id>/export` (use `POST`).
+
+**SDK.** Types and events nothing used are removed from `dartclaw_core` and its siblings:
+- Memory and tasks: `MemoryEntry`, `parseMemoryEntries`, `MemoryCorpusFileMutation`, `MemoryCorpusMutation`,
+  `MemoryCorpusService.updateFiles`, `TaskLegacyRefusal`, `taskTypeStoragePlaceholder`, `TaskEventKind.fromName` (use
+  `values.byName`).
+- Events: `WorkflowCliStallEvent`, `OutboundMcpGovernanceEvent`, `ContextResearchMetricsEvent`, `StepSkippedEvent`,
+  `WorkflowSerializationEnactedEvent`, `CompactionCaptureEvent`, `ContainerStartedEvent`, `ContainerStoppedEvent`.
+- Pages and decoders: `DashboardPage`, `PageRegistry`, `PageRouteDeclaration`, `DashboardNavigationExclusion`,
+  `TurnTraceSummary.fromJson` and `TurnLimitBreach.fromJson`.
+- Server hooks: `DartclawServer.registerDashboardPage`, `registerGuard`, `registerChannel` and `onEvent`, with the
+  sidebar's Extensions group. `registerTool` stays.
+- Other: `CompactionCaptureStatus`, `ContextResearchMetrics`, `ContextResearchMetricsSink`,
+  `WorkflowLegacyIterationStateFailure`, `ChannelResponse.replyToMessageId`, `GoogleChatRestClient.deleteMessage`, and
+  the `trigger` and `timestamp` arguments of `AgentExecutionRepository.update`.
+
+**WhatsApp pairing.** `POST /whatsapp/pairing/code` and `GowaManager.requestPairingCode` are removed. Pair by QR code.
+
+**Task events.** `task_event` frames on `/api/tasks/events` no longer carry `iconChar`. Use `kind` or `iconClass`.
+
+### Server operations and recovery
+
+**Serving.** The server exposes `storage.ready` on [`/health`](docs/guide/postgresql.md#initialize-and-check-readiness).
+During recovery ordinary requests receive HTTP 503 and delayed work loses permission to dispatch.
+
+**Operator recovery.** Inspect held IDs while serving, quarantine restored work before startup and
+settle a verified outcome with the offline writer. [Operator commands](docs/guide/cli-operations.md#operator-recovery)
+and [restore steps](docs/guide/postgresql.md#back-up-and-restore).
+Startup verifies required index keys and uniqueness rules. Operators can read Slack evidence digests
+while serving. Edits still require the maintenance lock.
+
+**Scheduled jobs.** Past-due one-time jobs keep their matching definitions for recovery. A failed scheduled prompt requires
+operator review when the runner cannot rule out provider dispatch. A turn refused by a limit or worker startup
+retries, then settles as failed. A cancelled or timed-out turn is held and raises the failure alert.
+A scheduled prompt still waiting for a free worker when the server stops runs after the restart.
+Its run record then shows that run's outcome, and Dreaming keeps running after a stop in the middle of a start.
+
+**Chat history.** An open chat page no longer slows down as its history grows. It refreshes from
+`GET /api/sessions/:id/conversation-state?view=current`, which returns unsettled work and pending approvals. The
+response without `view` is unchanged.
+
+**Tool output and shutdown.** Binary tool output no longer blocks a conversation. Stopping the server while a worker starts no longer
+waits for that worker's handshake.
+
+**Setup.** Manual setup saves the database reference for `doctor --fix`, checks an exported URL first and can be rerun
+before the URL is set. Rerun `init` after `doctor --fix`, before starting the server, to create the workspace
+and `ONBOARDING.md`. Inside the instance root, setup accepts only `dartclaw.yaml` as the config path.
+
+**Workflow recovery.** The server checks each result before
+confirmation, including every output a shell step declares, and accepts corrected output for an unreadable receipt. Operators can repeat file verification after
+a lost reply.
+
+**Retrieval and indexing.** Retrieval status checks readable workspaces and conversations, plus vectors in hybrid mode.
+The attention page no longer loads stored request text. Hybrid status counts missing vectors in the database, so
+it also works above 65,535 documents.
+Index repair, whole-corpus reads, vector rebuilds and run metrics no longer fail above that count.
+
+**Scheduled work and usage.** The verified server tracks [execution and delivery](docs/guide/scheduling.md#interrupted-runs)
+separately, retires matching spent one-time definitions on restart and records [daily usage](docs/guide/governance.md#daily-token-budget)
+once per admitted attempt. Standalone workflows retain private checkpoints.
+
+**Private reviews.** On a replacement host, reopen an interrupted approval or reversal to check its
+workspace receipt. Restore the matching workspace and database together. Dreaming can now review completed
+exchanges past the previous 8 MiB scan window on PostgreSQL.
+
+### Conversations, channels and search
+
+**Conversation storage.** On the server, reopening a conversation preserves
+message IDs, positions and pinned workspaces. Reset archives the active route and opens its successor in one
+transaction. Clearing a web chat retires that lifetime’s history and search results while branch copies stay readable.
+
+**Conversations.** The installed server restores queue edits, verified files and branch links together.
+After a restart, it holds unsent follow-ups for you to release or remove. A provider request whose outcome is
+unknown stays blocked against duplicate dispatch. Earlier tool output no longer slows each new tool call and reply.
+[Conversation and queue state](docs/guide/web-ui-and-api.md#conversation-and-queue-state).
+
+**Channel continuity.** The server keeps run thread bindings, acknowledged paused messages and
+admitted event IDs across host replacement. Native reply parts and work notifications record delivery separately.
+A missing receiver acknowledgement blocks a duplicate post. [Channel delivery evidence](docs/guide/postgresql.md#channel-delivery-evidence).
+
+**Channel access.** Approving a pairing now asks whether to grant development access. The confirm API takes an
+optional `development` boolean and answers with a `notice` when the contact cannot chat. Startup and `dartclaw doctor`
+also warn about direct-message rows and `open` access that cannot chat. The Contact/CRM recipe is removed, because channel
+conversations cannot write memory. `channels.whatsapp.response_prefix` is now applied: replies start with the instance
+name, and an empty value means no prefix. `attach_media` reports `channel_cannot_send_files` where it used to claim
+delivery on Slack, Google Chat and Signal, or after a failed WhatsApp upload.
+
+**Search.** The installed server repairs missing conversation and evidence hits from live originals.
+Offline rebuild covers all three corpora. Hybrid search keeps keyword matches available while embeddings
+catch up. Research accepts an explicit `as_of` and returns host-verified graph intervals and evidence dates.
+[Repair search](docs/guide/search.md#postgresql-language-aware-search) · [Check a decision](docs/guide/context-engine.md#read-decisions-and-research-coverage).
+
+**Knowledge.** The server checks complete wiki merges before writing, resumes confirmed imports and keeps same-name originals separately. Evidence locators are limited to 2,048 encoded bytes. Slack history keeps its original audience during replay. [Correct or withdraw a record offline](docs/guide/slack.md#correct-or-withdraw-slack-evidence).
+
+### Tasks and workflows
+
+**Tasks.** When the server restarts, confirmed task results and review decisions survive without repeating
+a merge, push or pull request. A channel revision returns to review before its reply is posted.
+[Check an interrupted task](docs/guide/tasks.md#after-a-restart).
+Startup keeps the stale worktrees of workflow runs, and those that match no task, and logs their paths. Before, a
+paused run could lose its only copy of uncommitted work. [Remove one safely](docs/guide/projects-and-git.md#stale-worktree-reaping).
+A worktree task with its own `reviewMode: auto-accept` now has its changes merged or pushed before it is accepted. A
+conflict, a failed push, an execution-surface change or a project task without changes leaves it in review. Accepting a task of the local repository first commits
+what the agent left uncommitted, which the merge used to leave out.
+A workflow task's configuration no longer repeats its token counts (`_workflowInputTokensNew`,
+`_workflowCacheReadTokens`, `_workflowOutputTokens`). The step record holds them, and older tasks still load.
+
+**Task merges.** Accepting a task no longer stashes or loses your untracked files. A merge that would overwrite an
+untracked or ignored file is refused, names the files and leaves the task in review.
+When Git refuses the squash commit, for example without an identity or with a failing signer, the checkout is restored, the
+reason is shown and other tasks can still merge. A task refused for a conflict can be accepted again after its target
+branch has moved.
+
+**Workflows.** Protected servers resume the saved workflow and checkout at the last committed cursor.
+Failed server runs keep their local integration branch and recorded worktrees for retry, even when clean.
+An interrupted Bash or Git request with an unknown outcome blocks conflicting work until the owner records evidence.
+The [run list](docs/guide/web-ui-and-api.md) now returns summaries. Open the run ID for its definition and outputs.
+
+**Workflow budgets.** When a task is cancelled and its token usage is unavailable, a workflow with
+`maxTokens` now fails at the interrupted step in every scope. After a temporary read error, `workflow retry`
+counts the recovered usage once and checks the budget before repeating the interrupted work.
+Before upgrading, use the original version to finish standalone runs waiting for usage from a parallel
+group or a `foreach` item. The new version refuses those older checkpoints to avoid repeating work.
+
+**Resume and sync.** Resuming or retrying a server workflow repeats a failed shell step, promotion or publish, where
+it used to return the recorded failure. A blocked or conflicted for-each item runs its shell steps again when it starts over. With
+`escalation: serialize-remaining`, a conflicted item is promoted again in its serial pass instead of failing on the
+recorded conflict. The run metrics page loads session usage in one query. Workspace git sync pushes a branch with no
+upstream to `origin` and tracks it; an upstream you configured is kept.
+
+**Skill cleanup.** `workflow cleanup-skills` no longer follows a workspace's Git metadata to edit an
+unrelated repository's exclude file. It skips symlinked skill directories and limits exclude edits to configured
+project repositories and the current directory's own repository. [Cleanup scope](docs/guide/cli-reference.md#workflow-cleanup-skills).
+
+### Providers, security and scheduling
+
+**Default Claude model.** With no `agent.model` set, DartClaw no longer forces `opus[1m]`. Claude Code picks the
+model: the `model` in its own settings, else its default for your account, which is Sonnet for a `claude setup-token`
+login. Set `agent.model: claude/opus` to keep Opus.
+
+**Guards and providers.** Claude's `Monitor` and `PowerShell` tools now pass the same shell guards and tool policy as
+`Bash`: a policy entry for one covers all three, and read-only tasks refuse PowerShell. Codex
+`approval: unless-allow-listed` works again with codex-cli 0.180.0, which rejected every turn. Startup warns when
+`agent.max_turns` is set for a provider that ignores it; only Claude enforces it.
+
+**Sign-in.** The login page counts wrong tokens against the same limit as the API: after 5 in a minute from one
+address it answers 429. Failed logins, gateway and MCP authentication and webhook verification are recorded in the guard
+audit log as `FailedAuth`, with one warning each, up to 20 per minute per source. Slack signature failures used to appear
+as `slack_signature`. Google Chat token rejection details are logged at `FINE`.
+
+**Scheduling settings.** Loop detection no longer refuses a healthy recurring job after `max_consecutive_turns` runs.
+Agents the job calls still count. An empty `sessions.maintenance.schedule` in `dartclaw.yaml` now turns maintenance off,
+as documented. Several setting descriptions are corrected: file reload listens for SIGUSR1, not SIGHUP, and
+`dm_scope: per-contact` matches the sender ID each app reports.
+
+### Web interface and notifications
+
+**Settings and task controls.** Slack has its own Settings card and channel page, with access modes, allowlists and pairing
+approval. A settings change the server could not start with, such as one that breaks Slack, is refused, also through
+`PATCH /api/config`. An `@word` that matches nothing no longer blocks sending. A failed or interrupted task outside a
+workflow can be re-queued from its page. A failed WhatsApp disconnect shows its error. "New task" no longer depends on
+which channels or jobs are configured. Settings shows the real authentication mode, and Google Chat is "Enabled" where
+it claimed to be connected. Session info shows the recorded cost, marked "partial" when some turns reported none.
+Removed because they did nothing or were false: the Health Storage card, "Remember this device", grouping by project,
+"Mark all read", and Fetch on projects without a remote.
+
+**Refresh, navigation and accessibility.** A background refresh that keeps failing shows one message until it recovers, instead of a new one on
+every attempt. Once dismissed, it stays away until the refresh recovers and fails again. A sixth message on screen no
+longer freezes the page. Closing a dialog opened from the top bar menu returns focus to the menu button. Browsing the Knowledge page reaches every item, where it used to stop at 50 in each layer. It shows "Page N" in place
+of a total that could be wrong, and a count that stops short ends in "+".
+A disabled channel has a muted dot, distinct from an idle one. Muted text in the light theme is darker.
+
+**Notifications and pending reviews.** A scheduled `announce` result now shows a notification on open web pages, with a link to
+the run. A result nobody received is marked not delivered in Runs. Memory proposals you have not reviewed stay in
+Memory → Reviews when a reset or archive ends their conversation. New temporary chat is shown disabled, with the reason,
+where the host cannot offer one. Onboarding restarted with `dartclaw init --personalize` on a running server can finish.
+
+### Development notes
+
+**Core storage.** DartClaw core grew from 35,915 to 36,378 lines (+463) to keep writer handover, installation validation and atomic conversation indexing in the existing storage owners. The approved target rises from 32,652 to the measured 36,378 lines. The 10% margin stays in force.
+
+**Channel storage.** Core grew from 39,819 to 40,165 lines (+346) to commit native event identities
+with their turns, restore held messages and record a receipt for each outbound part. The maintainer approved raising
+the target from 36,378 to the measured 40,165 lines with the existing 10% margin.
+
+**Runtime.** Task recovery grew the runtime from 95,620 to 96,300 lines (+680).
+The existing task owners now record dispatches, check Git and file evidence after a restart and commit
+channel revisions before posting. The approved target rises from 87,070 to the measured 96,300 lines with the 10% margin.
 
 ## [0.32.1] - 2026-12-29
 

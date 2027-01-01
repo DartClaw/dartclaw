@@ -122,7 +122,7 @@ Owned by [session-state-architecture.md](architecture/session-state-architecture
 | Cursor | Line number in an NDJSON file (`lastCursor`) used as a crash-recovery resume point | offset, checkpoint, position |
 | Atomic Write | Temp file + rename pattern preventing corruption on crash | safe write, transactional write |
 | Database Backend | Dependency-free relational port implemented only by the PostgreSQL adapter (ADR-060); always say *database* backend, since bare "backend" means Provider | engine, database provider |
-| Authoritative Store | Durable PostgreSQL records for tasks, goals, executions, workflow runs, traces, events and knowledge-graph facts, unlike the rebuildable memory and conversation indexes | relational store |
+| Authoritative Store | Durable PostgreSQL records for tasks, executions, workflow runs, traces, events and knowledge-graph facts, unlike the rebuildable memory and conversation indexes | relational store |
 | Instance-Local Store | Transient serve-process-only filesystem state (`turn_state.json`, `webhook_deliveries/`) that is safe to lose and never moves into PostgreSQL | state database, delivery database |
 | Schema Compatibility Gate | `PostgresSchemaGate`, which checks one current schema epoch and required-object manifests and refuses partial, foreign or incompatible storage; not a migration history | schema epoch check, compatibility check |
 
@@ -135,9 +135,8 @@ Owned by [channel-messaging-architecture.md](architecture/channel-messaging-arch
 | Channel | Integration point for an external messaging platform: `Channel`, implemented by `WhatsAppChannel`, `SignalChannel`, `GoogleChatChannel` and `SlackChannel` | integration, connector, gateway |
 | Channel Message | Normalized inbound DTO every platform adapter produces before routing, distinct from the persisted `Message` record | inbound message, channel event |
 | Sender Attribution | Identity tracking: `Task.createdBy` and a chat origin's `RunOrigin.senderId` | creator tracking |
-| Thread Binding | A `ThreadBinding` mapping `(channelType, threadId)` to a task or workflow run. Task bindings give channel replies the task ID as context. Run bindings hold a thread for notifications. | thread mapping, routing entry |
 | Threaded Channel | A channel whose `threadedNotifications` getter returns `ThreadedNotifications` (Google Chat, Slack), its one declaration that it can thread, edit posts and render native cards or blocks | threading flag, thread support |
-| Run Thread | The chat thread carrying one Workflow Run's lifecycle posts, held as a `ThreadBinding` of kind `run` | run channel, run conversation |
+| Run Thread | The chat thread carrying one Workflow Run's lifecycle posts, held as a `RunThreadBinding` until the run ends | run channel, run conversation, thread binding |
 | Message Deduplicator | Prevents duplicate processing when a message arrives via multiple paths (webhook + Pub/Sub) | dedup engine, duplicate filter |
 
 ## Task & Review
@@ -202,7 +201,6 @@ Owned by [workflow-architecture.md](architecture/workflow-architecture.md) (ADR-
 | Workflow Run Artifact | Persistent, post-hoc queryable record of a workflow run event (outcome, inputs/outputs, metadata), such as a per-step output or a Resolution Attempt record | run artifact, structured artifact |
 | Run Origin | Where a Task or Workflow Run started (`RunOrigin`), set by the host once. It records a surface, chat channel fields and the admitting row when available, and a workflow run’s starter. | run source, trigger, creator, task origin |
 | Approval Interaction | The durable single-use `WorkflowApprovalInteraction` binding one chat post, step and nonce so that post can resolve one pending approval | approval button, approval token, approval callback |
-| Improvement Proposal | One `improvement_proposals` record the host's intake raises once a pattern has 3 distinct cited runs: problem, fix, target, cited runs, state and published kind | improvement suggestion, recommendation, proposed fix |
 
 ## Knowledge & Memory
 
@@ -321,7 +319,7 @@ Owned by [observability-operations-architecture.md](architecture/observability-o
 | Thread | Channel Integration | A platform thread DartClaw posts into or binds: a Google Chat thread within a Space, a Slack thread under a message | Turn Orchestration | Not used – DartClaw is single-threaded (one Dart isolate) |
 | Provider | Provider Mediation | LLM provider (claude, codex) | Channel Integration | Google Cloud service account (Google Chat) |
 | Bridge | Execution Isolation | Container Bridge / `dartclaw_bridge` – the read-only executable framing `provider`, `mcp` or `registry` traffic to the Host Gateway | Provider Mediation | `BridgeEvent` – harness-to-host event translation |
-| Bridge | Channel Integration | `ChannelTaskBridge` – the seam that applies reserved-command, thread-binding, and rate-limit routing before normal channel dispatch | Task & Review | Task creation is model-initiated through `task_create`, not inferred from channel text |
+| Bridge | Channel Integration | `ChannelTaskBridge` – the seam that applies reserved-command and rate-limit routing before normal channel dispatch | Task & Review | Task creation is model-initiated through `task_create`, not inferred from channel text |
 | Event | Observability & Alerting | `DartclawEvent` – sealed application-semantics bus payload | Provider Mediation | `BridgeEvent` – provider protocol-stream signal, no application semantics |
 | Event | Task & Review | `TaskEvent` – persisted, user-visible task timeline entry | Turn Orchestration | `ExecutionEventKind` – coordinator-internal capacity/lease signal |
 | Audit | Guarding & Audit | The guard verdict journal – security decision evidence | Observability & Alerting | Never used here: a Turn Trace is telemetry, not audit |
@@ -338,6 +336,7 @@ Owned by [observability-operations-architecture.md](architecture/observability-o
 | Waiting on you | Conversation & Session | A chat with an Attention Event blocked on the owner, counted by the "N chats waiting on you" button | Task & Review | A task in review or interrupted, or a workflow run awaiting approval or paused, counted by the Work group and a runs list filter |
 
 ## Changelog
+- 2026-12-29: Removed Improvement Proposal: `propose-improvements` opens an ordinary pull request and stores no proposal record.
 - 2026-12-01: Waiting on you (Task & Review) also covers interrupted tasks and paused runs (0.29 PRD review answers).
 - 2026-11-26: Added the 0.29 terms Review Feedback, Prompt-Job Run and Improvement Proposal and the Overloaded Terms row Waiting on you; cut those rows and Worktree to under 200 characters.
 - 2026-11-26: Run Origin covers tasks as well as runs (`RunOrigin`), with the `mcp` surface and a run's starter; Sender Attribution names it.

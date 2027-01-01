@@ -4,7 +4,6 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/api/sse_broadcast.dart';
-import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
 import 'package:dartclaw_runtime/src/mcp/attach_media_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/brave_search_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/context_research_tool.dart';
@@ -156,8 +155,6 @@ void main() {
         ),
         TaskListTool(tasks: tasks),
         ReviewListTool(tasks: tasks),
-        TaskBindTool(tasks: tasks, bindings: null, channels: null, isAdmin: (_) => true),
-        TaskUnbindTool(bindings: null, isAdmin: (_) => true),
       ];
     }
 

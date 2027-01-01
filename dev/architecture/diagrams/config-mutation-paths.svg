@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 792" width="1000" height="792" role="img" aria-labelledby="title desc">
   <title id="title">Config mutation paths</title>
-  <desc id="desc">PATCH /api/config and the settings form POST /settings call ConfigApplyService.apply: re-read the file, validate, partition the fields by mutability, and write every validated field through ConfigWriter with a backup. Live fields then fire ConfigChangedEvent, reloadable fields go through ConfigNotifier.reload, and restart fields, or a failed reload, are recorded in restart.pending. The toggle routes change runtime state only and write nothing.</desc>
+  <desc id="desc">PATCH /api/config and the settings form POST /settings call ConfigApplyService.apply: re-read the file, validate, partition the fields by mutability, and write every validated field through ConfigWriter with a backup. Live fields then fire ConfigChangedEvent, reloadable fields go through ConfigNotifier.reload, and restart fields, or a failed reload, are recorded in restart.pending. The heartbeat toggle changes runtime state only and writes nothing.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -193,9 +193,9 @@
   </g></a>
   <a href="../configuration-architecture.md#http-surface"><g class="n tint k-host" id="toggle">
     <rect class="box" x="40" y="592" width="300" height="52" rx="9"/>
-    <text class="name mono-name" x="52" y="611">toggle routes</text>
-    <text class="sub" x="52" y="627">POST .../toggle: heartbeat, git-sync, jobs</text>
-    <g class="d"><text class="p1" x="36" y="744"><tspan class="b">toggle routes</tspan> · config_routes.dart: /api/settings/heartbeat/toggle, /api/settings/git-sync/toggle, /api/scheduling/jobs/&lt;name&gt;/toggle</text><text class="p2" x="36" y="764">Nothing is written and the state resets on restart.</text></g>
+    <text class="name mono-name" x="52" y="611">heartbeat toggle</text>
+    <text class="sub" x="52" y="627">POST /api/settings/heartbeat/toggle</text>
+    <g class="d"><text class="p1" x="36" y="744"><tspan class="b">heartbeat toggle</tspan> · config_routes.dart: /api/settings/heartbeat/toggle</text><text class="p2" x="36" y="764">Nothing is written and the state resets on restart.</text></g>
   </g></a>
   <a href="../configuration-architecture.md#live-field-side-effects"><g class="n tint k-host" id="apply">
     <rect class="box" x="660" y="592" width="300" height="52" rx="9"/>

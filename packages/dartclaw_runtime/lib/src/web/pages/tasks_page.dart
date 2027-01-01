@@ -108,23 +108,19 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
   }
 
   Future<Response> _handleCreateDialog(PageContext context) async {
-    final options = await _createDialogOptions(context);
-    return Response.ok(
-      taskCreateDialogFragment(goalOptions: options.goals, projectOptions: options.projects),
-      headers: htmlHeaders,
-    );
+    final projects = await _projectOptions(context);
+    return Response.ok(taskCreateDialogFragment(projectOptions: projects), headers: htmlHeaders);
   }
 
   Future<Response> _handleCreate(Request request, PageContext context) async {
     final parsed = await readFormFields(request, maxBytes: 256 * 1024);
     if (parsed.error != null) return parsed.error!;
-    final options = await _createDialogOptions(context);
+    final projects = await _projectOptions(context);
     final fields = parsed.fields;
     final values = <String, Object?>{
       for (final name in const [
         'title',
         'description',
-        'goalId',
         'projectId',
         'acceptanceCriteria',
         'model',
@@ -148,7 +144,7 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     }
     if (submittedProfile != null) {
       return _createRefusal(
-        options,
+        projects,
         values,
         submittedProfile,
         'Execution profiles cannot be selected when creating a task.',
@@ -159,7 +155,7 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     if (value('model').trim().isNotEmpty) configJson['model'] = value('model').trim();
     final tokenBudget = int.tryParse(value('tokenBudget'));
     if (value('tokenBudget').isNotEmpty && tokenBudget == null) {
-      return _createRefusal(options, values, 'tokenBudget', 'tokenBudget must be a whole number');
+      return _createRefusal(projects, values, 'tokenBudget', 'tokenBudget must be a whole number');
     }
     if (tokenBudget != null) configJson['tokenBudget'] = tokenBudget;
     final allowedTools = values['allowedTools'] as List<String>;
@@ -171,7 +167,6 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     final result = await creation.create({
       'title': value('title'),
       'description': value('description'),
-      if (value('goalId').isNotEmpty) 'goalId': value('goalId'),
       if (value('projectId').isNotEmpty) 'projectId': value('projectId'),
       if (value('acceptanceCriteria').isNotEmpty) 'acceptanceCriteria': value('acceptanceCriteria'),
       if (fields.containsKey('type')) 'type': _first(fields, 'type'),
@@ -181,55 +176,34 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     }, origin: const RunOrigin(surface: 'web'));
     return switch (result) {
       TaskCreated(:final task) => Response.ok('', headers: {...htmlHeaders, 'HX-Location': '/tasks/${task.id}'}),
-      TaskCreationRefused(:final field, :final message) => _createRefusal(options, values, field, message),
+      TaskCreationRefused(:final field, :final message) => _createRefusal(projects, values, field, message),
     };
   }
 
   Response _createRefusal(
-    ({List<Map<String, String>> goals, List<Map<String, String>> projects}) options,
+    List<Map<String, String>> projects,
     Map<String, Object?> values,
     String? field,
     String message,
   ) => Response.ok(
-    taskCreatePanelFragment(
-      goalOptions: options.goals,
-      projectOptions: options.projects,
-      values: values,
-      errorField: field,
-      errorMessage: message,
-    ),
+    taskCreatePanelFragment(projectOptions: projects, values: values, errorField: field, errorMessage: message),
     headers: htmlHeaders,
   );
 
-  Future<({List<Map<String, String>> goals, List<Map<String, String>> projects})> _createDialogOptions(
-    PageContext context,
-  ) async {
-    final goals = context.goalService == null ? const <Goal>[] : await context.goalService!.list();
+  Future<List<Map<String, String>>> _projectOptions(PageContext context) async {
     final projectService = context.projectService;
-    if (projectService == null) {
-      return (
-        goals: [
-          for (final goal in goals) {'value': goal.id, 'label': goal.title},
-        ],
-        projects: const <Map<String, String>>[],
-      );
-    }
+    if (projectService == null) return const [];
     final projects = await projectService.getAll();
     final defaultProject = await projectService.defaultProject;
-    return (
-      goals: [
-        for (final goal in goals) {'value': goal.id, 'label': goal.title},
-      ],
-      projects: [
-        for (final project in projects)
-          {
-            'value': project.id,
-            'label': project.name,
-            'status': project.status.name,
-            'isDefault': (project.id == defaultProject?.id).toString(),
-          },
-      ],
-    );
+    return [
+      for (final project in projects)
+        {
+          'value': project.id,
+          'label': project.name,
+          'status': project.status.name,
+          'isDefault': (project.id == defaultProject?.id).toString(),
+        },
+    ];
   }
 
   Future<Response> _handleDetailPage(
@@ -364,15 +338,11 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     }
 
     final sidebarData = await context.sidebar.build();
-    final goal = context.goalService != null && task.goalId != null
-        ? await context.goalService!.get(task.goalId!)
-        : null;
     final page = taskDetailPageTemplate(
       sidebarData: sidebarData,
       navItems: context.navItems(activePage: RunsPage.navigationTitle),
-      task: _taskToDetailMap(task, goalTitle: goal?.title, defaultProvider: defaultProvider),
+      task: _taskToDetailMap(task, defaultProvider: defaultProvider),
       artifacts: artifactMaps,
-      bindings: _lookupBindings(context.threadBindingStore, taskId),
       conflictData: conflictData,
       tokenSummary: tokenSummary,
       turnStatus: task.sessionId == null ? null : context.turns?.turnStatus(task.sessionId!).toJson(),
@@ -394,7 +364,7 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     );
   }
 
-  static Map<String, dynamic> _taskToMap(Task task, {String? goalTitle, required String defaultProvider}) {
+  static Map<String, dynamic> _taskToMap(Task task, {required String defaultProvider}) {
     final provider = ProviderIdentity.normalize(task.provider, fallback: defaultProvider);
     return {
       'id': task.id,
@@ -404,8 +374,6 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
       'providerLabel': ProviderIdentity.displayName(provider),
       'hasProvider': provider.isNotEmpty,
       'status': task.status.name,
-      'goalId': task.goalId,
-      'goalTitle': goalTitle,
       'sessionId': task.sessionId,
       'createdAt': task.createdAt.toIso8601String(),
       'startedAt': task.startedAt?.toIso8601String(),
@@ -414,19 +382,15 @@ class TasksPage extends DashboardPage implements DashboardNavigationExclusion {
     };
   }
 
-  static Map<String, dynamic> _taskToDetailMap(Task task, {String? goalTitle, required String defaultProvider}) {
+  static Map<String, dynamic> _taskToDetailMap(Task task, {required String defaultProvider}) {
     return {
-      ..._taskToMap(task, goalTitle: goalTitle, defaultProvider: defaultProvider),
+      ..._taskToMap(task, defaultProvider: defaultProvider),
+      'workflowRunId': task.workflowRunId,
       'acceptanceCriteria': task.acceptanceCriteria,
       'executionSurfacePaths': executionSurfaceHeldPaths(task.configJson),
       'completedAt': task.completedAt?.toIso8601String(),
       'pushBackCount': (task.configJson['pushBackCount'] as num?)?.toInt() ?? 0,
     };
-  }
-
-  static List<Map<String, dynamic>> _lookupBindings(ThreadBindingStore? store, String taskId) {
-    if (store == null) return const [];
-    return store.lookupByTask(taskId).map((binding) => binding.toJson()).toList(growable: false);
   }
 
   static String? _renderDiffHtml(String content) {

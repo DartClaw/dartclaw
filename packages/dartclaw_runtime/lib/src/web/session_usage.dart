@@ -2,14 +2,13 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 
-/// A session's `session_cost:` entry: [estimatedCostUsd] only when every turn reported cost, and [reportedCostUsd]
-/// the sum over the [costReportedTurnCount] of [turnCount] turns that did.
+/// A session's `session_cost:` entry. [reportedCostUsd] sums the [costReportedTurnCount] of [turnCount] turns that
+/// reported a cost.
 typedef SessionUsageRecord = ({
   int? inputTokens,
   int? outputTokens,
   int? cachedInputTokens,
   int? effectiveTokens,
-  double? estimatedCostUsd,
   double? reportedCostUsd,
   int turnCount,
   int costReportedTurnCount,
@@ -21,7 +20,6 @@ SessionUsageRecord emptyUsage(String provider) => (
   outputTokens: null,
   cachedInputTokens: null,
   effectiveTokens: null,
-  estimatedCostUsd: null,
   reportedCostUsd: null,
   turnCount: 0,
   costReportedTurnCount: 0,
@@ -34,32 +32,30 @@ Future<SessionUsageRecord> readSessionUsage(
   String defaultProvider = 'claude',
 }) async {
   if (kvService == null) return emptyUsage(defaultProvider);
+  return _decode(await kvService.get('session_cost:$sessionId'), defaultProvider);
+}
 
-  final raw = await kvService.get('session_cost:$sessionId');
+/// Reads the usage of every session in [sessionIds] at once; one without an entry is [emptyUsage].
+Future<Map<String, SessionUsageRecord>> readSessionUsages(KvService kvService, Set<String> sessionIds) async {
+  final stored = await kvService.getAll(sessionIds.map((id) => 'session_cost:$id'));
+  return {for (final id in sessionIds) id: _decode(stored['session_cost:$id'], 'claude')};
+}
+
+SessionUsageRecord _decode(String? raw, String defaultProvider) {
   if (raw == null) return emptyUsage(defaultProvider);
 
   try {
     final decoded = jsonDecode(raw);
     if (decoded is! Map<String, dynamic>) return emptyUsage(defaultProvider);
 
-    // Prefer canonical field names (written by TurnRunner);
-    // fall back to legacy 'cached_input_tokens' for KV entries written
-    // by older versions.
-    final cacheReadTokens =
-        (decoded['cache_read_tokens'] as num?)?.toInt() ?? (decoded['cached_input_tokens'] as num?)?.toInt();
-    final turnCount = (decoded['turn_count'] as num?)?.toInt() ?? 0;
-    final costReportedTurnCount = (decoded['cost_reported_turn_count'] as num?)?.toInt() ?? 0;
-    final reportedCostUsd = (decoded['estimated_cost_usd'] as num?)?.toDouble();
-    final hasCompleteCost = turnCount > 0 && costReportedTurnCount == turnCount;
     return (
       inputTokens: (decoded['input_tokens'] as num?)?.toInt(),
       outputTokens: (decoded['output_tokens'] as num?)?.toInt(),
-      cachedInputTokens: cacheReadTokens,
+      cachedInputTokens: (decoded['cache_read_tokens'] as num?)?.toInt(),
       effectiveTokens: (decoded['effective_tokens'] as num?)?.toInt(),
-      estimatedCostUsd: hasCompleteCost ? reportedCostUsd : null,
-      reportedCostUsd: reportedCostUsd,
-      turnCount: turnCount,
-      costReportedTurnCount: costReportedTurnCount,
+      reportedCostUsd: (decoded['estimated_cost_usd'] as num?)?.toDouble(),
+      turnCount: (decoded['turn_count'] as num?)?.toInt() ?? 0,
+      costReportedTurnCount: (decoded['cost_reported_turn_count'] as num?)?.toInt() ?? 0,
       provider: switch (decoded['provider']) {
         final String value when value.trim().isNotEmpty => value,
         _ => defaultProvider,

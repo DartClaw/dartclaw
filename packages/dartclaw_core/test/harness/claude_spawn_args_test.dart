@@ -44,7 +44,7 @@ void main() {
       final args = capturedArgs!;
       expect(args.sublist(args.indexOf('--max-turns')).take(2), ['--max-turns', '7']);
       final flag = args.indexOf('--disallowedTools');
-      expect(args.sublist(flag + 1), ['Bash', 'Edit', 'NotebookEdit', 'Computer']);
+      expect(args.sublist(flag + 1), ['Bash', 'Monitor', 'PowerShell', 'Edit', 'NotebookEdit', 'Computer']);
       final initialize = fake.capturedStdinJson.firstWhere(
         (message) => (message['request'] as Map?)?['subtype'] == 'initialize',
       );

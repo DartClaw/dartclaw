@@ -226,16 +226,6 @@ void main() {
         expect(ts.minute, 30);
       });
 
-      test('stores createTime in metadata as messageCreateTime', () {
-        final adapter = CloudEventAdapter();
-        final result = adapter.processMessage(
-          receivedMessageFrom(sampleCreatedEvent(createTime: '2024-03-15T10:30:00.260127Z')),
-        );
-
-        expect(result, isA<MessageResult>());
-        expect((result as MessageResult).messages.first.metadata['messageCreateTime'], '2024-03-15T10:30:00.260127Z');
-      });
-
       test('uses message name as id', () {
         final adapter = CloudEventAdapter();
         final result = adapter.processMessage(

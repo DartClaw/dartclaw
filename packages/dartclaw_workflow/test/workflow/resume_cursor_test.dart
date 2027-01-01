@@ -31,6 +31,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowContext,
         WorkflowDefinition,
         WorkflowDefinitionParser,
+        WorkflowLoop,
         WorkflowRun,
         WorkflowStep;
 import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
@@ -44,6 +45,60 @@ void main() {
   tearDown(h.tearDown);
 
   group('foreach step cursor', () {
+    test('the first checkpoint past a nested task must recover its charge before the next dispatch', () async {
+      final repository = _RecordingRunRepository();
+      h.repository = repository;
+      final original = h.kvService;
+      final kv = FaultOnceSessionKvService(filePath: original.filePath);
+      h.kvService = kv;
+      await original.dispose();
+      h.executor = h.makeExecutor();
+      final definition = h.makeDefinition(
+        maxTokens: 5,
+        steps: const [
+          WorkflowStep(
+            id: 'fe',
+            name: 'FE',
+            taskType: WorkflowTaskType.foreach,
+            mapOver: 'items',
+            foreachSteps: ['body'],
+          ),
+          WorkflowStep(id: 'body', name: 'Body', taskType: WorkflowTaskType.loop),
+          WorkflowStep(id: 'work', name: 'Work', prompts: ['work']),
+          WorkflowStep(id: 'next', name: 'Next', prompts: ['next']),
+        ],
+        loops: const [
+          WorkflowLoop(id: 'body', steps: ['work', 'next'], maxIterations: 2, exitGate: 'loop.body.iteration == 1'),
+        ],
+      );
+      final run = h.makeRun(definition);
+      await repository.insert(run);
+      var dispatches = 0;
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+        e,
+      ) async {
+        dispatches++;
+        await h.completeTaskWithOutcome(e.taskId, outcome: 'succeeded', tokenCount: 5);
+        if (dispatches == 1) kv.failNextSessionRead = true;
+      });
+      addTearDown(sub.cancel);
+      await h.executor.execute(run, definition, WorkflowContext()..['items'] = ['A']);
+      final saved = repository.running.firstWhere(
+        (r) => (r.contextJson['data'] as Map?)?['_loop.body.foreach.fe[0].stepId'] == 'next',
+      );
+      await repository.update(saved);
+      await h.makeExecutor().execute(
+        saved,
+        definition,
+        WorkflowContext.fromJson(saved.contextJson),
+        startCursor: saved.executionCursor,
+      );
+      final stopped = (await repository.getById(run.id))!;
+      expect(dispatches, 1, reason: 'the first task spent the entire budget');
+      expect(stopped.totalTokens, 5);
+      expect(stopped.errorMessage, contains('budget exceeded'));
+    });
+
     test('writes executionCursor to DB after each iteration (crash-recovery checkpoint)', () async {
       final definition = h.makeDefinition(
         steps: [

@@ -574,7 +574,7 @@ void main() {
   });
 
   test('a relative claim colliding between the step dir and the worktree resolves to the step-dir copy', () async {
-    // TD-093 tie-break, now a consequence of root ordering rather than a
+    // The tie-break is a consequence of root ordering rather than a
     // name-keyed special case: the host-owned step artifacts dir is the first
     // containment root, so a relative claim that exists in both places resolves
     // to the copy the host controls — as an absolute path.
@@ -645,7 +645,7 @@ void main() {
   });
 
   test('custom-workflow claim under an absent non-engine subdir surfaces MissingArtifactFailure', () async {
-    // TD-095: the engine pre-creates only reviews/ + merge-resolve/. A custom
+    // The engine pre-creates only reviews/ + merge-resolve/. A custom
     // step claiming a missing file under a subdir it never created (and that the
     // engine does not own) must fail clearly, not borrow an unrelated file. The
     // claim points into the runtime-artifacts `screenshots/` dir that no

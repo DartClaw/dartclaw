@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/task/task_creation_service.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/tasks_page.dart';
@@ -439,7 +440,7 @@ void main() {
           Uri.parse('http://localhost/tasks/create'),
           headers: {'content-type': 'application/x-www-form-urlencoded'},
           body:
-              'title=Ship&description=Server+rendered&goalId=goal-1&projectId=acme&acceptanceCriteria=Done'
+              'title=Ship&description=Server+rendered&projectId=acme&acceptanceCriteria=Done'
               '&model=gpt-5&tokenBudget=123&allowedTools=shell&allowedTools=web_search&reviewMode=mandatory'
               '&needsWorktree=on&autoStart=on',
         ),
@@ -451,7 +452,6 @@ void main() {
       final created = (await tasks.list()).single;
       expect(created.title, 'Ship');
       expect(created.description, 'Server rendered');
-      expect(created.goalId, 'goal-1');
       expect(created.projectId, 'acme');
       expect(created.acceptanceCriteria, 'Done');
       expect(created.status, TaskStatus.queued);
@@ -735,7 +735,6 @@ void main() {
       final context = PageContext(
         sessions: _StubSessionService(),
         taskService: null,
-        goalService: null,
         eventBus: null,
         sidebarData: () async => _emptySidebarData,
         restartBannerHtml: () => '',
@@ -743,7 +742,6 @@ void main() {
       );
 
       expect(context.taskService, isNull);
-      expect(context.goalService, isNull);
       expect(context.eventBus, isNull);
     });
 
@@ -765,6 +763,22 @@ void main() {
       final detail = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/in-review')), context);
       expect(detail.statusCode, 200);
       expect(await detail.readAsString(), contains('data-task-id="in-review"'));
+    });
+
+    test('a failed task can be re-queued from its page, a failed workflow step only through its run', () async {
+      final tasks = TaskService(InMemoryTaskRepository());
+      addTearDown(tasks.dispose);
+      final context = _context(tasks: tasks);
+      Future<String> failedPage(String id, {String? workflowRunId}) async {
+        await tasks.create(id: id, title: id, description: id, autoStart: true, workflowRunId: workflowRunId);
+        await tasks.transition(id, TaskStatus.running);
+        await tasks.transition(id, TaskStatus.failed);
+        final response = await page.handler(Request('GET', Uri.parse('http://localhost/tasks/$id')), context);
+        return response.readAsString();
+      }
+
+      expect(await failedPage('own'), contains('/tasks/own/start"'));
+      expect(await failedPage('step', workflowRunId: 'run-1'), isNot(contains('/tasks/step/start"')));
     });
 
     test('S12 a workflow child task renders its detail where tasks are hidden, and /tasks still redirects', () async {

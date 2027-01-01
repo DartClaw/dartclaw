@@ -1,8 +1,8 @@
 # Session & State Architecture
 
-How DartClaw holds conversation state: the session model and its keys, per-session conversation state and admission, the locks and global cap that gate turns, the event bus, and session reset, maintenance and crash recovery. It does not cover the harness side of a turn ([Control Protocol](control-protocol.md)), channel adapters and thread binding ([Channel Messaging](channel-messaging-architecture.md)), runtime governance and emergency controls ([Security Architecture](security-architecture.md)), or store schemas and write safety ([Data Model](data-model.md)).
+How DartClaw holds conversation state: the session model and its keys, per-session conversation state and admission, the locks and global cap that gate turns, the event bus, and session reset, maintenance and crash recovery. It does not cover the harness side of a turn ([Control Protocol](control-protocol.md)), channel adapters and run threads ([Channel Messaging](channel-messaging-architecture.md)), runtime governance and emergency controls ([Security Architecture](security-architecture.md)), or store schemas and write safety ([Data Model](data-model.md)).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -28,14 +28,14 @@ A session is the unit of conversation state. Every interaction (web chat, channe
 
 - **Isolation**: each session has its own message history and provider continuity.
 - **Deterministic routing**: a `SessionKey` maps an external context (contact, group, thread, job, task) to one session UUID.
-- **Persistence**: `meta.json` plus an append-only `messages.ndjson`, or bounded process memory for temporary conversations.
+- **Persistence**: PostgreSQL for durable server conversations, bounded process memory for temporary ones and private files for standalone workflows.
 - **Serialized mutation**: one active turn per session and a global cap on concurrent turns.
 
 | Component | Package / path | Role |
 |---|---|---|
 | `Session`, `SessionType`, `SessionKey`, `Message` | `dartclaw_kernel` `models.dart`, `session_key.dart` | Model and key factories |
 | `SessionConfig`, `SessionScopeConfig`, `SessionMaintenanceConfig` | `dartclaw_kernel` | Config values (reference: [Configuration](configuration-architecture.md)) |
-| `SessionService`, `MessageService`, `KvService`, `ConversationState`, `TurnStateStore` | `dartclaw_core` `storage/` | File-backed stores |
+| `SessionService`, `MessageService`, `KvService`, `ConversationState`, `TurnStateStore` | `dartclaw_core` `storage/` | Session, original, KV and recovery owners |
 | `EventBus`, `DartclawEvent` | `dartclaw_core` `events/` | Typed in-process pub/sub |
 | `LiveScopeConfig` | `dartclaw_core` `scoping/` | Mutable holder read at key derivation |
 | `SessionLockManager`, `SessionMutationCoordinator` | `dartclaw_runtime` `concurrency/` | Session lock, global cap, arrival-order chains |
@@ -59,7 +59,7 @@ A session is the unit of conversation state. Every interaction (web chat, channe
 | `cron` | Scheduled job | No | Protected while its job is active; deleted once orphaned (stage 3) |
 | `task` | Task execution | No | Never |
 | `logicalAgent` | Hidden conversation created by `sessions_spawn` | Yes | Yes, via ordinary retention and count cap |
-| `archive` | Read-only history left by reset or maintenance | Yes | Deleted oldest-first under the disk budget |
+| `archive` | Read-only history left by reset or maintenance | Yes | Retained for authorized search |
 
 `SessionService.protectedTypes` (`main`, `channel`, `cron`, `task`) rejects deletion with `StateError`. `isChatFacing` (everything except `cron`, `task`, `logicalAgent`) decides what enters the conversation index; archived conversations stay owner-searchable.
 
@@ -69,7 +69,7 @@ A session is the unit of conversation state. Every interaction (web chat, channe
 
 `Session.retention` is the single persistence classifier.
 
-- `durable` (default): `meta.json` and `messages.ndjson` on disk.
+- `durable` (default): PostgreSQL rows on the server. Standalone workflow sessions use isolated files.
 - `process`: temporary conversation. `createSession` accepts it only for `user` sessions. `SessionService` keeps the session and its `ConversationState` in memory (cap `maxProcessSessions` = 32), and `MessageService` keeps up to 500 messages per session. A missing session under an installed retention resolver is treated as revoked and writes are refused. The create route pins `provider`, `securityProfile` and `executionMode` from `TemporaryConversationCapability`, so these sessions run on a worker lane (`ExecutionSurface.temporary`), not the primary runner.
 
 Every durable-only consumer checks the classifier before writing: conversation index, memory and daily log, automatic title, usage KV (`isDurable` call sites in `turn_runner_execution.dart`, `conversation_index_projection.dart`, `harness_wiring.dart`). Branch destinations inherit their source's retention. Ending a temporary conversation goes through `markTemporaryEnding` and `releaseTemporarySession`, and a failed cleanup leaves it in `end_failed` so the end can be retried.
@@ -80,24 +80,20 @@ Settling removes a completed, read conversation from the active inbox without ma
 
 ### Storage layout
 
-```
-<dataDir>/sessions/
-  .session_keys.json              key -> UUID index
-  <uuid>/
-    meta.json                     Session JSON plus nested `conversationState`
-    messages.ndjson               append-only transcript
-    attachments/<id>.{data,json}  accepted message attachments
-    conversation/
-      attempts/<attemptId>.json   per-attempt record
-      queues/<queueId>.json       per-queue-item record
-      manifests/<submissionId>.json  accepted attachment manifest
-```
+In the [epoch 2 server composition](data-model.md#epoch-2-conversation-records) a session row publishes the
+active key and its initial DM evidence together. The unique route index admits multiple unkeyed sessions.
+Removing a mapping retires only that route. The historical key stays with the original session. A second
+distinct collapsed DM route permanently removes the first route's authority for implicit reset.
 
-`meta.json` and the index are written atomically (`atomicWriteJson`: random-suffixed temp file, flush, rename). `.session_keys.json` is guarded by `RepoLock`, so concurrent creators (parallel workflow iterations, group pre-creation) do not lose each other's mappings.
+A current installation records attachments as manifests and grants in PostgreSQL. The matching protected
+`attachments/<uuid>` holds the verified original bytes. A temporary conversation keeps both parts in memory.
+Only standalone workflows open session files under `standalone/`.
 
 ### Messages
 
-A `Message` is `cursor`, `id`, `sessionId`, `role`, `content`, `metadata`, `createdAt`. The cursor is the 1-based line number in `messages.ndjson`, assigned on read and not stored. That gives resume-after-cursor and backward pagination without a sequence counter. `insertMessageWithIdentity` and `replaceMessageWithIdentity` write under a caller-supplied id and are idempotent, which conversation admission and branch copy rely on for recovery.
+A `Message` carries a cursor, ID, session ID, role, content, metadata and creation time. PostgreSQL allocates its
+cursor within the session lifetime at append. Replacement preserves identity, time and position. Branches keep the
+original ID with a cursor in the destination history. A transaction commits eligible lexical rows with the original.
 
 ### Logical-agent sessions
 
@@ -110,7 +106,7 @@ spawn resets continuity, archives the session and removes the handle. Lifecycle 
 
 ### Named-agent workspace pin
 
-A session created for a named agent pins the derived absolute workspace binding (`AgentWorkspace`: agent id, directory, `agent:<id>` storage principal) after its host marker passes admission. `meta.json` stays authoritative: moving `data_dir`, removing the agent, or changing the derived root does not rewrite the session, change its principal, or reclassify history as owner data. `AgentWorkspace.requireCurrent` refuses a turn or `getOrCreateByKey` against a mismatched binding. A branch or fork whose pinned destination no longer matches the current definition fails with `BRANCH_DESTINATION_UNAVAILABLE`; there is no automatic adoption or relocation.
+A session created for a named agent pins the derived absolute workspace binding (`AgentWorkspace`: agent id, directory, `agent:<id>` storage principal) after its host marker passes admission. The stored session binding stays authoritative: moving `data_dir`, removing the agent, or changing the derived root does not rewrite the session, change its principal, or reclassify history as owner data. `AgentWorkspace.requireCurrent` refuses a turn or `getOrCreateByKey` against a mismatched binding. A branch or fork whose pinned destination no longer matches the current definition fails with `BRANCH_DESTINATION_UNAVAILABLE`; there is no automatic adoption or relocation.
 
 ---
 
@@ -172,19 +168,21 @@ Web chat and temporary conversations never get a key; every keyed surface is ide
 
 ## 5. Conversation State
 
-`ConversationState` (`packages/dartclaw_core/lib/src/storage/conversation_state.dart`) is the single snapshot of one ordinary web conversation: a monotonic `revision`, `submissions` (claims), display `records` (tool, approval and context-change rows keyed by attempt and turn), `branches`, `currentContext`, `nextContext` and `telemetry`. Durable sessions nest it in `meta.json`; process-retained sessions hold the same object in memory. `ConversationService` mutates it through a `SessionMutationCoordinator` chain and rejects stale writes with `STALE_CONVERSATION_REVISION`, so a rejected mutation applies nothing. Each persisted change broadcasts `conversation_changed` with the new revision over SSE.
+`ConversationState` (`packages/dartclaw_core/lib/src/storage/conversation_state.dart`) is the single snapshot of one ordinary web conversation: a monotonic `revision`, `submissions` (claims), display `records` (tool, approval and context-change rows keyed by attempt and turn), `branches`, `currentContext`, `nextContext` and `telemetry`. On the installed server, PostgreSQL keeps each claim in `conversation_work` with its original and revision. The session row owns the other fields and records live submission IDs in request order plus the latest inbox disposition. Provider callbacks (tool, approval, telemetry and settlement) load those claims by primary key, plus the claim that owns the callback's turn when it has already settled. The message indexer reads the same view plus the one claim behind the appended message. Each display record has its own `conversation_records` row, committed with the revision that produced it. A callback, an owner's approval decision and a settlement load only the records they name by ID, an ordinary submission and an attachment upload or removal load none, and a write touches only the records it changed, so earlier tool output adds nothing to a turn. A record missing from a written snapshot stays in the table; only clearing or deleting the conversation removes it. The attention page reads every display record plus each request's IDs, work state, detail and update time (`getAttentionView`), without the request text. Mark read, dismiss and settle use the same view, and restoring or advancing the read position loads only live claims. The open chat page refreshes from `GET /api/sessions/:id/conversation-state?view=current`, which reads the live claims and, through `conversation_records_state_idx`, the approvals awaiting a decision, and never the transcript. The remaining readers load every record, among them steering, queue edits, stop, history edits, the first access after a restart, the first paint of the chat page, export and the conversation-state API without `view`. Standalone sessions nest the snapshot in `meta.json`; process-retained sessions hold the same object in memory. `ConversationService` mutates it through a `SessionMutationCoordinator` chain and rejects stale writes with `STALE_CONVERSATION_REVISION`, so a rejected mutation applies nothing. Each persisted change broadcasts `conversation_changed` with the new revision over SSE.
 
 ### Submission lifecycle
 
 A submission claim has a `commitState` (`preparing`, `committed`, `integrityFailed`) and a `workState`. Admission (`ConversationService.submit`) is a recoverable sequence, with each step persisted before the next:
 
-The sequence before `committed`: persist the claim as `preparing` in `meta.json`; verify attachments (sha256) and write the accepted manifest; append the transcript message by identity (its metadata carries `submissionId`, `revisionId`, `payloadDigest`); write the attempt or queue record file; persist the claim as `committed`. A committed claim becomes `accepted`, or `queued` if work is active or already queued.
+The installed writer commits the original, lexical projection, claim and attachment uses together. Reservation persists the exact runner, turn and start time in `turn_markers`. Only the running revision acquires an attempt. A separate `provider_operations` claim binds the revision and target before dispatch. Settlement locks the session and matches its lifetime, request and turn, then commits the original, attempt link, success position and provider receipt together. A lost reply reopens by those identities. Startup quarantines outstanding claims. Uncertain effects block retry and destructive retirement until the operator supplies matching evidence.
+
+The standalone sequence before `committed` persists the claim as `preparing` in `meta.json`; verify attachments (sha256) and write the accepted manifest; append the transcript message by identity (its metadata carries `submissionId`, `revisionId`, `payloadDigest`); write the attempt or queue record file; persist the claim as `committed`. A committed claim becomes `accepted`, or `queued` if work is active or already queued.
 
 [![Conversation submission lifecycle](diagrams/sessions-submission-lifecycle.svg)](diagrams/sessions-submission-lifecycle.svg)
 
 Rules that matter when changing this code:
 
-- **Verification before dispatch.** `_dispatch` revalidates the admitted context and checks the transcript message, record files and attachment manifest against the claim. A mismatch sets `integrityFailed` and `held` (`SUBMISSION_INTEGRITY_FAILED`).
+- **Verification before dispatch.** `_dispatch` revalidates the admitted context and checks the transcript message, attempt records and attachment manifest against the claim. A mismatch sets `integrityFailed` and `held` (`SUBMISSION_INTEGRITY_FAILED`).
 - **Queue order.** Input is queued whenever a turn is active, a dispatch is in flight, or any item is already `queued`, so a capacity-deferred message is never overtaken. A turn that completes releases the oldest `queued` item (`_observeOutcome` then `_dispatchFirstQueued`); a failed or cancelled turn, or shutdown, holds the remaining queue (`held`) instead. Only a `queued` or `held` item can be removed. `steer` first confirms cancellation of the displayed turn, then admits ordinarily.
 - **Global-cap deferral.** A dispatch refused with `BusyTurnException` (web turns use waiting admission, so in practice the global turn cap or provider capacity) returns to `queued` and waits on `TurnManager.whenAdmissionCapacityAvailable()` outside the tracked background work, so shutdown never waits for capacity. When a slot frees, the session's mutation chain redispatches the oldest `queued` item unless a turn is active, whose settlement releases the queue instead. Losing the race for the slot re-defers the item.
 - **Idempotence.** Resubmitting a `submissionId` with the same revision and digest replays recovery; a different payload is `SUBMISSION_CONFLICT`.
@@ -208,17 +206,18 @@ pairs and sends the active request separately. Channel replies to a coalesced re
 `channelSources` with each sender and file manifest. Ambiguous older links, incomplete pairs and unsuccessful outcomes
 stay inspectable without entering cold input. When a channel original lacks the trusted sender ID, its speaker is unknown.
 
-Private recovery state shares the session's metadata lock. It records an attempted input range and, when validated,
+Private recovery state shares the session’s mutation transaction. It records an attempted input range and, when validated,
 a cited summary of an eligible prefix. Its coverage digest names the originals under the same continuity scope,
 including lifetime, workspace, agent and Reader grant. Before committing or reusing a summary, the runner rechecks
 those originals and the current authority. Clear and archive retire this state. Deletion removes it with metadata
 and originals. Archive retains originals for authorized search. A temporary conversation has no durable recovery
 state. Searches, transcripts and memory projections read the originals and exclude the recovery record.
 
-Session summaries and pending memory change sets use the same metadata lock and lifetime check as recovery.
-Their artifact stores source versions, covered completion positions and generated findings separately from
-`messages.ndjson`. A clear or archive removes it, while deletion removes the session directory. Opens verify
-source versions and current audience before showing any content. Temporary conversations retain no artifact.
+Session summaries and pending memory change sets use the same session lock and lifetime check as recovery.
+Their private artifact stores source versions, covered completion positions and generated findings separately
+from the originals. Clear retires the artifact. Archive keeps only memory change sets nobody has decided, with their
+handoff, and `SessionFindings._reviewSource` is the one reader that opens them there. Deleting the session removes the rest. Authorized opens
+verify the source versions and current audience before showing any content. Temporary conversations retain no artifact.
 
 ### Branches
 
@@ -249,27 +248,22 @@ All three live in `packages/dartclaw_core/lib/src/storage/`.
 
 | Method | Behavior |
 |---|---|
-| `createSession` / `createSessionWithIdentity` | New UUID directory with `meta.json`; fires `SessionCreatedEvent`. The identity variant is idempotent for an identical request and throws `StateError` if the id is already used differently |
-| `getOrCreateByKey` | Resolves a key to a UUID via `.session_keys.json` under `RepoLock`. A missing session or archived target gets a fresh session. Reuse requires both the UUID and the key in live metadata to match. It can update `type`, `provider`, `securityProfile` and `executionMode` (a null `executionMode` never clears a pinned one) |
+| `createSession` / `createSessionWithIdentity` | Create a UUID session and publish its initial route atomically. Reusing an ID requires identical intent. |
+| `getOrCreateByKey` | Resolve the active route or insert a fresh row. An archived target releases its route. |
 | `getByKey` / `removeKeyMapping` | Lookup without creation; unmap without deleting |
 | `updateSessionType` | Used for archive; notifies the observer |
 | `updateConversationState` / `updateInboxMetadata` | Replace the nested snapshot atomically; the inbox variant checks the expected revision |
-| `deleteSession` | Rejects protected types; removes directory and key mappings; fires `SessionEndedEvent` |
-
-A missing key register can be reconstructed from unique active main, channel, cron and task metadata.
-Archived sessions, resumed user sessions and potentially revoked logical-agent handles cannot establish a route.
-Conflicting claims stop reconstruction. An unreadable register blocks writes to it and session deletion.
-Restore the register with its matching session files before retrying.
-
-A single `SessionServiceObserver` (`onSessionTypeChanged`, `onSessionDeleting`) feeds the derived conversation index; `MessageServiceObserver` (`onMessageAppended`, `onMessagesCleared`) feeds the index and the inbox.
+| `deleteSession` | Rejects protected types. Removes the session, its active route and dependent records. |
 
 ### MessageService
 
-Append-only NDJSON with cursor reads (`getMessages`, `getMessagesAfterCursor`, `getMessagesTail`, `getMessagesBefore`, filtered variants). `insertMessage` and `clearMessages` run through a `BoundedWriteQueue`, so appends never interleave. Reads skip malformed JSON rows and tolerate a split UTF-8 suffix without altering the file. Both append paths use `_repairTornFinalLine` before extending an unknown or changed transcript. A complete row gets its missing newline. A partial JSON object or split UTF-8 suffix is removed by atomic replacement.
+Cursor reads page the session’s ordered originals. The lifetime fence rejects a delayed write after a clear.
+See [message membership](data-model.md#epoch-2-conversation-records) for transaction boundaries.
 
 ### KvService
 
-Global key-value store over `kv.json` with a lazily loaded in-memory cache, writes through `BoundedWriteQueue`, and cache invalidation on write failure. It holds runtime state such as daily usage summaries and budget warning markers.
+The server keeps runtime state in `server_kv`, including daily usage totals and warning markers.
+Standalone workers keep their private `standalone/kv.json`.
 
 ---
 
@@ -313,7 +307,7 @@ A throw from 3 or 4 releases the lock from 2. Steps 3 and 4 record state, so the
 | Surface | Global cap reached (`BusyTurnException`, not same session) |
 |---|---|
 | Web chat | Submission returns to `queued`; redispatched on `whenAdmissionCapacityAvailable()` (section 5) |
-| Channel | `_untilAdmitted` in `channel_wiring.dart` waits for capacity and retries; the inbound message is already persisted, so the caller must not retry itself. Same-session busy propagates |
+| Channel | `_untilAdmitted` in `channel_wiring.dart` waits for capacity and retries; the installed path reserves the turn before committing its linked input. Same-session busy propagates |
 | Task and workflow | Fail-fast; `TaskExecutor` marks the cap full and retries on the next poll |
 | Direct send to an existing session (`_sendExistingSessionTurn`) | `409 AGENT_BUSY_PROVIDER` |
 
@@ -321,7 +315,7 @@ A throw from 3 or 4 releases the lock from 2. Steps 3 and 4 record state, so the
 
 [![Turn admission and locking, session side](diagrams/sessions-turn-admission.svg)](diagrams/sessions-turn-admission.svg)
 
-The turn id is generated and `turn_state.json` written only after admission and a lane permit succeeded, so a rejected request leaves no crash marker. Settlement removes the marker and releases the lock; the harness half of the lifecycle is in [Control Protocol](control-protocol.md#6-turn-lifecycle).
+After admission and a lane permit, the installed writer commits one `turn_markers` reservation. Temporary sessions skip persistent reservations. Standalone uses `turn_state.json`. Settlement removes the marker and releases the lock; the harness half of the lifecycle is in [Control Protocol](control-protocol.md#6-turn-lifecycle).
 
 ---
 
@@ -338,12 +332,11 @@ The turn id is generated and `turn_state.json` written only after admission and 
 |---|---|
 | `SessionLifecycleEvent` | `SessionCreatedEvent`, `SessionEndedEvent` |
 | `TaskLifecycleEvent` | `TaskStatusChangedEvent`, `TaskReviewReadyEvent`, `TaskEventCreatedEvent`, `BudgetWarningEvent` |
-| `WorkflowLifecycleEvent` | run status, step completed or skipped, parallel group, loop and map iteration, budget warning, approval requested or resolved, serialization enacted |
-| `AgentExecutionEvent` | `AgentExecutionStatusChangedEvent` |
-| `ContainerLifecycleEvent` | started, stopped, crashed |
+| `WorkflowLifecycleEvent` | run status, step completed, parallel group, loop and map iteration, budget warning, approval requested or resolved |
+| `ContainerLifecycleEvent` | crashed |
 | `CompactionLifecycleEvent` | starting, completed |
 | `RunnerLifecycleEvent`, `ProjectLifecycleEvent` | `RunnerStateChangedEvent`, `ProjectStatusChangedEvent` |
-| Unparented | `TurnWaitStateChangedEvent`, `LoopDetectedEvent`, `EmergencyStopEvent`, `OutboundMcpGovernanceEvent`, `FailedAuthEvent`, `GuardBlockEvent`, `ToolPermissionDeniedEvent`, `ConfigChangedEvent`, `CredentialHealthChangedEvent`, `ContentClassifierFailureEvent`, `ScheduledJobFailedEvent`, `ContextResearchMetricsEvent`, `WorkflowCliTurnProgressEvent`, `WorkflowCliStallEvent` |
+| Unparented | `TurnWaitStateChangedEvent`, `LoopDetectedEvent`, `EmergencyStopEvent`, `FailedAuthEvent`, `GuardBlockEvent`, `ToolPermissionDeniedEvent`, `ConfigChangedEvent`, `CredentialHealthChangedEvent`, `ContentClassifierFailureEvent`, `ScheduledJobFailedEvent`, `WorkflowCliTurnProgressEvent` |
 
 `SessionLifecycleSubscriber` (wired in `security_wiring.dart`) logs the two session events. Producers fire without knowing consumers; consumers (SSE bridge, alert router, audit bridge, `GroupSessionInitializer`, `ScopeReconciler`) are described in [Observability](observability-operations-architecture.md) and [Configuration](configuration-architecture.md). Rationale: [ADR-011](../adrs/011-event-driven-architecture.md).
 
@@ -364,12 +357,18 @@ DM access control and pairing are in [Channel Messaging](channel-messaging-archi
 ### SessionResetService
 
 `packages/dartclaw_runtime/lib/src/session/session_reset_service.dart` coordinates HTTP reset, confirmed web commands,
-Google Chat `/reset`, and the daily and idle timers. The timers apply to keyed `main`, `channel` and `cron` sessions.
+Google Chat `/reset`, and the daily and idle timers. The timers apply to keyed `main`, `channel` and nonempty recurring `cron` sessions.
+Cron rotation rechecks the loaded workspace route, current revision and open fires.
 Omitting the daily hour uses local 04:00 and keeps shared team threads. An explicit hour includes them, and `-1`
 disables daily rollover. Changes to `sessions.*` reload the timer policy independently of maintenance.
 
 [![Session reset through the same admission and mutation boundary](diagrams/sessions-reset.svg)](diagrams/sessions-reset.svg)
 
+- The epoch 2 writer locks the current session and rechecks the route, pinned execution and revision before
+  archiving and inserting the successor in one commit. The archive retains its original identity, principal,
+  historical key, messages and eligible search hits. Unkeyed clear checks revision and lifetime and commits
+  retirement of messages, attempts, private artifacts and lexical rows with the lifetime change. Cursor
+  allocation restarts at one. Other sessions, including branch copies, own separate memberships.
 - Reset checks the target, active mapping, current binding and applicable confirmation revision. Google Chat passes the
   admitted native thread through its normal key derivation. A changed or removed binding refuses reset.
 - For shared and per-contact DMs, private session metadata retains the first admitted allowlist row and native
@@ -380,32 +379,28 @@ disables daily rollover. Changes to `sessions.*` reload the timer policy indepen
 - Keyed reset archives the previous originals and opens a fresh session with the existing key and current validated
   execution. Group pre-creation uses the same channel binding and session factory as first use. Routes that need a
   sender or thread open when a message supplies that identity.
-- Unkeyed clear records a new `ConversationState.lifetime` and removes the old claims before removing messages,
-  attempt files and attachments. A reader resumes interrupted file cleanup before admitting new work. A delayed
-  outcome finds no current claim to settle. The original session ID and configured context survive.
+- An unkeyed clear changes the lifetime atomically and retires the previous grants. The session ID, binding and
+  configured context survive. Any delayed completion under the former lifetime loses permission to settle.
 
 ### SessionMaintenanceService
 
-[![Session maintenance: six stages and the sessions they never touch](diagrams/sessions-maintenance.svg)](diagrams/sessions-maintenance.svg)
+[![Session maintenance and protected records](diagrams/sessions-maintenance.svg)](diagrams/sessions-maintenance.svg)
 
-`packages/dartclaw_runtime/lib/src/maintenance/session_maintenance_service.dart`. Stages run in the figure's order, and a limit of `0` disables its stage. `mode: warn` (the default) plans without applying effects. Its later stages use the session types and removals projected by earlier stages. `enforce` applies the stages in order. Stage 3 flips a cron session's type to `user` before deleting it so the protected-type guard in `deleteSession` passes.
+`packages/dartclaw_runtime/lib/src/maintenance/session_maintenance_service.dart`. Stages run in the figure's order, and a limit of `0` disables its stage. `mode: warn` (the default) plans without applying effects. Its later stages use the session types and removals projected by earlier stages. `enforce` applies the stages in order. In PostgreSQL stage 3 checks the unchanged cron route, age, loaded jobs and outstanding effects under the writer lock.
 
 | Stage | Action | Setting (default) |
 |---|---|---|
 | 0 | Auto-settle idle conversations in scheduled enforcement (`ConversationInboxService`) | `sessions.auto_settle_idle_days` (0) |
 | 1 | Archive sessions not updated within the window (never `archive`, `task`, or protected) | `prune_after_days` (30) |
 | 2 | Archive the oldest unprotected sessions beyond the cap | `max_sessions` (500) |
-| 3 | Delete orphaned cron sessions older than the window (type is flipped to `user` first to pass the delete guard) | `cron_retention_hours` (24) |
-| 4 | Delete archived sessions oldest-first until usage is at most 80% of the budget | `max_disk_mb` (0) |
-| 5 | Delete artifacts of terminal tasks older than the window | `tasks.artifact_retention_days` |
+| 3 | Delete orphaned cron sessions older than the window | `cron_retention_hours` (24) |
+| 4 | Delete artifacts of terminal tasks older than the window | `tasks.artifact_retention_days` |
 
-Protected from stages 1, 2 and 4: `main`, `task`, any session with an active turn (`isSessionActive`), a `channel` session whose key is active, and a `cron` session whose job is active. The scheduled job treats every existing channel session key as active whenever a channel is registered; `dartclaw sessions cleanup` does so whenever a channel is enabled in config, and derives active jobs from config. Stages 0 and 5 run only from the scheduled job; `dartclaw sessions cleanup` passes no inbox or task service. Stage 5 and the audit-file cleanup that follows the scheduled run are outside the session model.
+Protected from stages 1 and 2: `main`, `task`, any session with an active turn (`isSessionActive`), a `channel` session whose key is active, and a `cron` session whose job is active or protects unresolved work. Cron retention handles inactive scheduled sessions before age and count policies can archive them. The scheduled job treats every existing channel session key as active whenever a channel is registered; `dartclaw sessions cleanup` does so whenever a channel is enabled in config, and derives active jobs from config. Stage 0 is scheduled only. Stage 4 runs on both paths. The attachment owner checks live and pending uses before removal. Both paths inventory the retained stores. Audit rotation stays with the scheduler. Workflow runtime pruning requires the offline CLI and an explicit age policy.
 
 
-The canonical session origin survives changes to the lifecycle type. A legacy archive can prove its origin
-through its persisted route or the operator’s settlement. The persisted route still identifies a legacy
-session already resumed as a user conversation. An ambiguous origin excludes the archive from projections
-while retaining the original for inspection. Index keys combine the principal, session lifetime and message
+The canonical session origin survives changes to the lifecycle type. A session created as an archive stays out
+of the projections while its original remains for inspection. Index keys combine the principal, session lifetime and message
 ID, which keeps fork copies independent. Clear and delete retire canonical sources before projection cleanup.
 Scheduled and offline cleanup remove derived rows and reconcile vectors without extraction. See
 [Search projections](data-model.md#derived-search-indexes) and the [operator guide](../../docs/guide/search.md#conversation-search).
@@ -418,9 +413,9 @@ Recovery layers, from the transcript up:
 
 | Layer | Mechanism |
 |---|---|
-| Transcript | `messages.ndjson` is append-only and never truncated in normal operation. Reads tolerate a torn final line. Both append paths repair it. Clients resume with `getMessagesAfterCursor` |
-| Session files | `meta.json`, `.session_keys.json` and thread bindings use atomic temp-file-and-rename writes ([Data Model](data-model.md#7-write-safety)) |
-| Active turns | `TurnRunner` records `{turnId, startedAt}` per session in `turn_state.json` at reservation and deletes it at settlement or cancel. After `wire()` on a serving start, `detectAndCleanOrphanedTurns()` removes surviving records and flags each session; `consumeRecoveryNotice(sessionId)` returns true once, and the web session page renders the "recovered from an interrupted turn" banner. Headless runs neither scan nor acknowledge. Store format, quarantine and startup scan: [Control Protocol](control-protocol.md) and [Data Model](data-model.md) |
+| Transcript | Each durable message has a committed cursor. Clients resume with `getMessagesAfterCursor`. |
+| Routes | The active route is unique in PostgreSQL. Historical keys remain in session metadata. |
+| Active turns | `TurnRunner` records the runner session, turn and start time in `turn_markers` before dispatch. Cleanup compares all three values. On restart `detectAndCleanOrphanedTurns()` remembers one recovery notice per session before acknowledging that reservation. A failed acknowledgement leaves evidence for the next start. Headless workers retain a local file. See [Control Protocol](control-protocol.md#7-crash-recovery-and-errors). |
 | Conversation state | `ConversationService.recoverAfterRestart` runs lazily, once per session, on first touch (`_ensureRecovered`) |
 | Transient state | Lock table, pause state, loop detector windows and rate-limit timestamps are in memory and reset on restart, so no phantom locks or stale limits survive a crash |
 | Temporary conversations | Process memory only; lost on restart by design |
@@ -430,7 +425,7 @@ Recovery layers, from the transcript up:
 | Found | Becomes |
 |---|---|
 | `commitState: preparing` | Sequence completed idempotently; on failure `integrityFailed` and `held` |
-| `dispatching`, `running`, `stopping` | `uncertain` (informational; the next dispatch marks it `failed`: "Dispatch was never confirmed") |
+| `dispatching`, `running`, `stopping` | `completed` when the installed store proves the exact successful exchange. Otherwise `uncertain`. A later dispatch retires that informational state. An unresolved provider operation continues to block retry independently. |
 | `queued` | `held` (the owner releases or removes it) |
 | Approval record `resolving` | `unavailable` ("Decision delivery could not be confirmed after restart") |
 
@@ -443,10 +438,10 @@ The automated proof for the orphan path is `packages/dartclaw_runtime/test/integ
 ## Cross-References
 
 - [System Architecture](system-architecture.md): component map, package topology, service wiring
-- [Data Model & Persistence](data-model.md): session and message entities, storage layout, write safety, `turn_state.json`
+- [Data Model & Persistence](data-model.md): session and message entities, storage layout, write safety, `turn_markers`
 - [Control Protocol](control-protocol.md): harness turn lifecycle, liveness, worker crash recovery
 - [Security Architecture](security-architecture.md): budget, rate-limit, loop detection, pause and emergency stop
-- [Channel Messaging](channel-messaging-architecture.md): inbound pipeline, `ChannelTaskBridge`, thread binding, DM access, crowd coding
+- [Channel Messaging](channel-messaging-architecture.md): inbound pipeline, `ChannelTaskBridge`, run threads, DM access, crowd coding
 - [Task Execution](task-execution-architecture.md): task sessions, `TaskExecutor` admission
 - [Workflow Architecture](workflow-architecture.md): workflow sessions and step execution
 - [Observability & Operations](observability-operations-architecture.md): SSE bridge, alerts, usage tracking

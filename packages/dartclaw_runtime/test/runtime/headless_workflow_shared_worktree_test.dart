@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show InMemoryTaskRepository;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show
         OutputConfig,
@@ -15,10 +14,10 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowLoop,
         WorkflowRun,
+        WorkflowService,
         WorkflowStep,
         WorkflowTaskType,
         WorkflowVariable;
-import 'package:dartclaw_workflow/testing.dart' show InMemoryWorkflowRunRepository;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -33,8 +32,7 @@ void main() {
   late String checkout;
   late String bareRepo;
   late String base;
-  late InMemoryWorkflowRunRepository workflowRuns;
-  late InMemoryTaskRepository tasks;
+  late WorkflowService workflowRuns;
 
   setUp(() {
     final tempDir = Directory.systemTemp.createTempSync('dartclaw_headless_shared_worktree_test_');
@@ -48,22 +46,22 @@ void main() {
     runGitSync(checkout, ['remote', 'add', 'origin', bareRepo]);
     runGitSync(checkout, ['push', '-u', 'origin', 'main']);
     base = git(checkout, ['rev-parse', 'main']);
-    workflowRuns = InMemoryWorkflowRunRepository();
-    tasks = InMemoryTaskRepository();
   });
 
   /// One standalone process in [checkout]; the run and task stores outlive it.
-  Future<DartclawRuntime> process() => fixture.runtime(
-    fixture.config(
-      providers: ProvidersConfig(
-        entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1)},
+  Future<DartclawRuntime> process() async {
+    final runtime = await fixture.runtime(
+      fixture.config(
+        providers: ProvidersConfig(
+          entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 1)},
+        ),
       ),
-    ),
-    runtimeCwd: checkout,
-    harnessFactory: harnessFactoryFor(() => DiscoveryHarness('story')),
-    taskRepository: tasks,
-    workflowRunRepository: workflowRuns,
-  );
+      runtimeCwd: checkout,
+      harnessFactory: harnessFactoryFor(() => DiscoveryHarness('story')),
+    );
+    workflowRuns = runtime.workflowService;
+    return runtime;
+  }
 
   WorkflowStep agent(String id) =>
       WorkflowStep(id: id, name: id, taskType: WorkflowTaskType.agent, prompts: const ['Go.']);
@@ -99,7 +97,7 @@ void main() {
   Future<WorkflowRun> settled(String runId, [WorkflowRunStatus? status]) async {
     WorkflowRun? current;
     await waitFor(() {
-      unawaited(workflowRuns.getById(runId).then((run) => current = run));
+      unawaited(workflowRuns.get(runId).then((run) => current = run));
       return status == null ? current?.status.terminal ?? false : current?.status == status;
     }, timeout: const Duration(seconds: 30));
     return current!;
@@ -159,9 +157,8 @@ void main() {
       );
       await settled(run.id, WorkflowRunStatus.awaitingApproval);
       await runtime.workflowService.cancel(run.id);
-      await runtime.shutdown();
-
       final cancelled = await settled(run.id);
+      await runtime.shutdown();
       expect(cancelled.status, WorkflowRunStatus.cancelled);
       expectWorkKept(cancelled);
     });
@@ -278,7 +275,7 @@ void main() {
         for (final step in failed.definitionJson['steps'] as List)
           {...step as Map<String, dynamic>, if (step['id'] == 'open') 'skill': 'dartclaw:no-such-skill'},
       ];
-      await workflowRuns.update(failed.copyWith(definitionJson: {...failed.definitionJson, 'steps': steps}));
+      await fixture.updateSavedRun(failed.copyWith(definitionJson: {...failed.definitionJson, 'steps': steps}));
 
       final runtime = await process();
       await runtime.workflowService.retry(failed.id);
@@ -338,8 +335,7 @@ void main() {
       final branch = dataOf(failed)['open.branch'] as String;
       File(marker).createSync();
       // Resumes past the bash step, so the agent step is the first to need the worktree.
-      final run = (await workflowRuns.getById(failed.id))!;
-      await workflowRuns.update(run.copyWith(currentStepIndex: 3));
+      await fixture.updateSavedRun(failed.copyWith(currentStepIndex: 3));
       final second = await process();
       await second.workflowService.retry(failed.id);
       final done = await settled(failed.id);

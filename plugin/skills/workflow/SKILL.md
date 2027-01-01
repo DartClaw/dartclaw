@@ -47,8 +47,8 @@ from a description instead.
 - **Starting points**, shipped in this plugin:
   - [`code-review`](../../workflows/code-review.yaml): review a branch, pull request or area, then remediate in a
     bounded loop and run the project's full check.
-  - [`propose-improvements`](../../workflows/propose-improvements.yaml): turn repeated review corrections into
-    proposed fixes. It runs only on `dartclaw serve` with PostgreSQL, never standalone.
+  - [`propose-improvements`](../../workflows/propose-improvements.yaml): edit project workflows and skills to fix recurring
+    review corrections and open one pull request. It needs feedback from `dartclaw serve`.
 - **The built-in** `implement-plan`: `dartclaw workflow show implement-plan --standalone` prints it. Start from that
   output, not from a copy elsewhere. `dartclaw workflow list --standalone` shows in its `SOURCE` column which names are
   built in. If `implement-plan` is listed with another source, that file replaces the built-in: say so, print it,
@@ -64,7 +64,7 @@ from a description instead.
 | Fan-out per item | A step that discovers a list, then `foreach` over it, as the story step in `implement-plan` |
 | Approval | An `approval` step before a costly or irreversible step |
 | Variation of the built-in | `implement-plan` with steps added, removed or changed |
-| Recurring improvement proposals | As `propose-improvements` |
+| Recurring procedure fixes | As `propose-improvements` |
 
 The guide explains each at `https://github.com/DartClaw/dartclaw/blob/v<version>/docs/guide/`: `workflows.md`
 (§ Inline Loops, § Aggregating Parallel Reviews, § `foreach` Per-Item Sub-Pipelines, § Workflow-Owned Git Lifecycle)
@@ -158,7 +158,7 @@ Never call a definition usable, ready or valid on any other evidence.
 7. When the file takes effect (step 3), then the command that runs it, with every required variable:
    - `.dartclaw/workflows/custom/`: `dartclaw workflow run --standalone <name> --var <NAME>=<value>`
    - `<checkout>/workflows/`: `dartclaw workflow run <name> --project <id> --var <NAME>=<value>`
-   - `propose-improvements`: the second form, because a standalone run refuses it. In `.dartclaw/workflows/custom/` only
+   - `propose-improvements`: the second form, because `improvement_signals` returns `improvement_not_enabled` without a server. In `.dartclaw/workflows/custom/` only
      a server started with this checkout's config finds the file. Say that for any other server it must be in
      `workflows/` of a project configured under `projects:`.
 8. With `--auto`, each choice you made for the user.

@@ -37,9 +37,13 @@ String settingsTemplate({
   bool googleChatEnabled = false,
   ChannelStatus googleChatStatus = ChannelStatus.disabled,
   int googleChatPendingCount = 0,
+  bool slackEnabled = false,
+  ChannelStatus slackStatus = ChannelStatus.disabled,
+  int slackPendingCount = 0,
   bool guardsEnabled = false,
   bool guardFailOpen = false,
   List<GuardConfigSummary> guardConfigs = const [],
+  String authMode = 'token',
   String? workspacePath,
   String restartBannerHtml = '',
   String appName = 'DartClaw',
@@ -54,12 +58,6 @@ String settingsTemplate({
 
   // Pre-render status badges.
   final healthBadgeHtml = statusBadgeTemplate(variant: healthVariant, text: healthLabel);
-  // Channel badges come from the shared presentation record, so the summary
-  // card and the channel detail page never disagree about a status.
-  final whatsAppStatusBadgeHtml = _channelStatusBadge(whatsAppStatus);
-  final signalStatusBadgeHtml = _channelStatusBadge(signalStatus);
-  final googleChatStatusBadgeHtml = _channelStatusBadge(googleChatStatus);
-
   // Pre-render provider health badges.
   const badgePrefix = 'status-badge-';
   final providersWithBadges = providers.map((p) {
@@ -118,20 +116,12 @@ String settingsTemplate({
     'providerConfiguredCount': providerConfiguredCount,
     'providerHealthyCount': providerHealthyCount,
     'providerDegradedCount': providerDegradedCount,
-    'whatsAppEnabled': whatsAppEnabled,
-    'whatsAppStatusBadgeHtml': whatsAppStatusBadgeHtml,
-    'whatsAppPhone': whatsAppPhone,
-    'whatsAppPendingCount': whatsAppPendingCount,
-    'whatsAppHasPending': whatsAppPendingCount > 0,
-    'signalEnabled': signalEnabled,
-    'signalStatusBadgeHtml': signalStatusBadgeHtml,
-    'signalPhone': signalPhone,
-    'signalPendingCount': signalPendingCount,
-    'signalHasPending': signalPendingCount > 0,
-    'googleChatEnabled': googleChatEnabled,
-    'googleChatStatusBadgeHtml': googleChatStatusBadgeHtml,
-    'googleChatPendingCount': googleChatPendingCount,
-    'googleChatHasPending': googleChatPendingCount > 0,
+    'channelCards': [
+      _channelCard('whatsapp', whatsAppStatus, whatsAppPendingCount, enabled: whatsAppEnabled, phone: whatsAppPhone),
+      _channelCard('signal', signalStatus, signalPendingCount, enabled: signalEnabled, phone: signalPhone),
+      _channelCard('google_chat', googleChatStatus, googleChatPendingCount, enabled: googleChatEnabled),
+      _channelCard('slack', slackStatus, slackPendingCount, enabled: slackEnabled),
+    ],
     'guardsEnabled': guardsEnabled,
     'activeGuardCount': guardConfigs.where((g) => g.enabled).length,
     'guardFailOpen': guardFailOpen,
@@ -140,6 +130,7 @@ String settingsTemplate({
     'guardFieldsHtml': guardFieldsHtml,
     'hasGuardFields': guardFieldsHtml.isNotEmpty,
     'healthBadgeHtml': healthBadgeHtml,
+    'authRequired': authMode != 'none',
     'uptimeStr': uptimeStr,
     'sessionCount': sessionCount,
     'version': resolvedVersion.value ?? '',
@@ -268,6 +259,26 @@ String get _unavailableSectionHtml => emptyStateTemplate(
   title: 'Configuration editing unavailable',
   body: 'This server was started without a writable dartclaw.yaml, so settings can only be read.',
 );
+
+/// One channel's summary card, its id and title taken from its [settingsPanels] entry.
+Map<String, Object?> _channelCard(
+  String type,
+  ChannelStatus status,
+  int pendingCount, {
+  required bool enabled,
+  String? phone,
+}) {
+  final panel = settingsPanels.firstWhere((panel) => panel.id == 'channel-${type.replaceAll('_', '')}');
+  return {
+    'elementId': panel.elementId,
+    'title': panel.title,
+    'href': '/settings/channels/$type',
+    'statusBadgeHtml': _channelStatusBadge(status),
+    'pendingCount': pendingCount,
+    'phone': phone,
+    'enabled': enabled,
+  };
+}
 
 /// Renders a channel summary badge from the shared [ChannelStatus] presentation.
 ///

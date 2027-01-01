@@ -8,9 +8,4 @@ class RuntimeConfig {
   bool gitSyncPushEnabled;
 
   new({required this.heartbeatEnabled, required this.gitSyncEnabled, this.gitSyncPushEnabled = true});
-
-  Map<String, dynamic> toJson() => {
-    'heartbeat': {'enabled': heartbeatEnabled},
-    'gitSync': {'enabled': gitSyncEnabled, 'pushEnabled': gitSyncPushEnabled},
-  };
 }

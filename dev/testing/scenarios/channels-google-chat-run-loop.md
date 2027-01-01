@@ -10,7 +10,7 @@ Proves on a real Google Chat space that a workflow run started from a thread pos
 
 Mark each step as the file convention says. A conversational step allows one retry and records it. `$DATA` is `DARTCLAW_CHANNELS_DATA_DIR`; the Runner reads `$DATA/audit-<UTC date>.ndjson` for audit entries.
 
-Preparation (Owner, once): pair the bot with a test space as the private channel manual describes; keep the profile's `channels.google_chat` block enabled; list your own `users/<id>` under `governance.admin_senders`; keep `features.thread_binding.enabled: true`. None of these values is written into the repository.
+Preparation (Owner, once): pair the bot with a test space as the private channel manual describes; keep the profile's `channels.google_chat` block enabled; list your own `users/<id>` under `governance.admin_senders`. None of these values is written into the repository.
 
 The approval-gated run is `approval-demo`, which the profile's `run.sh` installs from `dev/testing/profiles/shared-workflows/approval-demo.yaml` as an instance custom workflow. It writes a short plan about its optional `FEATURE`, pauses for the plan's approval and, once approved, only records it. It needs no project and publishes nothing.
 
@@ -84,11 +84,11 @@ Restore your ID in `governance.admin_senders` and restart the profile first, the
 
 ### Steps
 
-1. Owner: with thread binding on, start a task from the test space that ends in review (a mandatory-review task, see the tasks guide)
+1. Owner: start a task from a thread in the test space that ends in review (a mandatory-review task, see the tasks guide)
 2. Owner: on the task's review card, click **Accept**, then repeat with a second task and click **Reject**
 
 ### Expected
 
-- The task's notifications open one thread in the space and the review card carries **Accept** and **Reject** buttons exactly as before run threads existed
+- The task's notices post in the thread it was started from and the review card carries **Accept** and **Reject** buttons exactly as before run threads existed
 - **Accept** accepts the task and **Reject** rejects it, each with the same card update as before
 - No run-approval wording appears on a task card

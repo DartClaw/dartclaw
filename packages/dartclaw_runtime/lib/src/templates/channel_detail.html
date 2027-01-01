@@ -5,13 +5,6 @@
   <main id="main-content" tabindex="-1" class="content-area print-in">
     <div class="content-inner" data-controller="dc-channel-detail">
 
-    <!-- Sibling of the shell banner slot, never a child: that div is tl:utext,
-         so nested markup is overwritten, and its tl:if drops the element
-         entirely when no shell banner is set — the common case. -->
-    <div id="channel-restart-banner" class="banner banner-warning" hidden>
-      <span class="icon icon-triangle-alert" aria-hidden="true"></span> Configuration changed. Restart required for changes to take effect.
-    </div>
-
     <div class="channel-detail-page" tl:attr="data-channel-type=${channelType}">
       <div tl:if="${stateBannerClass}" tl:classappend="${stateBannerClass}" role="status">
         <span class="icon icon-triangle-alert" aria-hidden="true"></span> <span tl:text="${stateBannerText}">Channel is not running.</span>
@@ -101,6 +94,7 @@
                hx-trigger="every 5s" hx-target="this" hx-swap="outerHTML" tl:attr="hx-get=${pairingAction}">
             <h3 class="section-label">Pending Pairing Requests</h3>
             <div id="pairing-requests-container" class="pairing-requests">
+              <p tl:if="${pendingPairings}" id="pairing-approval-choice" class="entry-secondary" tl:text="${pairingApprovalChoice}">What development access allows</p>
               <div tl:if="${pendingPairings}" class="pairing-list">
                 <div tl:each="pairing : ${pendingPairings}" class="pairing-row">
                   <div class="entry-stack">
@@ -112,7 +106,8 @@
                     </div>
                   </div>
                   <div class="pairing-actions">
-                    <button class="btn btn-sm btn-primary pairing-approve" type="submit" name="code" hx-target="#pairing-requests" hx-swap="outerHTML" tl:attr="value=${pairing.code},hx-post=${pairingAction} + '/confirm'">Approve</button>
+                    <button class="btn btn-sm btn-primary pairing-approve" type="submit" name="code" aria-describedby="pairing-approval-choice" hx-vals='{"development":"true"}' hx-target="#pairing-requests" hx-swap="outerHTML" tl:attr="value=${pairing.code},hx-post=${pairingAction} + '/confirm'">Approve with development access</button>
+                    <button class="btn btn-sm pairing-approve" type="submit" name="code" aria-describedby="pairing-approval-choice" hx-vals='{"development":"false"}' hx-target="#pairing-requests" hx-swap="outerHTML" tl:attr="value=${pairing.code},hx-post=${pairingAction} + '/confirm'">Approve without</button>
                     <button class="btn btn-sm btn-danger pairing-reject" type="submit" name="code" hx-target="#pairing-requests" hx-swap="outerHTML" tl:attr="value=${pairing.code},hx-post=${pairingAction} + '/reject'">Reject</button>
                   </div>
                 </div>
@@ -133,7 +128,6 @@
                   <div class="entry-stack">
                     <span class="entry-main" tl:text="${entry}">entry</span>
                   </div>
-                  <span class="entry-state-badge live">Live</span>
                   <button class="btn btn-sm btn-danger allowlist-remove" type="submit" name="entry" hx-confirm="Remove this allowlist entry?" hx-target="#dm-allowlist-fragment" hx-swap="outerHTML" tl:attr="value=${entry},hx-post=${dmAllowlistAction} + '/remove'">Remove</button>
                 </div>
                 <div tl:unless="${dmAllowlist}" class="text-muted">No entries</div>
@@ -150,6 +144,7 @@
                 <button type="submit" class="btn btn-sm btn-primary">Add entry</button>
               </form>
               <div class="form-error allowlist-add-error" tl:text="${dmError}"></div>
+              <div class="channel-hint" tl:text="${allowlistChatHint}">What a listed entry needs before it can chat.</div>
               <div tl:if="${dmPolicyHint}" class="channel-hint" tl:text="${dmPolicyHint}">DM allowlist changes take effect immediately.</div>
             </div>
           </div>
@@ -220,6 +215,7 @@
                   <button type="submit" class="btn btn-sm btn-primary">Add group</button>
                 </form>
                 <div class="form-error allowlist-add-error" tl:text="${groupError}"></div>
+                <div class="channel-hint" tl:text="${allowlistChatHint}">What a listed entry needs before it can chat.</div>
                 <div class="channel-hint">Group allowlist changes require a restart.</div>
               </div>
             </div>

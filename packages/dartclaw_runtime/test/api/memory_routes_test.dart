@@ -18,7 +18,6 @@ void main() {
   late Directory tempDir;
   late String workspaceDir;
   late KvService kvService;
-  late MemoryStatusService statusService;
   late ApiRouteTestClient client;
 
   setUp(() {
@@ -27,13 +26,7 @@ void main() {
     Directory(workspaceDir).createSync(recursive: true);
     kvService = KvService(filePath: p.join(tempDir.path, 'kv.json'));
 
-    statusService = MemoryStatusService(
-      workspaceDir: workspaceDir,
-      config: DartclawConfig(server: ServerConfig(dataDir: tempDir.path)),
-      kvService: kvService,
-    );
-
-    client = ApiRouteTestClient(memoryRoutes(statusService: statusService, workspaceDir: workspaceDir).call);
+    client = ApiRouteTestClient(memoryRoutes(workspaceDir: workspaceDir).call);
   });
 
   tearDown(() async {
@@ -41,36 +34,10 @@ void main() {
     tempDir.deleteSync(recursive: true);
   });
 
-  test('legacy owner endpoints refuse corpus selectors instead of returning owner data', () async {
+  test('the owner file route refuses a corpus selector instead of returning owner data', () async {
     File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('owner-only-marker');
-    for (final route in [
-      '/api/memory/status?corpus=forged',
-      '/api/memory/files/memory?corpus=forged',
-      '/api/memory/prune?corpus=forged',
-    ]) {
-      final method = route.contains('/prune') ? 'POST' : 'GET';
-      final response = await client.expectResponse(method, route, status: 400);
-      expect(await response.readAsString(), isNot(contains('owner-only-marker')));
-    }
-  });
-
-  group('GET /api/memory/status', () {
-    test('returns 200 with valid JSON', () async {
-      final body = await client.expectJsonObject('GET', '/api/memory/status');
-      expect(body, containsPair('memoryMd', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('archiveMd', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('errorsMd', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('learningsMd', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('search', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('pruner', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('dailyLogs', isA<Map<String, dynamic>>()));
-      expect(body, containsPair('config', isA<Map<String, dynamic>>()));
-    });
-
-    test('content-type is application/json', () async {
-      final response = await client.expectResponse('GET', '/api/memory/status', status: 200);
-      expect(response.headers['content-type'], contains('application/json'));
-    });
+    final response = await client.expectResponse('GET', '/api/memory/files/memory?corpus=forged', status: 400);
+    expect(await response.readAsString(), isNot(contains('owner-only-marker')));
   });
 
   group('GET /api/memory/files/<name>', () {
@@ -212,7 +179,6 @@ void main() {
         config: config,
         eventBus: EventBus(),
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         searchIndexFactory: (_, table, {required withinTransaction}) =>
             indices.putIfAbsent(table, InMemoryFullTextIndex.new),
         exitFn: (code) => throw StateError('unexpected exit $code'),
@@ -220,7 +186,6 @@ void main() {
       await storage.wire();
       adminKv = KvService(filePath: p.join(tempDir.path, 'admin-kv.json'));
       final routes = memoryRoutes(
-        statusService: MemoryStatusService(workspaceDir: workspaceDir, config: config, kvService: adminKv),
         workspaceDir: workspaceDir,
         adminService: MemoryAdminService(storage: storage),
       );

@@ -150,7 +150,6 @@ final class StepExecutionContext {
   final WorkflowRoleDefaults roleDefaults;
   final Map<String, String>? hostEnvironment;
   final List<String> bashStepEnvAllowlist;
-  final List<String> bashStepExtraStripPatterns;
 
   /// Platform policy used by host-executed bash steps.
   final PlatformCapabilities platformCapabilities;
@@ -190,7 +189,6 @@ final class StepExecutionContext {
     this.roleDefaults = const WorkflowRoleDefaults(),
     this.hostEnvironment,
     this.bashStepEnvAllowlist = BashStepPolicy.defaultEnvAllowlist,
-    this.bashStepExtraStripPatterns = const <String>[],
     PlatformCapabilities? platformCapabilities,
     this.executableLookupExecutor,
     BashProcessOwner? bashProcessOwner,
@@ -234,7 +232,6 @@ final class StepExecutionContext {
       roleDefaults: roleDefaults,
       hostEnvironment: bashStepPolicy.hostEnvironment,
       bashStepEnvAllowlist: List.unmodifiable(bashStepPolicy.envAllowlist),
-      bashStepExtraStripPatterns: List.unmodifiable(bashStepPolicy.extraStripPatterns),
       platformCapabilities: platformCapabilities,
       executableLookupExecutor: executableLookupExecutor,
       bashProcessOwner: bashProcessOwner,
@@ -275,7 +272,6 @@ final class StepExecutionContext {
       roleDefaults: roleDefaults,
       hostEnvironment: hostEnvironment,
       bashStepEnvAllowlist: bashStepEnvAllowlist,
-      bashStepExtraStripPatterns: bashStepExtraStripPatterns,
       platformCapabilities: platformCapabilities,
       executableLookupExecutor: executableLookupExecutor,
       bashProcessOwner: bashProcessOwner,
@@ -322,11 +318,6 @@ final class BashStepPolicy {
 
   final Map<String, String>? hostEnvironment;
   final List<String> envAllowlist;
-  final List<String> extraStripPatterns;
 
-  const new({
-    this.hostEnvironment,
-    this.envAllowlist = defaultEnvAllowlist,
-    this.extraStripPatterns = const <String>[],
-  });
+  const new({this.hostEnvironment, this.envAllowlist = defaultEnvAllowlist});
 }

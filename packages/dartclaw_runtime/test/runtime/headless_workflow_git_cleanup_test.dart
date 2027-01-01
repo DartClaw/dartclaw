@@ -3,8 +3,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show TaskService, restoreCheckoutBeforeWorkflowBranchDeletion;
-import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show restoreCheckoutBeforeWorkflowBranchDeletion;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowDefinition, WorkflowStep, WorkflowTaskType, WorkflowVariable;
 import 'package:path/path.dart' as p;
@@ -40,23 +39,15 @@ void main() {
       ),
     );
 
-    final tasks = InMemoryTaskRepository();
+    await seedOrphanTask(config, taskId: 'task-1', runId: 'run-123');
     await fixture.withWiredRuntime(
       config,
       runtimeCwd: repoDir.path,
-      taskRepository: tasks,
       body: (runtime) async {
         expect(runtime.worktreeManager, isNotNull);
 
-        final task = await TaskService(tasks).create(
-          id: 'task-1',
-          title: 'Cleanup',
-          description: 'Cleanup worktree',
-          configJson: const {'needsWorktree': true},
-          workflowRunId: 'run-123',
-        );
         await runtime.taskService.updateFields(
-          task.id,
+          'task-1',
           worktreeJson: {
             'path': worktreePath,
             'branch': 'dartclaw/task-task-1',
@@ -180,22 +171,13 @@ void main() {
       ),
     );
 
-    final tasks = InMemoryTaskRepository();
+    await seedOrphanTask(config, taskId: 'task-1', runId: 'run-123', projectId: 'alpha');
     await fixture.withWiredRuntime(
       config,
       runtimeCwd: runtimeCwd.path,
-      taskRepository: tasks,
       body: (runtime) async {
-        final task = await TaskService(tasks).create(
-          id: 'task-1',
-          title: 'Cleanup',
-          description: 'Cleanup worktree',
-          configJson: const {'needsWorktree': true},
-          projectId: 'alpha',
-          workflowRunId: 'run-123',
-        );
         await runtime.taskService.updateFields(
-          task.id,
+          'task-1',
           worktreeJson: {
             'path': worktreePath,
             'branch': 'dartclaw/task-task-1',

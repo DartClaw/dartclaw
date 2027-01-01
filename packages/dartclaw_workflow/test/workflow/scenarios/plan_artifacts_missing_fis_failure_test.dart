@@ -87,7 +87,6 @@ void main() {
     // The FIS file is missing from HEAD — the commit should report failure.
     // (plan.md was committed, but fis/s01.md was never written or staged.)
     expect(result.failed, isTrue);
-    expect(result.failureReason, contains('missing at HEAD'));
-    expect(result.skippedPaths.any((p) => p.contains('s01.md')), isTrue);
+    expect(result.failureReason, allOf(contains('missing at HEAD'), contains('s01.md')));
   });
 }

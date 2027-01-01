@@ -39,14 +39,17 @@ class SchedulingJobsApplier {
 
   Future<void> apply() async {
     final config = loadDartclawConfig(configPath: _configPath);
+    final service = _scheduleService();
+    final pending = await ScheduleService.pendingDefinitions(service?.fires);
     final composed = composeConfigJobs(
       config.scheduling,
+      outstandingDefinitions: pending,
       taskService: _taskService,
       credentials: config.credentials,
       dataDir: config.server.dataDir,
       now: _now,
     );
-    _scheduleService()?.replaceConfigJobs(composed.jobs);
-    if (composed.missedOnceIds.isNotEmpty) await _jobs.removeJobs(composed.missedOnceIds);
+    service?.replaceConfigJobs(composed.jobs, outstandingDefinitions: pending);
+    if (composed.missedOnce.isNotEmpty) await _jobs.removeJobs(composed.missedOnce);
   }
 }

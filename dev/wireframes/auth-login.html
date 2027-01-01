@@ -103,22 +103,6 @@
       display: block;
     }
 
-    .form-checkbox {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-2);
-      font-size: var(--text-sm);
-      color: var(--fg-sub0);
-      cursor: pointer;
-    }
-
-    .form-checkbox input[type="checkbox"] {
-      accent-color: var(--accent);
-      width: 14px;
-      height: 14px;
-      cursor: pointer;
-    }
-
     .auth-footer {
       text-align: center;
       font-size: var(--text-xs);
@@ -170,11 +154,6 @@
           Invalid token. Check your config.yaml for the correct gateway token.
         </span>
       </div>
-
-      <label class="form-checkbox">
-        <input type="checkbox" name="remember" value="1">
-        Remember this device
-      </label>
 
       <button type="submit" class="btn btn-primary btn-full">
         Authenticate

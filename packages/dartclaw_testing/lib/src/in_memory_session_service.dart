@@ -15,6 +15,25 @@ class InMemorySessionService implements SessionService {
       _observer = observer;
 
   @override
+  Future<List<({Session session, ConversationInboxSummary summary, int? cursor})>> inboxSummaries() async => [
+    for (final session in await listSessions(types: SessionType.values))
+      (session: session, summary: (await getConversationState(session.id)).inboxSummary, cursor: null),
+  ];
+
+  @override
+  Future<ConversationState> clearCurrentLifetime(String id, ConversationState expected, DateTime now) =>
+      throw UnsupportedError('Requires a PostgreSQL writer');
+
+  @override
+  Future<bool> rotateCurrent(
+    Session expected, {
+    required int expectedRevision,
+    ChannelDmRoute? dmRoute,
+    String? archiveTitle,
+    bool requireDmEvidence = false,
+  }) async => false;
+
+  @override
   final String baseDir;
 
   @override
@@ -61,6 +80,7 @@ class InMemorySessionService implements SessionService {
   @override
   Future<Session> createSessionWithIdentity({
     required String id,
+    ChannelDmRoute? dmRoute,
     SessionType type = SessionType.user,
     ConversationRetention retention = ConversationRetention.durable,
     String? channelKey,
@@ -124,7 +144,19 @@ class InMemorySessionService implements SessionService {
   Future<Session?> getSession(String id) async => _sessionsById[id];
 
   @override
-  Future<ConversationState> getConversationState(String id) async {
+  Future<ConversationState> getDispatchState(
+    String id, {
+    String? turnId,
+    String? messageId,
+    Iterable<String> recordIds = const [],
+    bool pendingApprovals = false,
+  }) => getConversationState(id);
+
+  @override
+  Future<ConversationAttentionView> getAttentionView(String id) async => (await getConversationState(id)).attentionView;
+
+  @override
+  Future<ConversationState> getConversationState(String id, {bool withRecords = true}) async {
     if (!_sessionsById.containsKey(id)) throw StateError('Session not found: $id');
     return _conversationStates[id] ?? ConversationState();
   }
@@ -161,9 +193,10 @@ class InMemorySessionService implements SessionService {
     required String? generation,
     required Map<String, dynamic> next,
     required bool Function() stillAllowed,
+    bool archived = false,
   }) async {
     final session = _sessionsById[id];
-    if (session?.retention.isDurable != true || session?.type == SessionType.archive) return false;
+    if (session?.retention.isDurable != true || (session?.type == SessionType.archive) != archived) return false;
     final state = await getConversationState(id);
     if (state.lifetime != lifetime ||
         state.clearing ||
@@ -176,7 +209,12 @@ class InMemorySessionService implements SessionService {
   }
 
   @override
-  Future<void> updateConversationState(String id, ConversationState state) async {
+  Future<void> updateConversationState(
+    String id,
+    ConversationState state, {
+    ({ConversationSubmissionClaim claim, String metadata})? original,
+  }) async {
+    if (original != null) throw UnsupportedError('Atomic originals require a verified installation');
     final session = _sessionsById[id];
     if (session == null) throw StateError('Session not found: $id');
     if (state.clearing) _artifacts.remove(id);
@@ -407,6 +445,12 @@ class InMemorySessionService implements SessionService {
   @override
   Future<ChannelDmRoute?> readChannelDmRoute(String id) async =>
       _sessionsById[id]?.type == SessionType.channel ? _dmRoutes[id] : null;
+
+  @override
+  Future<bool> hasGroupThread({required String channelType, required String groupId, required String threadId}) async =>
+      _sessionKeys.keys.any(
+        (key) => SessionService.namesGroupThread(key, channelType: channelType, groupId: groupId, threadId: threadId),
+      );
 
   @override
   Future<Session?> getByKey(String key) async {

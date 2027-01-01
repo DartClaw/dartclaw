@@ -14,7 +14,6 @@ tasks/
 search.db
 kv.json
 *.bak
-usage.jsonl
 tasks.db*
 dartclaw.db*
 state.db*
@@ -41,7 +40,6 @@ scenarios/results/
 # Re-include its seeded corpus so scenario-critical pages render meaningful data.
 !profiles/visual/data/kv.json
 !profiles/visual/data/search.db
-!profiles/visual/data/usage.jsonl
 !profiles/visual/data/sessions/
 !profiles/visual/data/sessions/**
 !profiles/visual/data/tasks/

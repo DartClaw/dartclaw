@@ -2,19 +2,15 @@ import 'helpers.dart';
 import 'loader.dart';
 
 /// The New Task dialog, holding the single-task form.
-String taskCreateDialogFragment({
-  required List<Map<String, String>> goalOptions,
-  required List<Map<String, String>> projectOptions,
-}) {
+String taskCreateDialogFragment({required List<Map<String, String>> projectOptions}) {
   return templateLoader.trellis.renderFragment(
     templateLoader.source('tasks'),
     fragment: 'taskCreateDialog',
-    context: {'taskPanelHtml': taskCreatePanelFragment(goalOptions: goalOptions, projectOptions: projectOptions)},
+    context: {'taskPanelHtml': taskCreatePanelFragment(projectOptions: projectOptions)},
   );
 }
 
 String taskCreatePanelFragment({
-  required List<Map<String, String>> goalOptions,
   required List<Map<String, String>> projectOptions,
   Map<String, Object?> values = const {},
   String? errorField,
@@ -26,16 +22,6 @@ String taskCreatePanelFragment({
     fragment: 'taskCreatePanel',
     context: {
       'values': values,
-      'goalOptions': [
-        {'value': '', 'label': 'No goal', 'selected': _formValue(values, 'goalId').isEmpty},
-        ...goalOptions.map(
-          (goal) => {
-            'value': goal['value'] ?? '',
-            'label': goal['label'] ?? goal['value'] ?? 'Goal',
-            'selected': _formValue(values, 'goalId') == goal['value'],
-          },
-        ),
-      ],
       'hasProjects': externalProjects.isNotEmpty,
       'projectOptions': projectOptions.map((project) {
         final status = project['status'] ?? 'ready';

@@ -137,7 +137,7 @@ class SignalConfig {
       executable: executable,
       host: host,
       port: port,
-      maxChunkSize: common.maxChunkSize,
+      maxChunkSize: CommonChannelFields.readMaxChunkSize('signal', yaml, warns),
       dmAccess: common.dmAccess,
       groupAccess: common.groupAccess,
       dmAllowlist: common.dmAllowlist,

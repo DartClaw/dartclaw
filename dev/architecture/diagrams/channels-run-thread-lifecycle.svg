@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" width="1000" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">Run thread lifecycle</title>
+  <desc id="desc">The first post of a workflow run started outside chat opens a thread and stores a RunThreadBinding. The binding is read to recognize the thread after a restart, and is removed after the run's last post or at startup.</desc>
+  <style>
+
+    svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+      --host:#40a02b; --host-d:#1f5c2a; --host-l:#2d7a1f; --ext:#e07c4f; --ext-d:#a8481c; --ext-l:#b5531f; --store:#179299; --store-d:#0f5f63; --store-l:#0e7377;
+      --sec:#d20f39; --sec-d:#9b0c2c; --sec-l:#b80d33; --chan:#8839ef; --chan-d:#5d23a8; --chan-l:#7027d4; --neu:#7c7f93; --neu-d:#4c4f69; --neu-l:#5c5f77; }
+    @media (prefers-color-scheme: dark) {
+      svg { --bg:#181825; --card:#1e1e2e; --ink:#cdd6f4; --ink2:#bac2de; --ink3:#9399b2; --rule:#45475a; --edge:#7f849c; --hi:#89b4fa; --on:#f5f7ff; --panel:#11111b; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
+        --host:#a6e3a1; --host-d:#2f6b3a; --host-l:#a6e3a1; --ext:#fab387; --ext-d:#8f4a24; --ext-l:#fab387; --store:#94e2d5; --store-d:#1f6460; --store-l:#94e2d5;
+        --sec:#f38ba8; --sec-d:#8a2c45; --sec-l:#f38ba8; --chan:#cba6f7; --chan-d:#5e3f94; --chan-l:#cba6f7; --neu:#9399b2; --neu-d:#45475a; --neu-l:#bac2de; }
+    }
+    text { fill: var(--ink); font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; }
+    .mono, .kick, .badge text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+    .bg { fill: var(--bg); }
+    .title { font-size: 21px; font-weight: 700; }
+    .lede { fill: var(--ink3); font-size: 13px; }
+    .kick { font-size: 10.5px; font-weight: 600; letter-spacing: .1em; fill: var(--kl, var(--ink3)); }
+    .k-host { --k:var(--host); --kd:var(--host-d); --kl:var(--host-l); }
+    .k-ext { --k:var(--ext); --kd:var(--ext-d); --kl:var(--ext-l); }
+    .k-store { --k:var(--store); --kd:var(--store-d); --kl:var(--store-l); }
+    .k-sec { --k:var(--sec); --kd:var(--sec-d); --kl:var(--sec-l); }
+    .k-chan { --k:var(--chan); --kd:var(--chan-d); --kl:var(--chan-l); }
+    .k-neu { --k:var(--neu); --kd:var(--neu-d); --kl:var(--neu-l); }
+    .band { fill: color-mix(in srgb, var(--k) 6%, var(--bg)); stroke: color-mix(in srgb, var(--k) 50%, var(--bg)); stroke-width: 1.4; stroke-dasharray: 7 5; }
+    .box { stroke-width: 1.5; }
+    .tint .box { fill: color-mix(in srgb, var(--k) 13%, var(--card)); stroke: var(--k); }
+    .line .box { fill: var(--card); stroke: var(--k); }
+    .ghost .box { fill: none; stroke: var(--k); stroke-dasharray: 5 4; }
+    .solid .box { fill: var(--kd); stroke: var(--kd); }
+    .name { font-size: 14.5px; font-weight: 700; }
+    .sub { font-size: 11.5px; fill: var(--ink2); }
+    .mono { font-size: 11.5px; fill: var(--ink2); }
+    .solid text { fill: var(--on); }
+    .solid .sub, .solid .mono { fill: var(--on); fill-opacity: .82; }
+    .badge rect { fill: none; stroke: var(--kl); stroke-width: 1.2; }
+    .badge text { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; fill: var(--kl); text-anchor: middle; }
+    .solid .badge rect { stroke: var(--on); stroke-opacity: .7; }
+    .solid .badge text { fill: var(--on); }
+    .e path { fill: none; stroke: var(--ec, var(--edge)); stroke-width: var(--ew, 1.6px); marker-end: var(--em, url(#ah)); }
+    .e.main path { stroke: var(--ec, var(--host)); stroke-width: var(--ew, 2.4px); marker-end: var(--em, url(#ah-main)); }
+    .e.bad path { stroke: var(--ec, var(--sec)); marker-end: var(--em, url(#ah-bad)); }
+    .e.dash path { stroke-dasharray: 6 4; }
+    .el { font-size: 11px; fill: var(--ink2); paint-order: stroke; stroke: var(--halo, var(--bg)); stroke-width: 4px; stroke-linejoin: round; }
+    .in-host .el { --halo: color-mix(in srgb, var(--host) 6%, var(--bg)); }
+    .ah { fill: var(--edge); } .ah-main { fill: var(--host); } .ah-bad { fill: var(--sec); } .ah-hi { fill: var(--hi); }
+    .panel { fill: var(--panel); }
+    .panel-kick { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; letter-spacing: .12em; fill: var(--panel-kick); }
+    .p1 { fill: var(--panel-ink); font-size: 13px; }
+    .p1 tspan.b { font-weight: 700; }
+    .p2 { fill: var(--panel-sub); font-size: 12.5px; }
+    .lg { font-size: 11px; fill: var(--ink2); }
+    .chip rect { fill: color-mix(in srgb, var(--k) 10%, var(--card)); stroke: var(--k); stroke-width: 1; }
+    .chip text { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; fill: var(--kl); }
+    .step circle { fill: var(--kd); } .step text { fill: var(--on); font-size: 11px; font-weight: 700; text-anchor: middle; }
+    /* Interaction, effective only when the SVG is opened directly. */
+    .n { cursor: pointer; }
+    .n:hover .box, a:focus-visible .box { stroke: var(--hi); stroke-width: 2.8; }
+    .d { display: none; pointer-events: none; }
+    .n:hover .d, a:focus-visible .d { display: inline; }
+    svg:has(.n:hover) .d0, svg:has(a:focus-visible) .d0 { display: none; }
+    svg:has(.n:hover) .edges .e { opacity: .14; }
+    .e.join path { marker-end: none; }
+    .band.inner { fill: none; stroke-dasharray: 3 4; }
+    .mono-name { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; }
+    svg:has(#c_run:hover) .edges :is(.f-c_run,.t-c_run) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#run:hover) .edges :is(.f-run,.t-run) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#r_run:hover) .edges :is(.f-r_run,.t-r_run) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#seen:hover) .edges :is(.f-seen,.t-seen) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#recon:hover) .edges :is(.f-recon,.t-recon) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="ah-main" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-bad" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ah-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah-hi" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" width="1000" height="440"/>
+  <!-- Details panel: painted first so node details (.d) draw on top -->
+  <rect class="panel" x="16" y="344" width="968" height="80" rx="12"/>
+  <text class="panel-kick" x="36" y="368">DETAILS</text>
+  <g class="d0"><text class="p1" x="36" y="392">Hover a box for its trigger, source file or failure mode; its connections light up. Click it to open its section.</text><text class="p2" x="36" y="412">Inside a rendered document this image is static. Click it to open the interactive SVG.</text></g>
+
+  <text class="kick" x="24" y="32">LIFECYCLE · RunThreadBindingStore</text>
+  <text class="title" x="24" y="58">Run thread lifecycle</text>
+  <text class="lede" x="24" y="80">A workflow run started outside chat holds the thread it opened until the run ends.</text>
+
+  <text class="kick" x="24" y="118" text-anchor="start">CREATE AND READ</text>
+  <text class="kick" x="744" y="118" text-anchor="start">REMOVE</text>
+  <g class="k-store"><rect class="band" x="330" y="98" width="340" height="146" rx="14"/><text class="kick" x="346" y="120">RunThreadBindingStore</text></g>
+
+  <g class="edges">
+    <g class="e main f-c_run t-run"><path d="M264,166 H344"/><text class="el" x="272" y="159" text-anchor="start">run-&lt;id&gt;</text></g>
+    <g class="e  f-run t-seen"><path d="M400,230 V263 H266"/><text class="el" x="300" y="278" text-anchor="start">lookup by thread</text></g>
+    <g class="e  f-r_run t-run"><path d="M744,163 H656"/><text class="el" x="674" y="156" text-anchor="start">run ends</text></g>
+    <g class="e dash f-recon t-run"><path d="M744,263 H600 V232"/><text class="el" x="636" y="278" text-anchor="start">at startup</text></g>
+  </g>
+
+  <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="c_run">
+    <rect class="box" x="24" y="130" width="240" height="72" rx="9"/>
+    <text class="name" x="36" y="153">first run post</text>
+    <text class="sub" x="36" y="171">WorkflowRunNotificationSubscriber</text>
+    <text class="sub" x="36" y="187">opens the thread and stores it</text>
+    <g class="d"><text class="p1" x="36" y="392"><tspan class="b">first run post</tspan> · task/workflow_run_notification_subscriber.dart; only for a run posting to workflow.chat_notifications</text><text class="p2" x="36" y="412">A run started in chat posts to its original conversation and stores no binding.</text></g>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#52-store-and-lifecycle"><g class="n solid k-store" id="run">
+    <rect class="box" x="346" y="134" width="308" height="96" rx="9"/>
+    <text class="name mono-name" x="358" y="157">RunThreadBinding</text>
+    <g class="badge"><rect x="555" y="145" width="89" height="16" rx="8"/><text x="600" y="157">NO TIMEOUT</text></g>
+    <text class="sub" x="358" y="177">the thread one live run posts into</text>
+    <text class="mono" x="358" y="195">key: &lt;channelType&gt;::&lt;threadId&gt;</text>
+    <text class="mono" x="358" y="213">value: runId</text>
+    <g class="d"><text class="p1" x="36" y="392"><tspan class="b">RunThreadBinding</tspan> · a row in thread_bindings, or an entry in thread-bindings.json in standalone mode</text><text class="p2" x="36" y="412">It never expires while the run is live, because an approval can wait any length of time. The view changes only after commit.</text></g>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#61-delivery"><g class="n tint k-host" id="r_run">
+    <rect class="box" x="744" y="130" width="232" height="72" rx="9"/>
+    <text class="name" x="756" y="153">run finished</text>
+    <text class="sub" x="756" y="171">WorkflowRunNotificationSubscriber</text>
+    <text class="sub" x="756" y="187">deletes it after the last post</text>
+    <g class="d"><text class="p1" x="36" y="392"><tspan class="b">run finished</tspan> · deleteByRun(runId), after the terminal post and any unresolved-approval edit</text><text class="p2" x="36" y="412">A run that is cancelled by an approval timeout is edited to "No longer pending" first.</text></g>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#52-store-and-lifecycle"><g class="n tint k-host" id="seen">
+    <rect class="box" x="24" y="228" width="240" height="72" rx="9"/>
+    <text class="name mono-name" x="36" y="251">tookPartInGoogleChatThread</text>
+    <text class="sub" x="36" y="269">admits a mention-free reply in the</text>
+    <text class="sub" x="36" y="285">thread after a restart</text>
+    <g class="d"><text class="p1" x="36" y="392"><tspan class="b">tookPartInGoogleChatThread</tspan> · runtime/channel_wiring.dart; a run thread or a conversation keyed to the thread answers yes</text><text class="p2" x="36" y="412">The reply is an ordinary message: the binding adds no context to it and routes it nowhere else.</text></g>
+  </g></a>
+  <a href="../channel-messaging-architecture.md#52-store-and-lifecycle"><g class="n tint k-host" id="recon">
+    <rect class="box" x="744" y="228" width="232" height="72" rx="9"/>
+    <text class="name mono-name" x="756" y="251">reconcileRunThreads</text>
+    <text class="sub" x="756" y="269">drops bindings of ended or</text>
+    <text class="sub" x="756" y="285">unknown runs</text>
+    <g class="d"><text class="p1" x="36" y="392"><tspan class="b">reconcileRunThreads</tspan> · runtime/service_wiring_notifications.dart; passes the non-terminal run IDs to retainRuns</text><text class="p2" x="36" y="412">Covers a run that ended while no server was posting for it.</text></g>
+  </g></a>
+  <g transform="translate(24,318)">
+    <g class="tint k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">writer, remover or reader</text>
+    <g class="solid k-store"><rect class="box" x="199" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="221" y="10">stored binding</text>
+    <g class="e main"><path d="M330,6 H362"/></g><text class="lg" x="370" y="10">creates</text>
+    <g class="e "><path d="M441,6 H473"/></g><text class="lg" x="481" y="10">removes or reads</text>
+    <g class="e dash"><path d="M602,6 H634"/></g><text class="lg" x="642" y="10">startup reconcile</text>
+  </g>
+</svg>

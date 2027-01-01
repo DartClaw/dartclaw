@@ -7,8 +7,6 @@ import 'package:dartclaw_core/dartclaw_core.dart' as core;
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:path/path.dart' as p;
 
-import 'wiki_page_store.dart';
-
 /// Reports structural and provenance findings across the pages [store] holds,
 /// reading every page through the stored-page format [WikiPageStore] owns.
 ///

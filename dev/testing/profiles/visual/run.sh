@@ -3,9 +3,7 @@
 # smoke). Seeds PostgreSQL before serving: accepted, failed and review tasks;
 # completed, failed and awaitingApproval workflow runs with step tasks; a
 # push-back round and gate rounds; run origins; `daily-summary` and `test-job`
-# prompt-job runs; turns and status events; open, approved and rejected
-# improvement proposals (one an open PR shown with its last known state)
-# linking the proposer run and its report.
+# prompt-job runs; turns and status events.
 #
 # Usage: bash dev/testing/profiles/visual/run.sh [extra args...]
 # Example: bash dev/testing/profiles/visual/run.sh --port 4000
@@ -28,29 +26,34 @@ fi
 if [ -n "${DARTCLAW_VISUAL_DATA_DIR:-}" ]; then
   DATA_DIR="${DARTCLAW_VISUAL_DATA_DIR}"
   mkdir -p "${DATA_DIR}"
-  if [ ! -e "${DATA_DIR}/dartclaw.yaml" ]; then
-    cp -R "${SEED_DIR}/." "${DATA_DIR}/"
-  fi
   trap profile_postgres_stop EXIT
 else
   DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dartclaw-visual-XXXXXX")"
   trap 'profile_postgres_stop; rm -rf "${DATA_DIR}"' EXIT
-  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
 fi
 
 DATA_DIR="$(cd "${DATA_DIR}" && pwd)"
 CONFIG="${DATA_DIR}/dartclaw.yaml"
-chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
-mkdir -p "${DATA_DIR}/workflows/custom"
-cp "${SCRIPT_DIR}/../shared-workflows/approval-demo.yaml" "${DATA_DIR}/workflows/custom/"
 profile_postgres_start
 
 # The seed loads implement-plan from the generated workflow assets, code-review and
 # propose-improvements from plugin/workflows/, and approval-demo from the data directory.
 dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >/dev/null
-dart --packages="${REPO_ROOT}/.dart_tool/package_config.json" \
-  "${REPO_ROOT}/apps/dartclaw_cli/tool/seed_visual_profile.dart" \
-  --config "${CONFIG}" --data-dir "${DATA_DIR}"
+seed_tool() {
+  dart --packages="${REPO_ROOT}/.dart_tool/package_config.json" \
+    "${REPO_ROOT}/apps/dartclaw_cli/tool/seed_visual_profile.dart" \
+    --config "${CONFIG}" --data-dir "${DATA_DIR}" "$@"
+}
+# A new installation accepts only its configuration, so the seed files follow it.
+if [ ! -e "${DATA_DIR}/.dartclaw-installation" ]; then
+  [ -e "${CONFIG}" ] || cp "${SEED_DIR}/dartclaw.yaml" "${CONFIG}"
+  seed_tool --install-only
+  cp -R "${SEED_DIR}/." "${DATA_DIR}/"
+fi
+chmod 600 "${DATA_DIR}/gateway_token" 2>/dev/null || true
+mkdir -p "${DATA_DIR}/workflows/custom"
+cp "${SCRIPT_DIR}/../shared-workflows/approval-demo.yaml" "${DATA_DIR}/workflows/custom/"
+seed_tool
 
 cd "${DATA_DIR}"
 

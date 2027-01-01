@@ -86,8 +86,6 @@ Initial taxonomy:
 | `task_review` | DartClaw MCP `task_review` | DartClaw MCP `task_review` | ToolPolicyGuard |
 | `task_list` | DartClaw MCP `task_list` | DartClaw MCP `task_list` | ToolPolicyGuard |
 | `review_list` | DartClaw MCP `review_list` | DartClaw MCP `review_list` | ToolPolicyGuard |
-| `task_bind` | DartClaw MCP `task_bind` | DartClaw MCP `task_bind` | ToolPolicyGuard |
-| `task_unbind` | DartClaw MCP `task_unbind` | DartClaw MCP `task_unbind` | ToolPolicyGuard |
 | `mcp_call` | (via MCP) | `mcp_tool_call` | ToolPolicyGuard |
 
 Amendment (2026-08-08): exact DartClaw MCP fetch, search, and memory tools map to their semantic canonicals on

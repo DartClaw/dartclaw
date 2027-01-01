@@ -12,7 +12,6 @@ import {
   isAtBottom,
   queueToast,
   readHtmxErrorMessage,
-  reconcileRestartBanner,
   renderMarkdown,
   scrollToBottom,
   showToast,
@@ -41,7 +40,7 @@ const inboxFilters = {
   failed: 'Failed',
   drafts: 'Drafts on this device',
 };
-const inboxGroups = { none: 'None', project: 'Project', status: 'Status' };
+const inboxGroups = { none: 'None', status: 'Status' };
 const statusGroupOrder = ['waiting', 'running', 'failed', 'unread', 'done'];
 const statusGroupLabels = {
   waiting: 'Waiting on you',
@@ -62,13 +61,24 @@ function railInitial(value) {
 const noProjectLabel = 'General chat';
 const generalScope = ':general';
 
+/// The outage key of an HTMX request a timer sent, or null for one a user sent.
+/// `refresh` is the event dc-health's timer fires. The query is left out, because
+/// a panel's page and filters change between polls.
+function pollSourceRef(ctx) {
+  if (!['every', 'refresh'].includes(ctx?.sourceEvent?.type)) return null;
+  return 'poll:' + ctx.request.action.split('?')[0];
+}
+
 export default class DcShellController extends Stimulus.Controller {
+  /// The polling element behind each failing source ref, to end the outage when
+  /// the element leaves the page.
+  failedPolls = new Map();
+
   connect() {
     this.restartPollTimer = null;
     this.restartPollStart = null;
     this.globalEventSource = null;
     this.inboxMarkupRefresh = null;
-    this.handleServerEvent = this.handleServerEvent.bind(this);
     this.handleDocumentClick = this.handleDocumentClick.bind(this);
     this.handleDocumentKeydown = this.handleDocumentKeydown.bind(this);
     this.handleAfterSwap = this.handleAfterSwap.bind(this);
@@ -78,16 +88,17 @@ export default class DcShellController extends Stimulus.Controller {
     this.handleHtmxConfirm = this.handleHtmxConfirm.bind(this);
     this.handleHtmxResponseError = this.handleHtmxResponseError.bind(this);
     this.handleHtmxError = this.handleHtmxError.bind(this);
+    this.handleHtmxAfterRequest = this.handleHtmxAfterRequest.bind(this);
     this.handleAuthorizationRevoked = this.handleAuthorizationRevoked.bind(this);
     this.handleConversationChanged = this.handleConversationChanged.bind(this);
     this.handleInboxSelectChange = this.handleInboxSelectChange.bind(this);
 
     document.addEventListener('change', this.handleInboxSelectChange);
-    document.body.addEventListener('dartclaw:server-event', this.handleServerEvent);
     document.body.addEventListener('dartclaw:authorization-revoked', this.handleAuthorizationRevoked);
     document.body.addEventListener('dartclaw:conversation-changed', this.handleConversationChanged);
     // HTMX dispatches on document when a refresh has removed the request source.
     document.addEventListener('htmx:response:error', this.handleHtmxResponseError);
+    document.addEventListener('htmx:after:request', this.handleHtmxAfterRequest);
     document.body.addEventListener('htmx:error', this.handleHtmxError);
     document.addEventListener('click', this.handleDocumentClick);
     document.addEventListener('keydown', this.handleDocumentKeydown);
@@ -114,10 +125,10 @@ export default class DcShellController extends Stimulus.Controller {
 
   disconnect() {
     document.removeEventListener('change', this.handleInboxSelectChange);
-    document.body.removeEventListener('dartclaw:server-event', this.handleServerEvent);
     document.body.removeEventListener('dartclaw:authorization-revoked', this.handleAuthorizationRevoked);
     document.body.removeEventListener('dartclaw:conversation-changed', this.handleConversationChanged);
     document.removeEventListener('htmx:response:error', this.handleHtmxResponseError);
+    document.removeEventListener('htmx:after:request', this.handleHtmxAfterRequest);
     document.body.removeEventListener('htmx:error', this.handleHtmxError);
     document.removeEventListener('click', this.handleDocumentClick);
     document.removeEventListener('keydown', this.handleDocumentKeydown);
@@ -133,14 +144,6 @@ export default class DcShellController extends Stimulus.Controller {
     if (this.restartPollTimer) {
       clearInterval(this.restartPollTimer);
       this.restartPollTimer = null;
-    }
-  }
-
-  handleServerEvent(event) {
-    const detail = event && event.detail;
-    if (!detail) return;
-    if (detail.type === 'restart-required') {
-      this.showRestartBanner(detail.payload || {});
     }
   }
 
@@ -273,19 +276,18 @@ export default class DcShellController extends Stimulus.Controller {
     const chatAction = event.target.closest('[data-chat-action]');
     if (chatAction) {
       event.preventDefault();
+      // The row says why it is unavailable, so the menu stays open to be read.
+      if (chatAction.getAttribute('aria-disabled') === 'true') return;
       this.closeShellPopovers();
+      // Closing the menu hides the focused row, so a dialog opened from it would
+      // have nowhere to return focus.
+      document.querySelector('[data-topbar-overflow]')?.focus();
       document.getElementById('main-content')?.dispatchEvent(
         new CustomEvent('dartclaw:chat-action', {
           bubbles: true,
           detail: { action: chatAction.dataset.chatAction },
         }),
       );
-      return;
-    }
-
-    if (event.target.closest('[data-attention-read-all]')) {
-      event.preventDefault();
-      this.markVisibleAttentionRead();
       return;
     }
 
@@ -379,6 +381,9 @@ export default class DcShellController extends Stimulus.Controller {
       scrollToBottom(document, { force: true });
     } else if (!isLoadEarlier) {
       scrollToBottom(document, { stickToBottom: stickyIntent?.messages === true });
+    }
+    for (const [sourceRef, element] of this.failedPolls) {
+      if (!element.isConnected) this.clearPollFailure(sourceRef);
     }
     syncRestartBannerAfterSwap();
     this.initializeShellUi();
@@ -1007,31 +1012,16 @@ export default class DcShellController extends Stimulus.Controller {
 
     const buckets = new Map();
     for (const entry of visible) {
-      const key = view.group === 'project'
-        ? entry.project_id || ''
-        : this.inboxStates(entry).find((state) => statusGroupOrder.includes(state)) || 'done';
+      const key = this.inboxStates(entry).find((state) => statusGroupOrder.includes(state)) || 'done';
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push(entry);
     }
-    const keys = view.group === 'status'
-      ? statusGroupOrder.filter((key) => buckets.has(key))
-      : [...buckets.keys()];
 
     let slot = 0;
-    for (const key of keys) {
+    for (const key of statusGroupOrder.filter((state) => buckets.has(state))) {
       const rows = buckets.get(key);
-      const label = view.group === 'project'
-        ? rows[0].project_name || noProjectLabel
-        : statusGroupLabels[key];
-      const collapsed = this.collapsedGroups.has(view.group + ':' + key);
-      list.append(this.groupHeader(
-        view.group + ':' + key,
-        label,
-        rows.length,
-        collapsed,
-        slot,
-        view.group === 'project' ? key : null,
-      ));
+      const collapsed = this.collapsedGroups.has(key);
+      list.append(this.groupHeader(key, statusGroupLabels[key], rows.length, collapsed, slot));
       slot += 1;
       for (const entry of rows) {
         const row = list.querySelector('[data-inbox-session-id="' + CSS.escape(entry.session.id) + '"]');
@@ -1043,7 +1033,7 @@ export default class DcShellController extends Stimulus.Controller {
     }
   }
 
-  groupHeader(key, label, count, collapsed, slot, projectId) {
+  groupHeader(key, label, count, collapsed, slot) {
     const header = document.createElement('button');
     header.type = 'button';
     header.className = 'rail-group';
@@ -1057,14 +1047,6 @@ export default class DcShellController extends Stimulus.Controller {
     glyph.setAttribute('aria-hidden', 'true');
     chevron.append(glyph);
     header.append(chevron);
-    if (projectId) {
-      const identicon = document.createElement('span');
-      identicon.className = 'identicon';
-      identicon.setAttribute('aria-hidden', 'true');
-      identicon.dataset.identiconId = projectId;
-      identicon.dataset.identiconInitials = railInitial(label);
-      header.append(identicon);
-    }
     const name = document.createElement('span');
     name.className = 'rail-group-name';
     name.textContent = label;
@@ -1072,7 +1054,6 @@ export default class DcShellController extends Stimulus.Controller {
     total.className = 'rail-group-count';
     total.textContent = String(count);
     header.append(name, total);
-    applyIdenticons(header);
     return header;
   }
 
@@ -1909,12 +1890,34 @@ export default class DcShellController extends Stimulus.Controller {
   // two listeners on the same event paint two toasts for one failure.
   handleHtmxResponseError(event) {
     if (!event.detail) return;
-    showToast('error', readHtmxErrorMessage(event.detail.ctx, 'Request failed'));
+    this.reportHtmxFailure(event.detail.ctx, readHtmxErrorMessage(event.detail.ctx, 'Request failed'));
   }
 
   handleHtmxError(event) {
     if (!event.detail) return;
-    showToast('error', event.detail.error?.message || 'Could not reach the server');
+    this.reportHtmxFailure(event.detail.ctx, event.detail.error?.message || 'Could not reach the server');
+  }
+
+  // A poll repeats its failure on every tick, so its outage is one toast that
+  // stays until the poll answers or its element leaves the page.
+  reportHtmxFailure(ctx, message) {
+    const sourceRef = pollSourceRef(ctx);
+    if (!sourceRef) {
+      showToast('error', message);
+      return;
+    }
+    if (!ctx.sourceElement.isConnected) return;
+    this.failedPolls.set(sourceRef, ctx.sourceElement);
+    showToast('error', message, { sourceRef, persistent: true });
+  }
+
+  handleHtmxAfterRequest(event) {
+    const ctx = event.detail?.ctx;
+    if (ctx?.response?.status < 400) this.clearPollFailure(pollSourceRef(ctx));
+  }
+
+  clearPollFailure(sourceRef) {
+    if (this.failedPolls.delete(sourceRef)) showToast('info', '', { sourceRef, recovered: true });
   }
 
   toggleAuditRow(toggle) {
@@ -1973,6 +1976,7 @@ export default class DcShellController extends Stimulus.Controller {
     this.globalEventSource = new EventSource(url);
     this.globalEventSource.addEventListener('server_restart', () => this.showRestartOverlay());
     this.globalEventSource.addEventListener('context_warning', (event) => this.showContextWarning(event));
+    this.globalEventSource.addEventListener('announce', (event) => this.showAnnouncement(event));
     this.globalEventSource.addEventListener('conversation_changed', (event) => {
       try {
         document.body.dispatchEvent(new CustomEvent('dartclaw:conversation-changed', { detail: JSON.parse(event.data) }));
@@ -2013,6 +2017,19 @@ export default class DcShellController extends Stimulus.Controller {
     host.prepend(banner);
   }
 
+  // Persistent, because this may be the only place the operator hears of the run.
+  showAnnouncement(event) {
+    try {
+      const { jobId, sessionId } = JSON.parse(event.data);
+      showToast('info', 'Scheduled job "' + jobId + '" finished.', {
+        persistent: true,
+        link: sessionId
+          ? { href: '/sessions/' + encodeURIComponent(sessionId), label: 'View result' }
+          : { href: '/scheduling', label: 'Open Scheduling' },
+      });
+    } catch (_) {}
+  }
+
   showContextWarning(event) {
     try {
       const data = JSON.parse(event.data);
@@ -2039,10 +2056,6 @@ export default class DcShellController extends Stimulus.Controller {
         '</span><button class="dismiss" aria-label="Dismiss" data-icon="x"></button>';
       document.querySelector('.chat-area')?.prepend(banner);
     } catch (_) {}
-  }
-
-  showRestartBanner(payload) {
-    reconcileRestartBanner(Array.isArray(payload.fields) ? payload.fields : []);
   }
 
   async confirmRestart() {

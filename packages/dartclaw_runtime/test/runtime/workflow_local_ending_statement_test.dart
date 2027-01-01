@@ -69,7 +69,6 @@ void main() {
       port: 3000,
       harnessFactory: harnessFactoryFor(() => FakeAgentHarness()),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       taskRepositoryFactory: (_) => InMemoryTaskRepository(),
       workflowRunRepositoryFactory: (_) => InMemoryWorkflowRunRepository(),
       agentExecutionRepositoryFactory: (_) => InMemoryAgentExecutionRepository(),

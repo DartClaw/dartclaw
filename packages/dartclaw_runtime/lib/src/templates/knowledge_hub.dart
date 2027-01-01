@@ -82,7 +82,7 @@ String knowledgeHubTemplate({
       for (final layer in KnowledgeHubLayer.searchable)
         {
           'label': layer.label,
-          'count': '${result.layerCounts[layer] ?? 0}',
+          'count': '${result.layerCounts[layer] ?? 0}${result.partialLayers.contains(layer) ? '+' : ''}',
           'failed': result.failedLayers.contains(layer),
           'cardClass': result.failedLayers.contains(layer) ? 'card-metric--warning' : null,
         },
@@ -90,8 +90,8 @@ String knowledgeHubTemplate({
     'hasFailedLayers': result.failedLayers.isNotEmpty,
     'failedLayerNames': result.failedLayers.map((layer) => layer.label.toUpperCase()).join(', '),
     'emptyStateHtml': _emptyStateHtml(query.layer, query.query),
-    'hasPagination': result.totalPages > 1,
-    'pageLabel': 'Page ${query.page} of ${result.totalPages}',
+    'hasPagination': result.hasPreviousPage || result.hasNextPage,
+    'pageLabel': 'Page ${query.page}',
     'hasPreviousPage': result.hasPreviousPage,
     'hasNextPage': result.hasNextPage,
     'previousHref': _knowledgeHref(query, page: query.page - 1),

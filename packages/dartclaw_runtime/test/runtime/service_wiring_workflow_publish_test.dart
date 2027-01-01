@@ -66,6 +66,7 @@ class _FakePrCreator extends PrCreator {
     required String base,
     String? notes,
     WorkflowPullRequest? pullRequest,
+    Future<void> Function(String url)? onCreated,
   }) async {
     calls.add((project: project, task: task, branch: branch, base: base, notes: notes, pullRequest: pullRequest));
     return result;
@@ -713,6 +714,7 @@ Future<void> _initProjectRepo(String path, {required String workflowBranch}) asy
   await _expectGit(path, ['add', 'README.md']);
   await _expectGit(path, ['commit', '-m', 'initial']);
   await _expectGit(path, ['checkout', '-b', workflowBranch]);
+  await _expectGit(path, ['commit', '--allow-empty', '-m', 'step work']);
 }
 
 Future<ProcessResult> _git(String workingDirectory, List<String> args) {

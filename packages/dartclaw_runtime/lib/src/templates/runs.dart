@@ -278,6 +278,7 @@ List<Map<String, Object?>>? _subParts(RunsListRow row) {
       for (final metric in dreamingMetrics(fire)) (text: metric, code: false)
     else if (row.kind == RunKind.scheduledRun)
       (text: row.title, code: true),
+    if (row.undelivered) (text: 'not delivered', code: false),
   ];
   if (texts.isEmpty) return null;
   return [

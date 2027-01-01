@@ -10,14 +10,12 @@ import 'package:path/path.dart' as p;
 import '../task/channel_work_authority.dart';
 import 'project_wiring.dart';
 import 'storage_wiring.dart';
-import 'workflow_git_support.dart' show workflowRunKeepsWorktree;
 
 /// Builds the auto-accept callback used by [TaskExecutor]: it accepts through [reviewTask] as
 /// [systemReviewResolver].
 ///
 /// Review holds remain in review; failures are reported as errors.
-Future<void> Function(String taskId)? buildAutoAcceptCallback({
-  required String completionAction,
+Future<void> Function(String taskId) buildAutoAcceptCallback({
   required Future<ReviewResult> Function(
     String taskId,
     String action, {
@@ -26,10 +24,6 @@ Future<void> Function(String taskId)? buildAutoAcceptCallback({
   })
   reviewTask,
 }) {
-  if (completionAction != 'accept') {
-    return null;
-  }
-
   return (taskId) async {
     final result = await reviewTask(taskId, 'accept', trigger: 'auto_accept', resolver: systemReviewResolver);
     switch (result) {
@@ -171,9 +165,9 @@ class TaskWiring {
       // zero-server lane operates on the invocation cwd, so they must live
       // beside it even when `--config` points the data dir elsewhere.
       worktreesDir: p.join(_localFallbackDir ?? config.workspaceDir, '.dartclaw', 'worktrees'),
+      effects: _storage.taskService.effects,
       taskLookup: _storage.taskService.get,
       projectLookup: _project?.projectService.get,
-      keepsWorktree: _runKeepsWorktree,
     );
     await _worktreeManager.detectStaleWorktrees();
 
@@ -184,15 +178,6 @@ class TaskWiring {
     _taskReviewService = _buildTaskReviewService();
     _reviewHandler = _taskReviewService.channelReviewHandler(adminSenders: config.governance.adminSenders);
   }
-
-  Future<bool> _runKeepsWorktree(String worktreePath) async => workflowRunKeepsWorktree(
-    worktreePath,
-    tasks: await _storage.taskService.list(),
-    runById: _storage.workflowRunRepository.getById,
-    projectDirOf: (projectId) async => projectId == null || projectId == '_local'
-        ? _localRepositoryDir
-        : (await _project?.projectService.get(projectId))?.localPath,
-  );
 
   /// Wires task services that require a live [TurnManager].
   ///
@@ -228,9 +213,9 @@ class TaskWiring {
 
     _runnerObserver = RunnerObserver(executions: executions, eventBus: _eventBus);
     _taskExecutor = TaskExecutor(
+      writer: _storage.writer,
       services: TaskExecutorServices(
         tasks: _storage.taskService,
-        goals: _storage.goalService,
         sessions: _storage.sessions,
         messages: _storage.messages,
         artifactCollector: _artifactCollector,
@@ -256,10 +241,10 @@ class TaskWiring {
         defaultProviderId: config.agent.provider,
       ),
       onAutoAccept: buildAutoAcceptCallback(
-        completionAction: config.tasks.completionAction,
         reviewTask: (taskId, action, {required trigger, required resolver}) =>
             _taskReviewService.review(taskId, action, trigger: trigger, resolver: resolver),
       ),
+      acceptOnCompletion: config.tasks.completionAction == 'accept',
       workspaceRoot: config.workspaceDir,
       currentDirectory: _runtimeCwd,
       localRepositoryDir: _localRepositoryDir,

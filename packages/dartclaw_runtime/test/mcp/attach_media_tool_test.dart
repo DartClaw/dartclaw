@@ -67,7 +67,7 @@ void main() {
 
     sessions = InMemorySessionService();
     sseBroadcast = SseBroadcast();
-    whatsapp = FakeChannel(type: ChannelType.whatsapp, ownedJids: {peerId, secondPeerId});
+    whatsapp = FakeChannel(type: ChannelType.whatsapp, sendsFiles: true, ownedJids: {peerId, secondPeerId});
     channels = channelManager();
     delivery = DeliveryService(channelManager: channels, sseBroadcast: sseBroadcast, sessions: sessions);
     audit = RecordingGuardAuditLogger();
@@ -79,9 +79,9 @@ void main() {
     if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
   });
 
-  Future<void> activateDmSession(String peer) async {
+  Future<void> activateDmSession(String peer, {ChannelType channel = ChannelType.whatsapp}) async {
     await sessions.getOrCreateByKey(
-      SessionKey.dmPerChannelContact(channelType: ChannelType.whatsapp.name, peerId: peer),
+      SessionKey.dmPerChannelContact(channelType: channel.name, peerId: peer),
       type: SessionType.channel,
     );
   }
@@ -154,13 +154,49 @@ void main() {
       },
     );
 
+    test('an owner reachable only on channels that cannot send files gets an error naming them', () async {
+      final slack = FakeChannel(type: ChannelType.slack, ownedJids: {'D01'});
+      final signal = FakeChannel(type: ChannelType.signal, ownedJids: {'+46700000009'});
+      channels
+        ..registerChannel(slack)
+        ..registerChannel(signal);
+      await activateDmSession('D01', channel: ChannelType.slack);
+      await activateDmSession('+46700000009', channel: ChannelType.signal);
+
+      final result = toolResult(
+        await callTool(passingHandler(), 'attach_media', arguments: {'path': 'reports/q3.pdf', 'caption': 'Q3'}),
+      );
+
+      expect(result['isError'], isTrue);
+      expect(resultPayload(result)['reason'], 'channel_cannot_send_files');
+      expect(resultPayload(result)['channels'], unorderedEquals(['slack', 'signal']));
+      expect(slack.sentMessages, isEmpty, reason: 'a caption without its file would mislead the owner');
+      expect(signal.sentMessages, isEmpty);
+    });
+
+    test('a file reaches the channel that can send it, and the result names the one skipped', () async {
+      final slack = FakeChannel(type: ChannelType.slack, ownedJids: {'D01'});
+      channels.registerChannel(slack);
+      await activateDmSession(peerId);
+      await activateDmSession('D01', channel: ChannelType.slack);
+
+      final result = toolResult(
+        await callTool(passingHandler(), 'attach_media', arguments: {'path': 'reports/q3.pdf', 'caption': 'Q3'}),
+      );
+
+      expect(result['isError'], isNull);
+      expect(resultPayload(result)['delivered_to'], ['whatsapp:$peerId']);
+      expect(resultPayload(result)['cannot_send_files'], ['slack']);
+      expect(slack.sentMessages, isEmpty);
+    });
+
     for (final hasPlainPeer in [true, false]) {
       test('attach_media skips every filtered DM (plain peer: $hasPlainPeer)', () async {
         const plain = '+46700000001';
         const filtered = '+46700000002';
         const publicOnly = '+46700000003';
         await channels.dispose();
-        whatsapp = FakeChannel(type: ChannelType.whatsapp, ownedJids: {plain, filtered, publicOnly});
+        whatsapp = FakeChannel(type: ChannelType.whatsapp, sendsFiles: true, ownedJids: {plain, filtered, publicOnly});
         channels = channelManager(
           rows: GroupConfigResolver.fromChannelEntries(
             {},

@@ -136,7 +136,6 @@ void main() {
         claudeExecutable: Platform.resolvedExecutable,
       ),
     );
-    expect(config.features.threadBinding.enabled, isFalse);
 
     final factory = HarnessFactory();
     final wire = revokeDuringStartup ? ContinuityClaudeWire(tempDir) : null;
@@ -164,7 +163,6 @@ void main() {
       port: 0,
       harnessFactory: factory,
       taskBackendFactory: (_) async => backend,
-      taskBackendIsPrepared: true,
       taskRepositoryFactory: (_) => repository,
       resolvedConfigPath: p.join(tempDir.path, 'dartclaw.yaml'),
       messageRedactor: MessageRedactor(),
@@ -180,7 +178,7 @@ void main() {
     addTearDown(runtime.shutdown);
     final threads = threaded ? _ReplyTransport() : null;
     if (threaded || dm) {
-      runtime.server!.registerChannel(
+      runtime.channelManager!.registerChannel(
         FakeChannel(type: ChannelType.googlechat, ownsAllJids: true, threadedNotifications: threads),
       );
     }
@@ -465,7 +463,14 @@ void main() {
     } else {
       harness.completeSuccess();
     }
-    await turns.waitForOutcome(session.id, feedbackTurnId);
+    final outcome = await turns.waitForOutcome(session.id, feedbackTurnId);
+    if (revokeBeforeReply) {
+      expect(outcome.status, TurnStatus.failed);
+      expect(outcome.responseRefused, isTrue);
+      expect(outcome.responseText, isNull);
+      final history = await runtime.messageService.getMessages(session.id);
+      expect(history.map((message) => message.content), isNot(contains(reply)));
+    }
     if (cancelAt == _CancelAt.delivery) {
       expect(await following.future.timeout(const Duration(seconds: 5)), TurnStatus.completed);
     }

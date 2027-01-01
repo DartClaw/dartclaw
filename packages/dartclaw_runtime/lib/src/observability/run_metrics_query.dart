@@ -89,7 +89,7 @@ class RunMetricsQuery {
                 offset: offset,
               ),
             ),
-      sessionUsage: {for (final id in sessionIds) id: await readSessionUsage(_kv, id)},
+      sessionUsage: await readSessionUsages(_kv, sessionIds),
       promptJobRunsBySession: await _promptJobRuns.countBySession([for (final fire in records.fires) ?fire.sessionId]),
     );
   }

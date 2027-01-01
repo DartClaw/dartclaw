@@ -29,15 +29,7 @@ class ConfigSetCommand extends ConnectedCommand {
       return;
     }
     final pendingRestart = ((result['pendingRestart'] as List?) ?? const []).map((value) => value.toString()).toSet();
-    final meta = ConfigMeta.fields[yamlKey] ?? ConfigMeta.byJsonKey[inputKey];
-    var status = 'Applied';
-    if (pendingRestart.contains(yamlKey)) {
-      status = 'Applied (restart required)';
-    } else if (meta?.mutability == ConfigMutability.reloadable) {
-      status = 'Applied (reload required)';
-    } else if (meta?.mutability == ConfigMutability.live) {
-      status = 'Applied (live)';
-    }
+    final status = pendingRestart.contains(yamlKey) ? 'Saved (restart required)' : 'Applied';
     writeLine('$status: $yamlKey = $rawValue');
   });
 }

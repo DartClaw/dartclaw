@@ -11,7 +11,6 @@ import '../storage/postgres_live_support.dart';
 void main() {
   test('drops change the lexical projection atomically and report only changed identities after commit', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       const source = 'git:dartclaw';
       const a = 'evidence:git%3Adartclaw:a';
       const b = 'evidence:git%3Adartclaw:b';
@@ -81,7 +80,6 @@ void main() {
 
   test('evidence locator reads require both liveness and allowed labels', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       const source = 'git:dartclaw';
       final store = EvidenceStore(backend);
       final inputs = [
@@ -112,7 +110,6 @@ void main() {
 
   test('snapshots insert, update, preserve, restore and tombstone only their own source', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final store = EvidenceStore(backend);
       await store.applyDrop(source: 'other', mode: EvidenceDropMode.snapshot, records: [_record('other')]);
       final first = await store.applyDrop(
@@ -170,7 +167,6 @@ void main() {
 
   test('append inserts and restores without tombstoning other rows', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final store = EvidenceStore(backend);
       await store.applyDrop(
         source: 'slack:eng',
@@ -197,7 +193,6 @@ void main() {
 
   test('a statement failure rolls back an earlier change in the same drop', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final store = EvidenceStore(backend);
       await store.applyDrop(source: 'source', mode: EvidenceDropMode.snapshot, records: [_record('a'), _record('b')]);
       final before = await _rows(backend, 'source');

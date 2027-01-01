@@ -121,12 +121,34 @@ runtime reload failure instead of claiming that the approval was cleanly rejecte
 The mode gates the tool alone. The jobs API and the Scheduling page are authenticated operator surfaces and always
 commit directly, whatever the key says. The default `none` keeps every surface as it was.
 
+### Interrupted runs
+
+On a verified PostgreSQL installation, each firing has a stable operation ID. The scheduler records execution
+and delivery separately before calling the worker or receiver. A completed prompt can still have an uncertain
+delivery. A queued step continues against a matching definition after restart. A prompt job stays queued while it
+waits for a free worker, so stopping the server during that wait loses and holds nothing. A step interrupted after
+dispatch holds that job until the operator supplies independent evidence. A failed prompt can retry automatically
+only when the runner can prove the failure came before provider dispatch, such as a turn refused by the concurrency
+cap, the daily budget, loop detection or worker startup, or a prompt blocked by an inbound guard.
+When its retries run out, that fire settles as failed and the next one runs on schedule. A lost response can
+hide a completed action even when the run reports zero tool calls. A turn that is cancelled, stalls or
+exceeds its time limit also holds the job. It delivers nothing, never retries automatically, keeps a
+one-time entry and raises the failure alert with the cause.
+
+Before starting a restored database, compare its queued work and one-time entries with records kept outside
+the backup. Hold anything that might have reached a receiver, including sends after capture. Remove only an
+unchanged one-time definition that a receipt proves was consumed. If the backup predates a fire and the
+outcome is unknown, stay offline. A missing reply leaves room for a late effect. Confirm a matching receipt
+or prove both non-execution and exclusion of late completion before explicitly resuming. Recording the
+disposition alone sends nothing. Keep `pending-schedule-changes.json` with that configuration so parked
+proposals still require approval.
+
 ### One-time jobs
 
-A `once` job fires at a single instant and then removes itself: it is unloaded and its `scheduling.jobs` entry is
-deleted, whatever the outcome of that one fire — completed, failed after its retries, skipped because a previous run
-was still going, or started on demand. An entry whose instant has already passed when the server composes its jobs
-(after downtime, say) is reported as missed in the log and removed rather than warned about at every start.
+A `once` job has one scheduled instant. After the fire settles, the scheduler unloads the job and removes its
+matching `scheduling.jobs` entry. If the instant passes during downtime, the server checks for outstanding
+work tied to that exact definition. It keeps the entry for queued delivery or operator recovery and removes
+an expired entry with no matching work as missed. A saved delivery resumes without rerunning the prompt.
 
 Through the tool, the API and the page, a one-time job is written by passing `at` instead of `schedule`. Exactly one of
 the two is accepted, and `at` must be an ISO-8601 instant in the future.
@@ -135,9 +157,16 @@ the two is accepted, and `at` must be an ISO-8601 instant in the future.
 
 | Mode | Behavior |
 |------|----------|
-| `announce` | Result streamed to connected web clients (SSE) and sent to active DM peers whose rows omit `domains` or have no loaded row. The text is also recorded in each DM session it reached, so that session's next turn re-reads it from the transcript (that turn starts a fresh provider conversation). |
+| `announce` | Every open web page shows a notification that names the job and links to the run's conversation, and the result is sent to active DM peers whose rows omit `domains` or have no loaded row. The text is also recorded in each DM session it reached, so that session's next turn re-reads it from the transcript (that turn starts a fresh provider conversation). |
 | `webhook` | Result POSTed to a configured URL |
 | `none` | Result logged but not delivered |
+
+An announcement counts as delivered when it reaches at least one open web page or one DM peer. If nobody is there, the
+fire settles as undelivered: DartClaw logs a warning, does not send the result again, and runs the job at its next slot.
+The result stays in the run's conversation. Turn on **Show background runs** in Runs, look for **not delivered**, and
+open the row. Built-in callback jobs such as the knowledge inbox keep their result in the server log only. A DM send
+that failed after it was attempted may still have arrived, so it holds the job as described under
+[Interrupted runs](#interrupted-runs).
 
 ### Per-Job Model and Effort Overrides
 
@@ -186,14 +215,18 @@ still one record: it reads `completed` if a later attempt succeeds, and `failed`
 has failed.
 
 Only a fire with a prompt to run is recorded. A heartbeat fire with no checklist, a fire skipped because the job is
-paused or still running, and shell, task and callback jobs leave no record. If the server stops while a fire runs, the
+paused or still running, and shell, task and callback jobs leave no record. A fire waiting for a free worker gets its
+record once it has one. An unexpected error during that wait raises the failure alert, leaves no record and keeps the
+fire queued: a recurring job retries it at its next slot, a one-time job on demand or at the next start. If the server stops while a fire runs, the
 next `dartclaw serve` start marks that record `failed` with no end time and the error "The server stopped before the
-fire finished.", so a failed fire stays visible after a restart. Records are kept without limit. A record that cannot be
-written is logged as a warning and the job runs as usual. `usage.jsonl` keeps its per-turn `cron:<id>` lines beside the
-records. Standalone runs keep none.
+fire finished.", so a failed fire stays visible after a restart. If that fire then runs again, its record starts over
+and shows the outcome of the new run. Records are kept without limit. A record that cannot be
+written is logged as a warning and the job runs as usual. The verified server counts each provider attempt under `cron:<id>`.
+Standalone runs keep no schedule records.
 
-Each fire shows on the runs list (`/runs`) as kind **Scheduled run** once **Show background runs** is on, linking back
-to Scheduling. It also has a row on the runs list's Metrics tab (`/runs/metrics`) and in `dartclaw metrics`, with its
+Each fire shows on the runs list (`/runs`) as kind **Scheduled run** once **Show background runs** is on. It links to the
+conversation holding the result, or to Scheduling when that conversation is gone, and a result nobody received reads
+**not delivered**. It also has a row on the runs list's Metrics tab (`/runs/metrics`) and in `dartclaw metrics`, with its
 tokens only: its human interventions and its time read n/a. See [Run outcome metrics](tasks.md#run-outcome-metrics).
 
 ### Dreaming
@@ -202,12 +235,12 @@ Turn on Dreaming in **Settings → Memory** and restart DartClaw. Scheduling dis
 the loaded job. One `dreaming` job runs daily at 03:00 in the server's local time zone. Scheduling shows the actual
 next fire with its zone and the last outcome. Pause stops the timer. **Run now** and `dartclaw jobs run dreaming`
 work while paused, and only **Resume** re-enables timer fires. An overlapping request starts no duplicate fire.
-`GET /api/settings/runtime` reports the loaded job as `paused` or `active` after either web or API controls.
 
 Dreaming reviews newly completed exchanges in eligible active conversations, including tool-free discussions. Each
 completed range becomes progress for that conversation and audience only when its private review or validated empty
 result commits. Earlier originals may resolve references and do not count as new progress. A new completion can make
 an earlier preview stale. Results stay private. Use **Memory → Reviews** to inspect and decide on proposed changes.
+Proposals stay there after the daily reset archives their conversation. An exchange after the review makes one stale.
 For retained notes without a proposal, see **Handoff notes** in Reviews. In Slack or Google Chat,
 use [`/session-summary saved`](context-engine.md#publish-a-decision-from-its-thread) in the original conversation.
 
@@ -216,8 +249,10 @@ scope. Both can stay off when running Dreaming.
 
 One fire may consider 24 sources, dispatch four model calls, supply 96 KiB of input and reserve 6,144 output tokens,
 with a one-minute deadline. If the remaining budget cannot cover the next call, the next fire resumes with that conversation. A call reviews at most 12 new exchanges and may consult four earlier exchanges from that
-conversation. Disk scans can read up to the first 8 MiB of each transcript. Work requiring originals beyond that
-window remains deferred with the count unavailable. The background worker yields to foreground work when they need
+conversation. On PostgreSQL, Dreaming follows each completed answer to its
+original request even when unrelated transcript data separates them by more than 8 MiB. A conversation with
+32 protected receipts defers new proposals until space opens. An interrupted fire resumes after the range saved
+with its review. The background worker yields to foreground work when they need
 the same worker capacity. Automatic extraction requires a tool-denied Claude worker and uses pinned Haiku 4.5.
 Before each call the fire reserves
 US$0.45 against its US$1.80 ceiling. The [provider's native cap](https://code.claude.com/docs/en/cli-reference) backs
@@ -341,7 +376,7 @@ scheduling:
         auto_start: true
 ```
 
-Task jobs identify by `id` (rather than `name`) and do not use the `delivery` or `prompt` fields. See [Tasks](tasks.md) for the task lifecycle, worktree behavior, and the full task job schema.
+Task jobs take a cron schedule only, identify by `id` (rather than `name`) and do not use the `delivery` or `prompt` fields. See [Tasks](tasks.md) for the task lifecycle, worktree behavior, and the full task job schema.
 
 ## Session Maintenance
 
@@ -355,19 +390,17 @@ sessions:
     mode: warn               # warn | enforce
     prune_after_days: 30     # archive inactive sessions (0 = disabled)
     max_sessions: 0          # cap active sessions (0 = unlimited)
-    max_disk_mb: 0           # disk budget in MB (0 = unlimited)
     cron_retention_hours: 168 # clean orphaned cron sessions (0 = disabled)
-    schedule: "0 3 * * *"   # cron expression (empty = disabled)
+    schedule: "0 3 * * *"   # cron expression ("" or disabled = off)
 ```
 
 ### Pipeline
 
-Maintenance runs four stages in order:
+Maintenance runs three stages in order:
 
 1. **Prune stale** — archive sessions with no activity for `prune_after_days`
 2. **Count cap** — archive the oldest sessions when count exceeds `max_sessions`
 3. **Cron retention** — delete cron sessions whose job is no longer configured and older than `cron_retention_hours`
-4. **Disk budget** — above 80% of `max_disk_mb`, delete the oldest eligible archives first until usage is at or below 80% or no eligible archive remains
 
 Protected sessions (main, active channel, active cron) are never pruned.
 
@@ -390,5 +423,7 @@ dartclaw sessions cleanup --dry-run # force warn mode
 dartclaw sessions cleanup --enforce # force enforce mode
 ```
 
-Offline cleanup protects sessions for enabled channels and configured jobs. It uses the job's `id`, or `name`
-when `id` is absent. Use `--dry-run` to check the proposed changes before applying them.
+Offline cleanup protects enabled channels, loaded recurring jobs under their effective workspace keys
+and sessions with unsettled schedule effects. After a job is removed or spent, its isolated session expires
+under cron retention. Daily and idle reset rotate only nonempty reusable job sessions and retain their workspace.
+Use `--dry-run` to check the proposed changes before applying them.

@@ -87,8 +87,8 @@ retires the record from search and makes its locator answer as missing. See
 ### Lexical Search (Default)
 
 Built-in PostgreSQL full-text search ranks the memory, conversation and evidence projections without an embedding model or
-pgvector. Indexing follows canonical memory changes and eligible session messages; `dartclaw rebuild-index`
-reconstructs both projections from those sources.
+pgvector. The installed server indexes canonical memory, eligible conversation originals and live evidence.
+`dartclaw rebuild-index` reconstructs all three projections from their sources.
 
 ### Built-in Hybrid Search (Opt-in)
 
@@ -167,19 +167,21 @@ candidates, the selected corpus's unembedded count, and any degradation. Limits 
 for the same structured response. Inspection is unavailable when the current unembedded count cannot be computed; an
 unknown count is never reported as zero.
 
-`GET /api/memory/status` reports separate `memoryUnembeddedCount` and `conversationUnembeddedCount` values under
-`index`. Zero means every current chunk has a usable vector for the selected provider; a positive value identifies work
-still to reconcile; `null` means the count is unavailable or hybrid search is inactive.
+The unembedded count is reported per corpus. Zero means every current chunk has a usable vector for the selected
+provider; a positive value identifies work still to reconcile.
 
 Stop DartClaw and run `dartclaw rebuild-index` after enabling hybrid search, changing the HTTP provider identity,
-repairing the local model, or recovering from vector degradation. The command rebuilds lexical memory and
-conversation indexes, then reconciles their vectors. Its human output reports both unembedded counts. JSON output uses
+repairing the local model, or recovering from vector degradation. The installed command rebuilds lexical memory,
+conversations and admitted evidence, then reconciles their vectors. Its human output reports memory and
+conversation counts. JSON output uses
 `memoryUnembeddedCount`, `conversationUnembeddedCount`, and `vectorDegradedCorpora` when recovery is incomplete.
 
-`memory_vectors` and `conversation_vectors` hold the two corpus-specific PostgreSQL vector projections. Hybrid search
+`memory_vectors`, `conversation_vectors` and `evidence_vectors` hold the PostgreSQL vector projections. Hybrid search
 requires administrator-provisioned pgvector; see [PostgreSQL](postgresql.md#provision-manually-as-an-administrator). These
-tables can be rebuilt from canonical memory and session NDJSON. Hybrid startup reconciles evidence vectors from the
-chunks written by evidence ingestion.
+tables can be rebuilt from canonical memory, persisted conversation lifetimes and live evidence records.
+On an installed server, updates commit to keyword search before embedding. Hybrid startup resumes missing work
+from current text, content hashes and the selected model. Each provider call carries up to 16 chunks.
+HTTP requests are limited to 1 MiB of encoded JSON and responses to 8 MiB. A failed batch leaves keyword hits available.
 
 PostgreSQL full-text search applies the configured Snowball stemming. Semantic matches come from embeddings and can
 match related wording that shares no lexical token.
@@ -188,10 +190,10 @@ Hybrid search combines the lexical and semantic rankings while preserving each c
 ### PostgreSQL Language-Aware Search
 
 One deployment-level `database.fts_language` setting drives memory,
-conversation, evidence and knowledge-graph fact search. Changing it requires a restart followed by `dartclaw rebuild-index`
-for the stored memory and conversation search projections. Knowledge-graph facts use the new language on their next
-query after restart. Stored evidence text keeps its previous index language until an ingest reprojects it.
-An unchanged replay keeps the existing chunks. The wiki is searched live from files.
+conversation, evidence and knowledge-graph fact search. Restart the installed server after changing the language.
+Startup checks memory against the files and rebuilds conversation and live evidence chunks from PostgreSQL,
+including records with unchanged import hashes. Graph facts use the new language on the next query.
+The wiki is searched live from files.
 
 PostgreSQL uses Snowball stemming for regular inflections. For example, Swedish `springa` can match `springer`, but
 the irregular English `sprang` does not match `springa`. Mixed-language content can be mis-stemmed because every
@@ -237,9 +239,8 @@ Clearing or deleting a conversation removes its originals, recovery state and se
 discards the recovery state while leaving the originals searchable to an authorized operator. Saved memory, published wiki
 and knowledge-graph records, external feeds and backups have their own retention and removal controls.
 
-PostgreSQL uses `database.fts_language` for stemming, shared with memory and knowledge-graph search. After changing it,
-rebuild to update stored conversation and memory text vectors.
-
-Stop DartClaw, then run `dartclaw rebuild-index` to rebuild both memory and conversation indexes. Its existing memory
+For offline repair, stop the server and run `dartclaw rebuild-index` against its matching installation directory and database.
+The command takes the serving writer lock before rebuilding memory, conversations and evidence. If the writer is lost,
+retry the command after ownership is available. Its memory
 summary is followed by `Rebuilt conversation index: N messages from M sessions`; `--json` adds `conversationMessages`
 and `conversationSessions`. No chat-facing sessions means an empty conversation index, clearing any stale rows.

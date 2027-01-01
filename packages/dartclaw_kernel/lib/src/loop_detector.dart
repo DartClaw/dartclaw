@@ -11,7 +11,7 @@ import 'loop_detection.dart';
 class LoopDetector {
   final LoopDetectionConfig _config;
 
-  /// Per-session consecutive autonomous turn count, reset on human input.
+  /// Per-session consecutive autonomous turn count, reset by [resetTurnChain].
   final Map<String, int> _turnChainDepth = {};
 
   /// Per-session rolling window of (timestamp, tokens) for velocity tracking.
@@ -51,7 +51,7 @@ class LoopDetector {
 
   /// Resets the consecutive turn chain depth for [sessionId].
   ///
-  /// Call when a human-initiated turn arrives to clear the autonomous chain.
+  /// Call when a human or a schedule starts the turn, to clear the autonomous chain.
   void resetTurnChain(String sessionId) {
     _turnChainDepth.remove(sessionId);
   }

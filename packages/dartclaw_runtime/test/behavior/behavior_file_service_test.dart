@@ -376,29 +376,6 @@ void main() {
     expect(warnings, anyElement(contains('dartclaw init --personalize')));
   });
 
-  test('freshness probe logs stale onboarding when requested', () {
-    final sentinel = File('${globalDir.path}/ONBOARDING.md')..writeAsStringSync('Old onboarding');
-    final old = DateTime.now().subtract(const Duration(days: 3));
-    sentinel.setLastModifiedSync(old);
-    final warnings = <String>[];
-    final previousLevel = Logger.root.level;
-    Logger.root.level = Level.ALL;
-    final sub = Logger('BehaviorFileService').onRecord.listen((record) {
-      if (record.level >= Level.WARNING) {
-        warnings.add(record.message);
-      }
-    });
-    addTearDown(() async {
-      await sub.cancel();
-      Logger.root.level = previousLevel;
-    });
-
-    final service = BehaviorFileService(workspaceDir: globalDir.path, onboardingExpiryDays: 2);
-
-    expect(service.hasFreshOnboardingSentinel(logStale: true), isFalse);
-    expect(warnings, anyElement(contains('dartclaw init --personalize')));
-  });
-
   test('includes TOOLS.md in prompt when present', () async {
     File('${globalDir.path}/SOUL.md').writeAsStringSync('Soul');
     File('${globalDir.path}/TOOLS.md').writeAsStringSync('SSH: server.local');

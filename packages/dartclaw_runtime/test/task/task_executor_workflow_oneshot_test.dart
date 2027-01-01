@@ -318,9 +318,9 @@ void main() {
     final execution = await context.workflowStepExecutions.getByTaskId('prompt-chain');
     expect(execution?.providerSessionId, 'provider-session');
     expect(execution?.stepTokenBreakdown, containsPair('outputTokens', 100));
+    expect(task.configJson.keys.where((key) => key.contains('Tokens')), isEmpty);
     expect(execution?.stepTokenBreakdown, containsPair('inputTokensNew', 1000));
     expect(execution?.stepTokenBreakdown, containsPair('cacheReadTokens', 1200));
-    expect(task.configJson['_workflowInputTokensNew'], 1000);
     expect(execution?.stepTokenBreakdown, containsPair('tokenUsageComplete', false));
     expect(execution?.stepTokenBreakdown?['turnId'], isNotEmpty);
     expect(execution?.structuredOutput?[executionEnvelopeMarkerKey], executionEnvelopeVersion);

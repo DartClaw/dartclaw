@@ -63,10 +63,15 @@ final class InMemoryTemporalKnowledgeGraphService extends TemporalKnowledgeGraph
   }
 
   @override
-  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async {
+  Future<List<KnowledgeFact>> researchFacts(
+    String question, {
+    required int limit,
+    DomainLabels? anyLabelOf,
+    DateTime? asOf,
+  }) async {
     if (limit < 1) return const [];
     final normalized = normalizeKnowledgeEntity(question);
-    final now = DateTime.timestamp();
+    final now = asOf ?? DateTime.timestamp();
     final matches =
         [
           for (final fact in _facts.values)

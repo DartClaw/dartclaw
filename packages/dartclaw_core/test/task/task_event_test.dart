@@ -2,43 +2,6 @@ import 'package:dartclaw_core/dartclaw_core.dart' show TaskEvent, TaskEventKind;
 import 'package:test/test.dart';
 
 void main() {
-  group('TaskEventKind.fromName', () {
-    test('resolves all known kinds', () {
-      expect(TaskEventKind.fromName('statusChanged'), TaskEventKind.statusChanged);
-      expect(TaskEventKind.fromName('toolCalled'), TaskEventKind.toolCalled);
-      expect(TaskEventKind.fromName('artifactCreated'), TaskEventKind.artifactCreated);
-      expect(TaskEventKind.fromName('structuredOutputFinalizerUsed'), TaskEventKind.structuredOutputFinalizerUsed);
-      expect(TaskEventKind.fromName('structuredOutputInlineUsed'), TaskEventKind.structuredOutputInlineUsed);
-      expect(TaskEventKind.fromName('structuredOutputFallbackUsed'), TaskEventKind.structuredOutputFallbackUsed);
-      expect(
-        TaskEventKind.fromName('structuredOutputValidationFailed'),
-        TaskEventKind.structuredOutputValidationFailed,
-      );
-      expect(TaskEventKind.fromName('pushBack'), TaskEventKind.pushBack);
-      expect(TaskEventKind.fromName('tokenUpdate'), TaskEventKind.tokenUpdate);
-      expect(TaskEventKind.fromName('error'), TaskEventKind.taskError);
-      expect(TaskEventKind.fromName('compaction'), TaskEventKind.compaction);
-    });
-
-    test('throws ArgumentError for unknown name', () {
-      expect(() => TaskEventKind.fromName('unknown'), throwsArgumentError);
-    });
-
-    test('name getter matches fromName key', () {
-      final kinds = [
-        TaskEventKind.statusChanged,
-        TaskEventKind.toolCalled,
-        TaskEventKind.artifactCreated,
-        TaskEventKind.pushBack,
-        TaskEventKind.tokenUpdate,
-        TaskEventKind.taskError,
-      ];
-      for (final kind in kinds) {
-        expect(TaskEventKind.fromName(kind.name), kind);
-      }
-    });
-  });
-
   group('TaskEvent', () {
     test('constructs with all fields', () {
       final ts = DateTime.utc(2026, 3, 24, 10, 0, 0);
@@ -107,7 +70,6 @@ void main() {
         TaskEventKind.toolCalled,
         TaskEventKind.artifactCreated,
         TaskEventKind.structuredOutputFinalizerUsed,
-        TaskEventKind.structuredOutputInlineUsed,
         TaskEventKind.structuredOutputFallbackUsed,
         TaskEventKind.structuredOutputValidationFailed,
         TaskEventKind.pushBack,
@@ -120,6 +82,11 @@ void main() {
         final restored = TaskEvent.fromJson(event.toJson());
         expect(restored.kind.name, kind.name, reason: 'Kind ${kind.name} failed round-trip');
       }
+    });
+
+    test('fromJson() refuses an unknown kind', () {
+      final json = {'id': 'evt', 'taskId': 'task', 'timestamp': '2026-03-24T10:00:00.000Z', 'kind': 'unknown'};
+      expect(() => TaskEvent.fromJson(json), throwsArgumentError);
     });
 
     test('equality and hashCode', () {
@@ -137,7 +104,7 @@ void main() {
         'id': 'evt-8',
         'taskId': 'task-G',
         'timestamp': '2026-03-24T10:00:00.000Z',
-        'kind': 'error',
+        'kind': 'taskError',
         // no 'details' key
       };
       final event = TaskEvent.fromJson(json);

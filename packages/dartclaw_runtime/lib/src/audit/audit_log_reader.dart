@@ -46,7 +46,7 @@ class AuditLogReader {
   /// Throws [FileSystemException] rather than returning a partial audit page
   /// when a retained log cannot be read.
   Future<AuditPage> read({int page = 1, int pageSize = 25, String? verdictFilter, String? guardFilter}) async {
-    final files = await _auditFiles();
+    final files = await partitions();
     if (files.isEmpty) return AuditPage.empty;
 
     final allEntries = <({AuditEntry entry, int sequence})>[];
@@ -92,12 +92,13 @@ class AuditLogReader {
     );
   }
 
-  Future<List<File>> _auditFiles() async {
+  /// Retained log partitions, including the legacy file, without reading any entries.
+  Future<List<File>> partitions() async {
     final directory = Directory(dataDir);
     if (!await directory.exists()) return const [];
 
     final files = <File>[];
-    await for (final entity in directory.list()) {
+    await for (final entity in directory.list(followLinks: false)) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == 'audit.ndjson' || _auditFilePattern.hasMatch(name)) {

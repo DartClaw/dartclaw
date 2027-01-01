@@ -51,10 +51,10 @@ dartclaw init --launch=service   # Set up and install + start after schema boots
 `dartclaw init` completes with one of two states before any launch handoff:
 
 - `verified`: local checks passed and the selected provider already has a credential DartClaw can resolve – an API key, a subscription credential stored by `dartclaw auth claude` / `dartclaw auth codex`, or the provider CLI's own login. A forced `providers.<id>.auth` that cannot be satisfied is not rescued by the CLI login, exactly as at admission.
-- `configured but unverified`: an empty PostgreSQL schema of a manually provisioned database needs `doctor --fix`, or provider verification was skipped (`--skip-verify`) or still needs login/API-key setup. A database `init` provisioned in the same run is bootstrapped there.
+- `configured but unverified`: provider verification was skipped (`--skip-verify`) or still needs login/API-key setup. A database `init` provisioned in the same run is bootstrapped there. For a manually provisioned database the first `init` saves only the configuration and prints the remaining steps: `doctor --fix`, then `init` again.
 
 Launch handoff options are `--launch=foreground`, `--launch=background`, `--launch=service`, and `--launch=skip` (default).
-When the PostgreSQL schema is empty, the first three refuse with a `doctor --fix` hint after writing the config.
+When the PostgreSQL schema is empty, the first three save the config, then refuse and print those steps.
 
 ### System-scoped service (boot-started)
 
@@ -448,6 +448,13 @@ There is no graceful rolling restart yet — DartClaw cannot drain active turns 
 ### Version compatibility
 
 DartClaw does not enforce version compatibility between itself and the agent binary. Protocol mismatches (e.g., after a major `claude` CLI update that changes the JSONL protocol) will surface as parse errors in the harness log. If you see unexpected JSONL errors after a binary update, check the [Claude Code changelog](https://claude.ai/changelog) for breaking protocol changes.
+
+## Replacement or credential rotation
+
+Stop the service before changing the database login. Replace the configured protected reference or environment
+secret, then run `dartclaw status --offline` against the same installation. Confirm that the retired credential is
+refused and that the replacement can inspect the same IDs. Use the [operator CLI](cli-operations.md#operator-recovery)
+for unresolved sends. Before starting on a replacement host, follow the [isolated restore procedure](postgresql.md#back-up-and-restore).
 
 ## Health Monitoring
 

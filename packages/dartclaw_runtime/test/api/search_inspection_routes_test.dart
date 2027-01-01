@@ -270,7 +270,6 @@ void main() {
         config: config,
         eventBus: EventBus(),
         taskBackendFactory: (_) async => backend,
-        taskBackendIsPrepared: true,
         searchIndexFactory: (_, table, {required withinTransaction}) =>
             indexes.putIfAbsent(table, () => createIndex(table)),
         exitFn: (code) => throw StateError('$code'),

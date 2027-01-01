@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:path/path.dart' as p;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart' show WriteLine, configuredProjectDirectories;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart'
+    show WriteLine, configuredProjectDirectories, projectGitCommonDir;
 
+import '../cli_global_options.dart';
 import '../config_loader.dart';
 import 'earlier_version_skills.dart';
 
@@ -15,12 +17,22 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
   final WriteLine _writeLine;
   final WorkflowCleanupExitFn _exitFn;
   final String _currentDirectory;
+  final Map<String, String>? _environment;
 
-  new({DartclawConfig? config, WriteLine? writeLine, WorkflowCleanupExitFn? exitFn, String? currentDirectory})
-    : _config = config,
-      _writeLine = writeLine ?? stdout.writeln,
-      _exitFn = exitFn ?? exit,
-      _currentDirectory = currentDirectory ?? Directory.current.path {
+  final bool standaloneOnly;
+
+  new({
+    this.standaloneOnly = false,
+    DartclawConfig? config,
+    WriteLine? writeLine,
+    WorkflowCleanupExitFn? exitFn,
+    String? currentDirectory,
+    Map<String, String>? environment,
+  }) : _config = config,
+       _writeLine = writeLine ?? stdout.writeln,
+       _exitFn = exitFn ?? exit,
+       _currentDirectory = currentDirectory ?? Directory.current.path,
+       _environment = environment {
     argParser
       ..addMultiOption(
         'workspace',
@@ -39,13 +51,21 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
 
   @override
   Future<void> run() async {
-    final config = _config ?? loadCliConfig(configPath: globalResults?['config'] as String?);
+    final config =
+        _config ??
+        loadWorkflowCliConfig(
+          standaloneOnly: standaloneOnly,
+          configPath: globalOptionString(globalResults, 'config'),
+          env: _environment,
+          currentDirectory: _currentDirectory,
+        );
     for (final warning in config.warnings) {
       _writeLine('WARNING: $warning');
     }
 
     final dataDir = _normalizePath(config.server.dataDir);
-    final workspaces = _workspaces(config);
+    final projectDirs = {for (final path in configuredProjectDirectories(config)) _normalizePath(path)};
+    final workspaces = _workspaces(config, projectDirs);
 
     var cleaned = 0;
     var unchanged = 0;
@@ -58,7 +78,12 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
         continue;
       }
       var removed = target == dataDir && removeDataDirSkills(target);
-      if (isWorkspace && await removeWorkspaceSkills(target)) removed = true;
+      if (isWorkspace) {
+        final gitCommonDir = projectDirs.contains(target)
+            ? await projectGitCommonDir(target)
+            : _localRepositoryGitDir(target, dataDir: dataDir);
+        if (removeWorkspaceSkills(target, gitCommonDir: gitCommonDir)) removed = true;
+      }
       if (removed) {
         cleaned++;
         _writeLine('Cleaned workflow skill ${isWorkspace ? 'links' : 'copies'}: $target');
@@ -72,11 +97,18 @@ class WorkflowCleanupSkillsCommand extends Command<void> {
     _exitFn(0);
   }
 
-  Set<String> _workspaces(DartclawConfig config) {
-    final targets = <String>{};
-    for (final path in configuredProjectDirectories(config)) {
-      targets.add(_normalizePath(path));
-    }
+  /// The git dir of the current directory's own repository, or null for any other [target].
+  ///
+  /// Agents can write a task worktree or an agent workspace, so git never resolves this one: a `.git` that is not a
+  /// real directory names no host-owned destination, and the exclude patterns there stay.
+  String? _localRepositoryGitDir(String target, {required String dataDir}) {
+    if (target != _normalizePath(_currentDirectory) || isWithinAgentWorkspace(target, dataDir: dataDir)) return null;
+    final gitDir = p.join(target, '.git');
+    return FileSystemEntity.typeSync(gitDir, followLinks: false) == FileSystemEntityType.directory ? gitDir : null;
+  }
+
+  Set<String> _workspaces(DartclawConfig config, Set<String> projectDirs) {
+    final targets = {...projectDirs};
     for (final path in argResults!['workspace'] as List<String>) {
       final trimmed = path.trim();
       if (trimmed.isNotEmpty) targets.add(_normalizePath(trimmed));

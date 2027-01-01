@@ -1,5 +1,8 @@
 part of 'turn_runner.dart';
 
+/// Outcome of an automatic context capture attempt.
+enum CompactionCaptureStatus { saved, unavailable, skipped, failed }
+
 typedef CompactionObservationWriter = Future<CompactionCaptureStatus> Function(
   Session session,
   TurnContext? turn,
@@ -64,15 +67,6 @@ extension _TurnRunnerContext on TurnRunner {
     String trigger,
     CompactionCaptureStatus status,
   ) {
-    _eventBus?.fire(
-      CompactionCaptureEvent(
-        sessionId: sessionId,
-        contextId: context.id,
-        trigger: trigger,
-        timestamp: DateTime.now(),
-        status: status,
-      ),
-    );
     TurnRunner._log.info(
       'Context capture: session=$sessionId, context=${context.id}, trigger=$trigger, status=${status.name}',
     );
@@ -113,7 +107,7 @@ extension _TurnRunnerContext on TurnRunner {
       if (writer == null || recent.isEmpty) return;
 
       final answerId = recent.first.answer.id;
-      final live = await _sessions?.getConversationState(sessionId);
+      final live = await _sessions?.getDispatchState(sessionId);
       if (context.savedAnswer == answerId ||
           live?.lifetime != admitted.lifetime ||
           live?.clearing == true ||

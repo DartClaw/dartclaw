@@ -101,25 +101,10 @@ void main() {
   setUp(() {
     var sentMessageCounter = 0;
     restClient = FakeGoogleChatRestClient(
-      onSend:
-          ({
-            required spaceName,
-            text,
-            card,
-            threadKey,
-            threadName,
-            quotedMessageName,
-            quotedMessageLastUpdateTime,
-            textWithoutQuote,
-            bool fallbackOnQuoteFailure = true,
-          }) async {
-            sentMessageCounter += 1;
-            return (
-              messageName: '$spaceName/messages/$sentMessageCounter',
-              threadName: null,
-              usedQuotedMessageMetadata: false,
-            );
-          },
+      onSend: ({required spaceName, text, card, threadKey, threadName}) async {
+        sentMessageCounter += 1;
+        return (messageName: '$spaceName/messages/$sentMessageCounter', threadName: null);
+      },
     );
     channel = GoogleChatChannel(
       config: const GoogleChatConfig(

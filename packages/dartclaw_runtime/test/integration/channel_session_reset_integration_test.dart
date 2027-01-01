@@ -37,7 +37,6 @@ void main() {
   late SessionService sessions;
   late MessageService messages;
   late ChannelManager manager;
-  late ThreadBindingStore bindings;
   late _ChannelTurns turns;
   late FakeAgentHarness primary;
   late FakeAgentHarness namedAgent;
@@ -58,9 +57,6 @@ void main() {
 data_dir: ${root.path}
 sessions:
   dm_scope: ${dmScope.toYaml()}
-features:
-  thread_binding:
-    enabled: true
 channels:
   debounce_window_ms: 0
   google_chat:
@@ -123,7 +119,6 @@ channels:
       sessions,
     );
     manager = wired.channels.channelManager!;
-    bindings = wired.channels.taskThreadBindingStore!;
     api = authMiddleware(
       tokenService: TokenService(token: _gatewayToken),
       gatewayToken: _gatewayToken,
@@ -242,19 +237,9 @@ channels:
     return session;
   }
 
-  test('restarts only the admitted bound thread', () async {
+  test('restarts only the admitted thread', () async {
     final a = await exchange(_threadA, 'original A');
     final b = await exchange(_threadB, 'original B');
-    final today = DateTime.utc(2026, 12, 15);
-    await bindings.create(
-      ThreadBinding.task(
-        channelType: 'googlechat',
-        threadId: _threadA,
-        taskId: 'bound-task',
-        createdAt: today,
-        lastActivity: today,
-      ),
-    );
     final originals = (await messages.getMessages(a.id)).map((message) => message.id).toList();
     expect((await httpReset(a.id)).statusCode, 200);
     final replacement = (await sessions.getByKey(_key(_threadA)))!;
@@ -277,7 +262,7 @@ channels:
     expect(next.workspace, workspace);
     expect(
       namedAgent.lastMessages!.single['content'],
-      allOf(contains('fresh A'), contains('bound-task'), isNot(contains('original A')), isNot(contains('original B'))),
+      allOf(contains('fresh A'), isNot(contains('original A')), isNot(contains('original B'))),
     );
     expect((await exchange(_threadB, 'follow-up B')).id, b.id);
     expect(namedAgent.lastMessages!.map((entry) => entry['content']), [
@@ -292,7 +277,6 @@ channels:
     );
     expect((await httpReset(a.id)).statusCode, 403);
     expect((await messages.getMessages(a.id)).map((message) => message.id), originals);
-    expect(bindings.lookupByThread('googlechat', _threadA)?.targetId, 'bound-task');
   });
 
   test('refuses unresolved busy or incompatible bound resets', () async {

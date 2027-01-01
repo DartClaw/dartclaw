@@ -3,7 +3,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart' show WorkflowRunReposi
 
 import '../execution_policy_resolver.dart';
 import 'artifact_collector.dart';
-import 'goal_service.dart';
 import 'task_event_recorder.dart';
 import 'task_file_guard.dart';
 import 'task_service.dart';
@@ -13,7 +12,6 @@ import 'worktree_manager.dart';
 class TaskExecutorServices {
   const new({
     required this.tasks,
-    this.goals,
     required this.sessions,
     required this.messages,
     required this.artifactCollector,
@@ -31,7 +29,6 @@ class TaskExecutorServices {
   });
 
   final TaskService tasks;
-  final GoalService? goals;
   final SessionService sessions;
   final MessageService messages;
   final ArtifactCollector artifactCollector;

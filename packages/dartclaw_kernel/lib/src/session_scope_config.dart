@@ -3,7 +3,7 @@ enum DmScope {
   /// All DMs share a single session.
   shared,
 
-  /// One session per contact (across channels).
+  /// One session per sender ID, across every channel that reports the same one.
   perContact,
 
   /// One session per (channel, contact) pair.

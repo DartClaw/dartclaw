@@ -1,6 +1,6 @@
 # Projects and Git
 
-> Current through: **0.32.1**
+> Current through: **0.33.0**
 
 DartClaw manages git repositories as **projects** -- first-class entities that tasks can target. Tasks that explicitly set
 `configJson.needsWorktree: true` branch from a project, work in isolation, and push results back on acceptance. A single
@@ -80,7 +80,7 @@ projects:
     credentials: github-main    # typed GitHub token credential
     default: true               # make this the default project
     clone:
-      strategy: shallow         # shallow | full | sparse (default: shallow)
+      strategy: shallow         # shallow | full (default: shallow)
     pr:
       strategy: github-pr       # branch-only | github-pr (default: branch-only)
       draft: true               # create PRs as drafts (default: false)
@@ -232,19 +232,23 @@ The exact path is `<data_dir>/workspace/.dartclaw/worktrees/<taskId>/`, keyed by
 
 Each task with a worktree gets a branch named `dartclaw/task-<taskId>`. If that name is taken (e.g., from a previous failed cleanup), DartClaw appends a suffix: `dartclaw/task-<taskId>-2`, `-3`, etc., up to 100 attempts.
 
-Improvement proposals publish each pull request on its own `dartclaw/improve/<id>` branch, keyed by the proposal ID; the project checkout keeps its HEAD and working tree, and no such branch stays in it ([Workflows](workflows.md#improvement-proposals)).
-
 Cancelling or cleaning up a task leaves unmerged commits on its task branch and uncommitted changes in its worktree directory. Save any uncommitted changes you need before [startup reaping](#stale-worktree-reaping) removes the worktree.
 
 ### Stale Worktree Reaping
 
 On startup, `WorktreeManager.detectStaleWorktrees()` scans the worktrees directory for entries older than
-`tasks.worktree.stale_timeout_hours` (default 24). A stale worktree whose task is missing or terminal (`accepted`,
-`rejected`, `cancelled`, `failed`) is removed, including any uncommitted changes. Its `dartclaw/task-*` branch stays. A
-worktree whose task is still active stays in place with a warning. A worktree of a workflow run that has not ended, such
-as one waiting for approval, or that a [failed run keeps](#workflow-owned-promotion-and-publish), is never reaped.
-Neither is one with uncommitted changes that no task in this data directory owns, because a run started with another data
-directory may have left it. Remove such a worktree with `git worktree remove --force <path>`.
+`tasks.worktree.stale_timeout_hours` (default 24). A stale worktree whose task is terminal (`accepted`, `rejected`,
+`cancelled`, `failed`) and not part of a workflow run is removed, including any uncommitted changes. Its `dartclaw/task-*` branch stays. A worktree
+whose task is still active stays in place with a warning.
+
+A stale worktree of a workflow run, or one that matches no task, also stays, and each startup logs a warning with its
+path. Paused runs still need their worktrees. Failed server runs need their recorded worktrees for retry.
+To remove a worktree you no longer need safely:
+
+1. Check that no paused or running workflow run uses it (`dartclaw workflow runs`).
+2. Check for uncommitted work with `git -C <path> status`, and save what you need.
+3. Find the repository that owns it, the first line of `git -C <path> worktree list`, and run
+   `git worktree remove <path>` there. Git refuses while the worktree has changes; add `--force` only to discard them.
 
 ## What Happens on Task Accept
 
@@ -267,7 +271,8 @@ The accept flow depends on whether the task targets an external project or `_loc
 
 ### `_local` Project: Local Merge
 
-`MergeExecutor` merges the task branch into the base ref locally. Two strategies:
+Changes the agent left uncommitted in the worktree are committed to the task branch first. `MergeExecutor` then merges
+that branch into the base ref locally. Two strategies:
 
 ```yaml
 tasks:
@@ -280,12 +285,14 @@ tasks:
 | `squash` | `git merge --squash <branch>` + `git commit` | Single commit: `task(<taskId>): <title>` |
 | `merge` | `git merge --no-ff <branch>` | Merge commit preserving branch history |
 
-**Pre-merge check**: The merge refuses to start unless the index is clean and no untracked file would collide with the
-stashed changes.
+**Pre-merge check**: DartClaw merges in your own checkout and never stashes, moves or overwrites a file you have not
+committed. Accept refuses while a tracked file has uncommitted changes, and when an untracked or ignored file has the
+same path as one the merge, or the checkout of the base ref, would write. The refusal names the untracked files and the
+task stays in review: commit, move or remove them, then accept again.
 
 **Conflict handling**: If the merge hits conflicts, DartClaw aborts the merge, preserves a `conflict.json` artifact, and keeps the task in review. The operator must resolve conflicts manually in the worktree.
 
-**State restoration**: MergeExecutor always restores the repository to its pre-merge state (original branch + stashed changes) regardless of success or failure.
+**State restoration**: MergeExecutor returns the checkout to the branch or detached commit it was on, whether the merge succeeded or not. Your untracked files stay in place throughout.
 
 ## Workflow-Owned Promotion and Publish
 
@@ -297,7 +304,7 @@ For project-backed workflows:
 - Mapped story branches can be promoted into that integration branch through runtime-controlled merge operations.
 - Dependency-aware map execution blocks dependent stories until prerequisite promotion succeeds.
 - Publish pushes the workflow branch and optionally creates a PR (`pr.strategy: github-pr`), writing machine-readable workflow outputs:
-  - `publish.status` (`success`, `manual`, `held`, `failed`, or `local` for a run that ended locally)
+  - `publish.status` (`success`, `manual`, `held`, `failed`, `local` for a run that ended locally, or `unchanged` when there was nothing to push)
   - `publish.branch` – the branch pushed, or the branch that holds the work of a run that ended locally
   - `publish.remote`
   - `publish.pr_url`
@@ -343,8 +350,9 @@ opens no pull request. The run is `failed`, and `publish.status` is `success`, `
 [Workflows § Inline Loops](workflows.md#inline-loops).
 
 A run that fails while landing or publishing records `publish.status` `failed` with `publish.error`. A failed run keeps
-its unmerged branches and each worktree that holds uncommitted changes, whose path the run's error names. Commit or copy
-what you need, then remove the worktree with `git worktree remove --force <path>`. Other worktrees go when the run ends,
+its unmerged branches and each worktree that holds uncommitted changes, whose path the run's error names.
+A failed server run also keeps its local integration branch and all worktrees recorded in its checkpoint.
+Once you no longer need to retry, commit or copy what you need, then remove the worktree with `git worktree remove --force <path>`. Other worktrees go when the run ends,
 unless the workflow sets `gitStrategy.cleanup.enabled: false`.
 
 ## Credential Handling
@@ -459,8 +467,8 @@ Worktrees are cleaned up on:
 - Task rejected
 - Task cancelled
 - Project deleted through the API (for its active tasks)
-- Startup, once older than `stale_timeout_hours` (default 24h) when the task is missing or terminal, which includes
-  `failed` (exceptions: [Stale Worktree Reaping](#stale-worktree-reaping))
+- Startup, once older than `stale_timeout_hours` (default 24h) when the task is terminal, which includes `failed`, and
+  not part of a workflow run (see [Stale Worktree Reaping](#stale-worktree-reaping))
 
 ## Configuration Reference
 
@@ -475,7 +483,7 @@ projects:
     credentials: github-main           # github-token credential reference for GitHub automation
     default: true                      # default project for new tasks (optional)
     clone:
-      strategy: shallow               # shallow | full | sparse (default: shallow)
+      strategy: shallow               # shallow | full (default: shallow)
     pr:
       strategy: github-pr             # branch-only | github-pr (default: branch-only)
       draft: true                      # create PRs as drafts (default: false)

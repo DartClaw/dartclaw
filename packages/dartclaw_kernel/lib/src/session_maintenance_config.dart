@@ -1,7 +1,6 @@
 /// Session maintenance configuration for lifecycle management.
 ///
-/// Controls automatic session archival, count caps, cron retention,
-/// and disk budget enforcement. Consumed by [SessionMaintenanceService].
+/// Controls automatic session archival, count caps, and cron retention. Consumed by [SessionMaintenanceService].
 library;
 
 /// Maintenance execution mode.
@@ -36,9 +35,6 @@ class SessionMaintenanceConfig {
   /// Maximum number of active sessions. 0 = disabled.
   final int maxSessions;
 
-  /// Maximum total disk usage in MB. 0 = disabled.
-  final int maxDiskMb;
-
   /// Delete orphaned cron sessions older than this many hours. 0 = disabled.
   final int cronRetentionHours;
 
@@ -50,7 +46,6 @@ class SessionMaintenanceConfig {
     this.mode = MaintenanceMode.warn,
     this.pruneAfterDays = 30,
     this.maxSessions = 500,
-    this.maxDiskMb = 0,
     this.cronRetentionHours = 24,
     this.schedule = '0 3 * * *',
   });
@@ -65,16 +60,15 @@ class SessionMaintenanceConfig {
           mode == other.mode &&
           pruneAfterDays == other.pruneAfterDays &&
           maxSessions == other.maxSessions &&
-          maxDiskMb == other.maxDiskMb &&
           cronRetentionHours == other.cronRetentionHours &&
           schedule == other.schedule;
 
   @override
-  int get hashCode => Object.hash(mode, pruneAfterDays, maxSessions, maxDiskMb, cronRetentionHours, schedule);
+  int get hashCode => Object.hash(mode, pruneAfterDays, maxSessions, cronRetentionHours, schedule);
 
   @override
   String toString() =>
       'SessionMaintenanceConfig(mode: $mode, pruneAfterDays: $pruneAfterDays, '
-      'maxSessions: $maxSessions, maxDiskMb: $maxDiskMb, '
+      'maxSessions: $maxSessions, '
       'cronRetentionHours: $cronRetentionHours, schedule: $schedule)';
 }

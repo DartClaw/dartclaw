@@ -55,8 +55,6 @@ void main() {
         items: const [],
         layerCounts: layerCounts,
         failedLayers: failedLayers,
-        totalItems: items.length,
-        totalPages: 1,
         hasPreviousPage: false,
         hasNextPage: false,
       ),

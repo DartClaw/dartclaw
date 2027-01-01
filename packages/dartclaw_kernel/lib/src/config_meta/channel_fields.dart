@@ -49,7 +49,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.whatsapp.dmAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them.',
+    description: 'Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist', 'pairing'],
   ),
   'channels.whatsapp.group_access': FieldMeta(
@@ -57,7 +57,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.whatsapp.groupAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Which WhatsApp groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them.',
+    description: 'Which WhatsApp groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist'],
   ),
   'channels.whatsapp.require_mention': FieldMeta(
@@ -72,7 +72,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.signal.dmAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them.',
+    description: 'Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist', 'pairing'],
   ),
   'channels.signal.group_access': FieldMeta(
@@ -80,7 +80,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.signal.groupAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Which Signal groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them.',
+    description: 'Which Signal groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist'],
   ),
   'channels.signal.require_mention': FieldMeta(
@@ -143,7 +143,9 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.googleChat.botUser',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Chat user resource name of the bot, used to drop its own messages. Null disables self-filtering.',
+    description:
+        'Chat user resource name of the bot, used to recognize mentions in Space Events and drop its own messages. '
+        'Without it, a mention is answered from the webhook copy only.',
     nullable: true,
   ),
   'channels.google_chat.typing_indicator': FieldMeta(
@@ -162,7 +164,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.googleChat.dmAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them.',
+    description: 'Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist', 'pairing'],
   ),
   'channels.google_chat.dm_allowlist': FieldMeta(
@@ -179,7 +181,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.googleChat.groupAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Which Google Chat groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them.',
+    description: 'Which Google Chat groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist'],
   ),
   'channels.google_chat.group_allowlist': FieldMeta(
@@ -196,15 +198,17 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.googleChat.requireMention',
     type: ConfigFieldType.bool_,
     mutability: ConfigMutability.restart,
-    description: 'Only act on Google Chat group messages that name the bot. Off answers every message in the group.',
+    description:
+        'Only act on Google Chat group messages that name the bot or reply in a thread it takes part in. Off answers '
+        'every message in the group.',
   ),
   'channels.google_chat.quote_reply': FieldMeta(
     yamlPath: 'channels.google_chat.quote_reply',
     jsonKey: 'channels.googleChat.quoteReplyMode',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'How a reply attributes the inbound message: none, a text attribution line, or a native quoted bubble that needs user-level auth.',
-    allowedValues: ['disabled', 'sender', 'native'],
+    description: 'Whether a reply in a multi-user space starts by naming the sender it answers. Default disabled.',
+    allowedValues: ['disabled', 'sender'],
   ),
   'channels.google_chat.reactions_auth': FieldMeta(
     yamlPath: 'channels.google_chat.reactions_auth',
@@ -318,8 +322,8 @@ const Map<String, FieldMeta> _channelFields = {
     mutability: ConfigMutability.readonly,
     description:
         'Channel integrations keyed by channel name. The built-in channels are declared field by field; any other '
-        'map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an object-valued '
-        'field is written wholesale, so a settable container would carry the read-only Google Chat service account and '
+        'map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an entry '
+        'is written whole, so a settable container would carry the read-only Google Chat service account and '
         'audience claim past their own refusal. The individual channel fields keep their own tiers.',
     entry: OpaqueEntry(
       reason:
@@ -412,7 +416,10 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.whatsapp.responsePrefix',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Template prepended to the first outbound WhatsApp chunk. Understands the {model} and {agent.identity.name} placeholders.',
+    description:
+        'Line put above each WhatsApp reply, in WhatsApp markup, so readers can tell it from messages the account '
+        'owner writes. {agent.identity.name} stands for the instance name. Default *{agent.identity.name}*; empty '
+        'sends no prefix.',
   ),
   'channels.whatsapp.max_chunk_size': FieldMeta(
     yamlPath: 'channels.whatsapp.max_chunk_size',
@@ -523,15 +530,6 @@ const Map<String, FieldMeta> _channelFields = {
     description: 'Largest outbound Signal chunk in characters, multipart labels included. A longer reply is split. Default 4000.',
     min: 1,
   ),
-  'channels.signal.response_prefix': FieldMeta(
-    yamlPath: 'channels.signal.response_prefix',
-    jsonKey: 'channels.signal.responsePrefix',
-    type: ConfigFieldType.string,
-    mutability: ConfigMutability.restart,
-    description:
-        'Accepted and discarded — Signal applies no outbound prefix. Registered because the shared channel parser '
-        'reads the key for every channel, so a config carrying it must still load.',
-  ),
 
   // --- Channels — Slack ---
   'channels.slack.enabled': FieldMeta(
@@ -587,7 +585,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.slack.dmAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Who may open a one-to-one Slack conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them.',
+    description: 'Who may open a one-to-one Slack conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist', 'pairing'],
   ),
   'channels.slack.dm_allowlist': FieldMeta(
@@ -604,7 +602,7 @@ const Map<String, FieldMeta> _channelFields = {
     jsonKey: 'channels.slack.groupAccess',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'Which Slack channels may reach the agent: allowlist checks the listed channels, open accepts any, disabled ignores them.',
+    description: 'Which Slack channels may reach the agent: allowlist checks the listed channels, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row.',
     allowedValues: ['open', 'disabled', 'allowlist'],
   ),
   'channels.slack.group_allowlist': FieldMeta(
@@ -669,34 +667,5 @@ const Map<String, FieldMeta> _channelFields = {
     ),
     mutability: ConfigMutability.restart,
     description: 'Channels to import, as IDs or maps with an id and optional domains. The bot must be a member.',
-  ),
-
-  // --- Google Chat: the shared channel keys it parses and discards ---
-  // The one reader in `CommonChannelFields` runs for every channel, so these
-  // load and warn on a bad value while changing nothing Google Chat does.
-  'channels.google_chat.max_chunk_size': FieldMeta(
-    yamlPath: 'channels.google_chat.max_chunk_size',
-    jsonKey: 'channels.googleChat.maxChunkSize',
-    type: ConfigFieldType.int_,
-    mutability: ConfigMutability.restart,
-    description:
-        'Accepted and discarded — outbound Google Chat chunking is pinned at 4000 characters. A non-positive value '
-        'is still reported at load.',
-    min: 1,
-  ),
-  'channels.google_chat.mention_patterns': FieldMeta(
-    yamlPath: 'channels.google_chat.mention_patterns',
-    jsonKey: 'channels.googleChat.mentionPatterns',
-    type: ConfigFieldType.stringList,
-    mutability: ConfigMutability.restart,
-    description:
-        'Accepted and discarded — Google Chat recognizes a mention from the platform annotation, not from a regex.',
-  ),
-  'channels.google_chat.response_prefix': FieldMeta(
-    yamlPath: 'channels.google_chat.response_prefix',
-    jsonKey: 'channels.googleChat.responsePrefix',
-    type: ConfigFieldType.string,
-    mutability: ConfigMutability.restart,
-    description: 'Accepted and discarded — Google Chat applies no outbound prefix.',
   ),
 };

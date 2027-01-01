@@ -120,7 +120,7 @@ class WorkflowsPage extends DashboardPage {
       return Response.notFound('Workflow run not found: $runId', headers: htmlHeaders);
     }
 
-    final runView = _runView(run, await taskService.list(), logParseFailure: true);
+    final runView = _runView(run, await taskService.listByWorkflowRunIds([run.id]), logParseFailure: true);
     final pendingApprovalStepId = run.contextJson['_approval.pending.stepId'] as String?;
     final contextEntries = formatContextForDisplay(run.contextJson);
 
@@ -168,7 +168,7 @@ class WorkflowsPage extends DashboardPage {
     final run = await workflowService.get(runId);
     if (run == null) return Response.notFound('Workflow run not found: $runId', headers: htmlHeaders);
 
-    final allTasks = await taskService.list();
+    final allTasks = await taskService.listByWorkflowRunIds([run.id]);
     final runView = _runView(run, allTasks);
     final definition = runView.definition;
     if (definition == null || stepIndex >= definition.steps.length) {
@@ -211,7 +211,7 @@ class WorkflowsPage extends DashboardPage {
       if (logParseFailure) _log.warning('Failed to parse definitionJson for run ${run.id}: $error');
     }
     final tasksByStep = <int, Task>{
-      for (final task in tasks.where((task) => task.workflowRunId == run.id))
+      for (final task in tasks)
         if (task.stepIndex != null) task.stepIndex!: task,
     };
     return (
@@ -259,8 +259,8 @@ class WorkflowsPage extends DashboardPage {
     }
 
     // Find the child task for this step.
-    final allTasks = await taskService.list();
-    final task = allTasks.where((t) => t.workflowRunId == runId && t.stepIndex == stepIndex).firstOrNull;
+    final allTasks = await taskService.listByWorkflowRunIds([run.id]);
+    final task = allTasks.where((t) => t.stepIndex == stepIndex).firstOrNull;
 
     // Load session messages.
     String? messagesHtml;

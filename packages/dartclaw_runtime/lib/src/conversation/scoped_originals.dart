@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show max, min;
 
 import 'package:crypto/crypto.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -99,6 +100,33 @@ Future<ScopedOriginals> readScopedCompletionRange(
   bool recent = false,
   bool Function()? stillReading,
 }) async {
+  if (messages.conversations case final store?) {
+    if (stillReading?.call() == false) throw StateError('Completion scan stopped');
+    final count = recent ? findingsNewExchangeLimit + findingsEarlierExchangeLimit : findingsNewExchangeLimit + 1;
+    final selected = await store.completedOriginals(
+      sessionId,
+      state.lifetime,
+      channelScope ?? 'personal',
+      after: after,
+      through: through,
+      recent: recent,
+      count: count + 1,
+      context: findingsEarlierExchangeLimit + 1,
+    );
+    final exchanges = _scopedExchanges(
+      selected.where((message) => state.includesMessage(message.id)).toList(),
+      channelScope,
+    );
+    final offset = exchanges.indexWhere((exchange) => exchange.position > after);
+    final start = offset < 0 ? exchanges.length : offset;
+    final first = max(0, recent ? exchanges.length - count : start - findingsEarlierExchangeLimit);
+    final last = recent ? exchanges.length : min(exchanges.length, start + count);
+    return (
+      exchanges: exchanges.sublist(first, last),
+      completeBefore: first == 0,
+      completeAfter: last == exchanges.length,
+    );
+  }
   final fresh = <Message>[];
   final earlier = <Message>[];
   var completeBefore = true;

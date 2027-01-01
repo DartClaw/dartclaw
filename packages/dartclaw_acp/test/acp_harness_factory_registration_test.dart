@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dartclaw_acp/dartclaw_acp.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import 'support/load_config.dart';
@@ -49,7 +50,7 @@ void main() {
 
       factory.registerAcpAgent(
         'goose-direct',
-        const AcpAgentConfig(binary: 'goose', args: ['acp'], containerIsolationRequired: false),
+        const AcpAgentConfig(binary: 'goose', args: ['acp']),
         reverseCallAudit: audit,
       );
 
@@ -98,7 +99,7 @@ void main() {
           sections: {
             'acp': {
               'agents': {
-                'claude': {'binary': Platform.resolvedExecutable, 'topology': 'direct'},
+                'claude': {'binary': Platform.resolvedExecutable, 'runs_unguarded_on_host': true},
               },
             },
           },
@@ -117,69 +118,32 @@ void main() {
       );
     });
 
-    test('registrar refuses a guarded profile requiring withdrawn terminal capability', () async {
+    test('only supported agents whose binary answers are registered, and the rest do not stop them', () async {
       final config = loadYaml('''
 harness:
   acp:
     agents:
-      goose:
-        binary: goose
-        args: ["acp", "--with-builtin", "developer"]
-        topology: direct
-        model_provider: anthropic
-        verification: a0_1_goose_direct
-        requires_guard_mediation: true
-        required_builtins: ["developer"]
+      goose: {binary: "${Platform.resolvedExecutable}", runs_unguarded_on_host: true}
+      vibe: {binary: /nonexistent/vibe-acp, runs_unguarded_on_host: true}
+      other: {binary: "${Platform.resolvedExecutable}", runs_unguarded_on_host: true}
 ''');
-
-      await expectLater(
-        const AcpHarnessRegistrar().activate(config, HarnessFactory()),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'message',
-            contains('guarded goose requires advertised terminal capability'),
-          ),
-        ),
-      );
-      expect(
-        const AcpTargetValidator().validateConfig(
-          'vibe',
-          const AcpAgentConfig(
-            binary: 'vibe-acp',
-            topology: AcpAgentTopology.direct,
-            modelProvider: 'mistral',
-            verification: 'vibe_acp_direct_probe',
-            requiresGuardMediation: true,
-          ),
-          advertisedCapabilities: {'fs'},
-        ),
-        isEmpty,
-      );
-    });
-
-    test('container-required ACP agents fail closed without a container manager', () {
+      final records = <LogRecord>[];
+      final subscription = Logger('AcpHarnessRegistrar').onRecord.listen(records.add);
+      addTearDown(subscription.cancel);
       final factory = HarnessFactory();
-      factory.registerAcpAgent('goose-relay', const AcpAgentConfig(binary: 'goose', containerIsolationRequired: true));
 
-      expect(
-        () => factory.create('goose-relay', const HarnessFactoryConfig(cwd: '/tmp/workspace')),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'message',
-            contains('requires container isolation but no container manager is wired'),
-          ),
-        ),
-      );
+      await const AcpHarnessRegistrar().activate(config, factory);
+
+      expect(['goose', 'vibe', 'other'].where(factory.supports), ['goose']);
+      expect(records.map((record) => record.message), [
+        allOf(contains('"vibe"'), contains('/nonexistent/vibe-acp')),
+        allOf(contains('"other"'), contains('goose and vibe')),
+      ]);
     });
 
     test('ACP agents refuse a supplied container manager instead of discarding it', () {
       final factory = HarnessFactory();
-      factory.registerAcpAgent(
-        'goose-direct',
-        const AcpAgentConfig(binary: 'goose', args: ['acp'], topology: AcpAgentTopology.direct),
-      );
+      factory.registerAcpAgent('goose-direct', const AcpAgentConfig(binary: 'goose', args: ['acp']));
 
       expect(
         () => factory.create(

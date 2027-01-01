@@ -22,6 +22,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+import 'package:uuid/uuid.dart';
 
 import '../runtime/channel_wiring_test_support.dart';
 
@@ -98,7 +99,7 @@ class PublicationHandoffHarness extends RecordingChannelTurnManager {
 }
 
 final class ThreadPublicationFixture {
-  new(this.type, this.graph, {PublicationGraphStore? transactions, this.slackDm = false})
+  new(this.type, this.graph, {PublicationGraphStore? transactions, this.slackDm = false, this.preparedBackend})
     : transactions = transactions ?? _MemoryPublicationTransactions(graph),
       directory = Directory.systemTemp.createTempSync('thread-publication-') {
     addTearDown(() async {
@@ -108,6 +109,7 @@ final class ThreadPublicationFixture {
   }
 
   final ChannelType type;
+  final PostgresBackend? preparedBackend;
   final Directory directory;
   TemporalKnowledgeGraphService graph;
   PublicationGraphStore transactions;
@@ -187,6 +189,7 @@ final class ThreadPublicationFixture {
     );
     final wired = await wireTestChannels(
       config,
+      preparedBackend: preparedBackend,
       runtimeCwd: directory.path,
       eventBus: events,
       turnManagerGetter: () => harness,
@@ -273,7 +276,11 @@ final class ThreadPublicationFixture {
     final origin = channels.findingsProvenance(selected, sender)!;
     final scope = channels.currentReplayScope(origin);
     expect(scope, isNotNull);
-    final original = await storage.messages.insertMessage(
+    final requestId = const Uuid().v4();
+    final original = await storage.messages.insertMessageWithIdentity(
+      messageId: requestId,
+      createdAt: DateTime.timestamp(),
+      admission: (turnId: 'published-$requestId', submissionId: requestId, revisionId: requestId, intent: 'message'),
       sessionId: selected.id,
       role: 'user',
       content: text,

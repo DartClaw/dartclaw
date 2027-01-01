@@ -181,6 +181,7 @@ void _evidenceCases(Directory Function() workspace, TemporalKnowledgeGraphServic
         'url': evidenceFixtureUrl('eng'),
         'author': 'kim',
         'provenance': 'third-party',
+        'sourceTime': '2026-11-01T00:00:00.000Z',
       });
       expect(refs(result).singleWhere((ref) => ref['layer'] == 'evidence'), evidence.sourceRef.toJson());
       expect(linked, unorderedEquals([CitationLayer.wiki, CitationLayer.kg]));

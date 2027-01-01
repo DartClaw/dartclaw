@@ -105,6 +105,12 @@ void main() {
 
     expect(response.statusCode, 200);
     expect(harness.turns.single.message.text, 'hi');
+    expect(harness.turns.single.message.metadata['eventId'], 'Ev1700000000.000100');
+    final socket = await SlackHarness.start();
+    addTearDown(socket.close);
+    await socket.deliver([event]);
+    expect(socket.turns.single.message.metadata['eventId'], harness.turns.single.message.metadata['eventId']);
+    expect(socket.turns.single.message.threadId, harness.turns.single.message.threadId);
     expect(harness.server.attemptCount, 0);
   });
 

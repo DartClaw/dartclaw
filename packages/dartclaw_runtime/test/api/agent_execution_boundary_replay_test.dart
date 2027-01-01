@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
@@ -16,21 +15,13 @@ import '../alerts/alert_test_support.dart';
 void main() {
   late EventBus eventBus;
   late TaskService tasks;
-  late ThreadBindingStore threadBindingStore;
-  late ThreadBindingLifecycleManager lifecycleManager;
   late AlertRouter alertRouter;
   late FakeAlertDeliveryAdapter adapter;
   late Handler handler;
-  late Directory tempDir;
 
   setUp(() async {
     eventBus = EventBus();
     tasks = TaskService(InMemoryTaskRepository(), eventBus: eventBus);
-    tempDir = Directory.systemTemp.createTempSync('agent_execution_boundary_replay_test_');
-    threadBindingStore = ThreadBindingStore(File('${tempDir.path}/thread-bindings.json'));
-    await threadBindingStore.load();
-    lifecycleManager = ThreadBindingLifecycleManager(store: threadBindingStore, eventBus: eventBus);
-    lifecycleManager.start();
     adapter = FakeAlertDeliveryAdapter();
     alertRouter = AlertRouter(
       bus: eventBus,
@@ -51,12 +42,8 @@ void main() {
 
   tearDown(() async {
     await alertRouter.cancel();
-    await lifecycleManager.dispose();
     await eventBus.dispose();
     await tasks.dispose();
-    if (tempDir.existsSync()) {
-      tempDir.deleteSync(recursive: true);
-    }
   });
 
   Future<Map<String, dynamic>> nextFrame(StreamIterator<String> iterator) async {
@@ -66,7 +53,7 @@ void main() {
     return jsonDecode(dataLine.substring('data: '.length)) as Map<String, dynamic>;
   }
 
-  test('replay across AlertRouter, ThreadBindingLifecycleManager, and TaskSseRoutes stays stable', () async {
+  test('replay across AlertRouter and TaskSseRoutes stays stable', () async {
     final task = await tasks.create(
       id: 'task-1',
       title: 'Replay task',
@@ -77,15 +64,6 @@ void main() {
       now: DateTime.parse('2026-03-10T10:00:00Z'),
     );
     await tasks.transition(task.id, TaskStatus.running, now: DateTime.parse('2026-03-10T10:01:00Z'));
-    await threadBindingStore.create(
-      ThreadBinding.task(
-        channelType: 'googlechat',
-        threadId: 'spaces/AAA/threads/BBB',
-        taskId: task.id,
-        createdAt: DateTime.parse('2026-03-10T10:00:00Z'),
-        lastActivity: DateTime.parse('2026-03-10T10:01:00Z'),
-      ),
-    );
 
     final response = await handler(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
     final iterator = StreamIterator(response.read().transform(utf8.decoder));
@@ -94,13 +72,11 @@ void main() {
 
     await tasks.transition(task.id, TaskStatus.failed, now: DateTime.parse('2026-03-10T10:02:00Z'));
     final ssePayload = await nextFrame(iterator);
-    await lifecycleManager.dispose();
 
     final replay = <String, dynamic>{
       'alerts': adapter.delivered
           .map((entry) => {'channel': entry.$1.channel, 'recipient': entry.$1.recipient, 'text': entry.$2.text})
           .toList(growable: false),
-      'bindingRemoved': threadBindingStore.lookupByThread('googlechat', 'spaces/AAA/threads/BBB') == null,
       'taskSsePayload': ssePayload,
     };
 
@@ -108,7 +84,6 @@ void main() {
       jsonEncode(replay),
       equals(
         '{"alerts":[{"channel":"signal","recipient":"+2000","text":"[WARNING] Task Failure: Task task-1 failed (trigger: system)"}],'
-        '"bindingRemoved":true,'
         '"taskSsePayload":{"type":"task_status_changed","taskId":"task-1","oldStatus":"running","newStatus":"failed","trigger":"system","timestamp":"2026-03-10T10:02:00.000Z","waitingCount":0}}',
       ),
     );

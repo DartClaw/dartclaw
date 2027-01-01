@@ -128,11 +128,18 @@ class GitHubWebhookHandler {
       );
     }
 
+    final claims = workflows.webhookAdmissions;
+    if (claims != null) {
+      if (await WebhookDeliveryStore.runFor(claims, deliveryId) case final String receipt) {
+        return jsonResponse(200, {'ok': true, 'deduped': true, 'runId': receipt});
+      }
+    }
     if (await _isDuplicate(trigger.workflow, prNumber, projectId: projectId, repoSlug: repoSlug)) {
       return jsonResponse(200, {'ok': true, 'deduped': true});
     }
 
-    final store = deliveryStore;
+    final store = claims == null ? deliveryStore : null;
+    PostgresInterlock.current?.checkAdmission();
     final reservation = store?.reservePending(deliveryId);
     if (store != null && reservation == WebhookDeliveryReservation.duplicate) {
       _log.fine('GitHub webhook delivery $deliveryId already processed or pending — ignoring replay');
@@ -147,6 +154,7 @@ class GitHubWebhookHandler {
           repoSlug: repoSlug,
           includeTerminal: true,
         )) {
+      PostgresInterlock.current?.checkAdmission();
       _markProcessedBestEffort(store, deliveryId);
       return jsonResponse(200, {'ok': true, 'deduped': true});
     }
@@ -166,14 +174,19 @@ class GitHubWebhookHandler {
 
     final WorkflowRun run;
     try {
+      PostgresInterlock.current?.checkAdmission();
       run = await workflows.start(
         definition,
         variables,
         projectId: projectId,
-        origin: const RunOrigin(surface: 'github', starter: 'github'),
+        origin: RunOrigin(surface: 'github', starter: 'github', requestId: claims == null ? null : deliveryId),
       );
+    } on RepeatedIngress {
+      final original = await WebhookDeliveryStore.runFor(claims!, deliveryId);
+      return jsonResponse(200, {'ok': true, 'deduped': true, 'runId': original});
     } catch (error) {
       if (reservation != null && reservation != WebhookDeliveryReservation.duplicate) {
+        PostgresInterlock.current?.checkAdmission();
         store?.releasePending(deliveryId);
       }
       final refusal = switch (error) {
@@ -187,6 +200,7 @@ class GitHubWebhookHandler {
       return errorResponse(status, code, message);
     }
 
+    PostgresInterlock.current?.checkAdmission();
     store?.commitProcessed(deliveryId);
     return jsonResponse(200, {'ok': true, 'runId': run.id});
   }
@@ -219,13 +233,11 @@ class GitHubWebhookHandler {
     bool includeTerminal = false,
   }) async {
     final runs = await workflows.list(definitionName: workflowName);
-    return runs.any((run) {
-      if ((!includeTerminal && run.status.terminal) || run.variablesJson['PR_NUMBER'] != prNumber) return false;
-      if (projectId != null) {
-        return run.variablesJson['PROJECT'] == projectId;
-      }
-      return run.variablesJson['REPO'] == repoSlug;
-    });
+    return runs.any(
+      (run) =>
+          (includeTerminal || !run.status.terminal) &&
+          WebhookDeliveryStore.sameReview(run.variablesJson, prNumber, projectId: projectId, repo: repoSlug),
+    );
   }
 
   Future<String?> _resolveProjectId(String repoSlug) async {

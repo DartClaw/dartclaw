@@ -53,6 +53,20 @@ void main() {
   test('reconnecting the same chat ignores status from its former connection', () async {
     await expectNodeHarness(_harness + _reconnect, [(await chat).absolute.uri.toString()]);
   });
+
+  test('a failing HTMX poll keeps one toast until it answers, and a user request toasts every time', () async {
+    await expectNodeHarness(_harness + _htmxPoll, [
+      (await chat).absolute.uri.toString(),
+      (await shell).absolute.uri.toString(),
+    ]);
+  });
+
+  test('a sixth toast evicts the oldest passing one and leaves outage notices', () async {
+    await expectNodeHarness(_harness + _toastOverflow, [
+      (await chat).absolute.uri.toString(),
+      (await controllerAsset('shared.js')).absolute.uri.toString(),
+    ]);
+  });
 }
 
 const _harness = r'''
@@ -82,7 +96,9 @@ class Element extends EventTarget {
   }
 
   setAttribute() {}
-  querySelector() { return null; }
+  querySelector(selector) {
+    return selector === '.toast-dismiss' ? this.dismissButton ??= new Element() : null;
+  }
   querySelectorAll() { return []; }
 }
 
@@ -113,6 +129,12 @@ async function advance(milliseconds) {
 
 const chatWarning = 'Turn status updates are unavailable';
 const attentionWarning = 'Attention updates are unavailable';
+async function dismissToasts() {
+  for (const toast of [...document.getElementById('toast-container').children]) {
+    toast.querySelector('.toast-dismiss').dispatchEvent(new Event('click'));
+  }
+  await settle();
+}
 function warnings() {
   const toasts = document.getElementById('toast-container')?.children ?? [];
   return toasts.map((toast) => toast.innerHTML.replace(/<[^>]+>/g, ''));
@@ -143,7 +165,7 @@ globalThis.fetch = async (url) => {
     return attentionAvailable ? ok({ items: [] }) : unavailable();
   }
   if (url === '/api/sessions/session-1/attachments/limits') return ok({ max_attachment_bytes: 1024 });
-  if (url === '/api/sessions/session-1/conversation-state') return ok({ revision: 1 });
+  if (url === '/api/sessions/session-1/conversation-state?view=current') return ok({ revision: 1 });
   throw new Error('Unexpected fetch ' + url);
 };
 
@@ -176,8 +198,11 @@ assert.deepEqual(warnings(), [chatWarning], 'a repeated failure should leave exa
 
 await advance(2000);
 assert.deepEqual(warnings(), [chatWarning], 'the warning should outlast regular toasts');
+await dismissToasts();
+await advance(2500);
+assert.deepEqual(warnings(), [], 'a dismissed warning should stay away while the same outage lasts');
 turnStatus = healthyTurn;
-await advance(500);
+await advance(2500);
 assert.deepEqual(warnings(), [], 'a recovered poll should dismiss its warning');
 assert.equal(stopButton.disabled, false, 'recovered status should make the active turn stoppable');
 
@@ -318,4 +343,87 @@ await settle();
 assert.deepEqual(warnings(), [chatWarning], 'the former connection should leave the warning visible');
 assert.equal(stopButton.disabled, true, 'the former connection should leave Stop disabled');
 chat.disconnect();
+''';
+
+const _htmxPoll = r'''
+chat.disconnect();
+globalThis.window.matchMedia = () => new EventTarget();
+document.querySelectorAll = () => [];
+const { default: ShellController } = await import(process.argv[2]);
+const shell = new ShellController();
+shell.initializeShellUi = () => {};
+shell.connect();
+
+const pollElement = () => ({ isConnected: true });
+const context = (sourceElement, action, type, status) => ({
+  sourceElement,
+  sourceEvent: { type },
+  request: { action },
+  ...(status ? { response: { status, headers: new Headers(), raw: { statusText: status === 503 ? 'Down' : 'OK' } } } : {}),
+});
+const emit = async (target, name, detail) => {
+  target.dispatchEvent(new CustomEvent(name, { detail }));
+  await settle();
+};
+// HTMX reports the response first and its error status second.
+async function respond(source, action, status, type = 'every') {
+  const ctx = context(source, action, type, status);
+  await emit(document, 'htmx:after:request', { ctx });
+  if (status >= 400) await emit(document, 'htmx:response:error', { ctx });
+}
+const dropConnection = (source, action, type = 'every') =>
+  emit(body, 'htmx:error', { ctx: context(source, action, type), error: new Error('Unreachable') });
+
+const audit = pollElement();
+const health = pollElement();
+await respond(audit, '/health-dashboard/audit?page=2', 503);
+await respond(audit, '/health-dashboard/audit?page=2', 503);
+await dropConnection(audit, '/health-dashboard/audit?page=2');
+assert.deepEqual(warnings(), ['Down'], 'one source must keep one toast however its polls fail');
+await advance(4000);
+assert.deepEqual(warnings(), ['Down'], 'the toast must outlast the ordinary duration');
+
+await dropConnection(health, '/health-dashboard', 'refresh');
+await dropConnection(health, '/health-dashboard', 'refresh');
+assert.deepEqual(warnings(), ['Down', 'Unreachable'], 'a second source needs a toast of its own');
+
+await dismissToasts();
+await dropConnection(health, '/health-dashboard', 'refresh');
+assert.deepEqual(warnings(), [], 'a dismissed poll toast must stay away while its outage lasts');
+await respond(health, '/health-dashboard', 200, 'refresh');
+await dropConnection(health, '/health-dashboard', 'refresh');
+
+await respond(audit, '/health-dashboard/audit', 200);
+assert.deepEqual(warnings(), ['Unreachable'], 'recovery must clear only the recovered source');
+await respond(audit, '/health-dashboard/audit', 503);
+assert.deepEqual(warnings(), ['Unreachable', 'Down'], 'a new outage must be reported again');
+
+// Navigating away removes the panels, so nothing is left to recover them.
+audit.isConnected = false;
+health.isConnected = false;
+await emit(body, 'htmx:after:swap', { ctx: {} });
+assert.deepEqual(warnings(), [], 'leaving the page must clear its poll toasts');
+await respond(audit, '/health-dashboard/audit', 503);
+assert.deepEqual(warnings(), [], 'a poll that outlived its panel must not raise a toast');
+
+const button = pollElement();
+await respond(button, '/projects', 503, 'click');
+await respond(button, '/projects', 503, 'click');
+assert.deepEqual(warnings(), ['Down', 'Down'], 'each failed user request needs its own toast');
+await advance(4000);
+assert.deepEqual(warnings(), [], 'a user request toast must still expire');
+shell.disconnect();
+''';
+
+const _toastOverflow = r'''
+chat.disconnect();
+const { showToast } = await import(process.argv[2]);
+showToast('error', 'outage', { sourceRef: 'poll', persistent: true });
+for (let index = 1; index <= 5; index++) showToast('info', 'toast ' + index);
+await settle();
+assert.deepEqual(warnings(), ['outage', 'toast 2', 'toast 3', 'toast 4', 'toast 5']);
+const outages = ['outage', 'outage 2', 'outage 3', 'outage 4', 'outage 5', 'outage 6'];
+for (const name of outages.slice(1)) showToast('error', name, { sourceRef: name, persistent: true });
+await settle();
+assert.deepEqual(warnings(), outages, 'outage notices must all stay, even past the limit');
 ''';

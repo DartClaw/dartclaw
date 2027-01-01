@@ -178,7 +178,7 @@ void main() {
         await fixture.task('task-$index', TaskStatus.accepted, _ago(Duration(minutes: index * 10)));
       }
       for (var index = 1; index <= 520; index++) {
-        await fixture.promptJobRuns.insert(
+        await fixture.promptJobRuns.store(
           PromptJobRun(
             id: 'fire-${index.toString().padLeft(3, '0')}',
             jobId: 'heartbeat',
@@ -269,7 +269,7 @@ void main() {
         ('fire-cut-off', PromptJobRunStatus.failed, null),
       ]) {
         final started = _ago(const Duration(minutes: 30));
-        await fixture.promptJobRuns.insert(
+        await fixture.promptJobRuns.store(
           PromptJobRun(
             id: id,
             jobId: 'heartbeat',
@@ -319,6 +319,26 @@ void main() {
       },
     );
 
+    test('a scheduled run opens the conversation that holds its result and says when nobody received it', () async {
+      for (final (id, sessionId, undelivered) in [('heard', 'cron-1', false), ('unheard', 'cron/2', true)]) {
+        await fixture.promptJobRuns.store(
+          PromptJobRun(
+            id: id,
+            jobId: 'digest',
+            startedAt: _now,
+            status: PromptJobRunStatus.completed,
+            sessionId: sessionId,
+            undelivered: undelivered,
+          ),
+        );
+      }
+      final page = await RunsListQuery(promptJobRuns: fixture.promptJobRuns).page(background: true);
+      expect(page.rows.map((row) => (row.href, row.undelivered)), [
+        ('/sessions/cron%2F2', true),
+        ('/sessions/cron-1', false),
+      ]);
+    });
+
     test('an absent service contributes no rows and no error', () async {
       final nothing = await RunsListQuery().page(background: true);
       expect(nothing.rows, isEmpty);
@@ -329,7 +349,7 @@ void main() {
       expect(_ids(runsOnly), ['run-only']);
       expect(runsOnly.hasAnyRecord, isTrue);
 
-      await fixture.promptJobRuns.insert(
+      await fixture.promptJobRuns.store(
         PromptJobRun(id: 'fire', jobId: 'heartbeat', startedAt: _now, status: PromptJobRunStatus.running),
       );
       final promptOnly = await RunsListQuery(promptJobRuns: fixture.promptJobRuns).page();

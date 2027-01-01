@@ -167,12 +167,14 @@ final class PostgresProvisioner {
   /// with [storedRuntimeDsn], its previously stored URL, unless
   /// [resetPassword] explicitly gives it a new one. An existing role with elevated attributes, or a database or schema
   /// owned by another role, is refused rather than adopted. Objects created by
-  /// a run that then fails are dropped again.
+  /// a run that then fails are dropped again. With [requireFresh], either an existing role or database
+  /// refuses before administrator writes, including a password reset for a prior installation.
   static Future<PostgresProvisioning> provision(
     PostgresAdminConnection admin, {
     String name = defaultName,
     String? storedRuntimeDsn,
     bool resetPassword = false,
+    bool requireFresh = false,
     Random? random,
   }) async {
     if (!_namePattern.hasMatch(name)) {
@@ -201,6 +203,13 @@ final class PostgresProvisioner {
         {'n': name},
       );
 
+      if (requireFresh && (role != null || database != null)) {
+        throw _refusal(
+          admin,
+          'Role or database "$name" already exists. Preserve it and provision separate fresh stores, '
+          'or restore matching protected files and database.',
+        );
+      }
       final reusePassword = role != null && !resetPassword;
       final String runtimeDsn;
       if (role != null) {

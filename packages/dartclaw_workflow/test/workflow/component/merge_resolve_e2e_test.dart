@@ -34,7 +34,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitPromotionConflict,
         WorkflowGitPromotionSuccess,
         WorkflowRun,
-        WorkflowSerializationEnactedEvent,
         WorkflowStep;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -351,7 +350,7 @@ void main() {
     // ---------------------------------------------------------------------------
 
     group('P3 — retry then serialize-remaining then success [$provider]', () {
-      test('two failed artifacts, one serialization event, workflow succeeds', () async {
+      test('two failed artifacts, one serial retry, workflow succeeds', () async {
         final def = _makeDefinition(
           escalation: 'serialize-remaining',
           maxAttempts: 2,
@@ -369,9 +368,6 @@ void main() {
           },
           variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
         );
-
-        final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-        final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
         String? conflictingStoryTaskId;
         final s02PromoteCount = <int>[0];
@@ -431,17 +427,12 @@ void main() {
 
         await executor.execute(run, def, ctx);
         await sub.cancel();
-        await eventSub.cancel();
 
         final finalRun = await h.repository.getById(run.id);
         expect(finalRun?.status, equals(WorkflowRunStatus.completed));
 
-        // Exactly one serialization event.
-        expect(serializationEvents, hasLength(1));
-        final evt = serializationEvents.first;
-        expect(evt.runId, run.id);
-        expect(evt.foreachStepId, isNotEmpty);
-        expect(evt.failedAttemptNumber, equals(2));
+        expect(await h.serializeState(run.id), containsPair('failedAttemptNumber', 2));
+        expect(s02PromoteCount.single, 2, reason: 'one parallel promotion and one serial retry');
         // Two failed artifacts for the conflicting story.
         if (conflictingStoryTaskId != null) {
           final artifacts = await _readArtifacts(h, conflictingStoryTaskId!);
@@ -459,7 +450,7 @@ void main() {
     // ---------------------------------------------------------------------------
 
     group('P4 — retry then fail [$provider]', () {
-      test('workflow fails; two artifacts with distinct error_messages; no serialization event', () async {
+      test('workflow fails; two artifacts with distinct error_messages; no serialize transition', () async {
         final def = _makeDefinition(escalation: 'fail', maxAttempts: 2, provider: provider);
         final run = _makeRun(def, id: 'p4-$provider');
         await h.repository.insert(run);
@@ -471,9 +462,6 @@ void main() {
           },
           variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
         );
-
-        final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-        final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
         String? storyTaskId;
         int mrAttemptCount = 0;
@@ -514,12 +502,11 @@ void main() {
 
         await executor.execute(run, def, ctx);
         await sub.cancel();
-        await eventSub.cancel();
 
         final finalRun = await h.repository.getById(run.id);
         expect(finalRun?.status, equals(WorkflowRunStatus.failed));
 
-        expect(serializationEvents, isEmpty, reason: 'escalation:fail must not emit serialization event');
+        expect(await h.serializeState(run.id), isNull, reason: 'escalation:fail must not serialize');
 
         final artifacts = await _readArtifacts(h, storyTaskId!);
         expect(artifacts, hasLength(2));

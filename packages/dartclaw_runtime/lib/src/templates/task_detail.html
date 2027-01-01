@@ -19,10 +19,6 @@
             <span class="provider-badge" tl:classappend="'provider-badge-' + ${provider}"
                   tl:text="${providerLabel}">Claude</span>
           </div>
-          <div tl:if="${goalTitle}" class="task-meta-item">
-            <span class="task-meta-label">Goal</span>
-            <span tl:text="${goalTitle}">Goal title</span>
-          </div>
           <div class="task-meta-item">
             <span class="task-meta-label">Created by</span>
             <span tl:classappend="${createdByAbsent} ? 'value-absent' : ''" tl:text="${createdByDisplay}">agent</span>
@@ -55,15 +51,6 @@
         <div tl:if="${showPushBackWarning}" class="task-meta-warning">
           This task has been pushed back multiple times. Consider revising the description or rejecting it.
         </div>
-        <div tl:if="${hasBindings}" class="task-meta-description">
-          <span class="task-meta-label">Bound Channels</span>
-          <div class="task-binding-list">
-            <div tl:each="binding : ${bindings}" class="task-binding-item">
-              <span class="task-binding-type" tl:text="${binding.channelLabel}">Google Chat</span>
-              <code class="task-binding-thread" tl:text="${binding.threadId}">spaces/.../threads/...</code>
-            </div>
-          </div>
-        </div>
       </div>
 
       <section tl:if="${hasExecutionSurfaceHold}" class="card panel-warning msg-content">
@@ -79,10 +66,10 @@
 
       <div tl:if="${hasTimeline}" tl:utext="${timelineHtml}">timeline</div>
 
-      <div tl:if="${isDraft}" class="task-status-bar">
-        <form method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content" hx-swap="outerHTML"
+      <div tl:if="${showStartBar}" class="task-status-bar">
+        <form tl:if="${startLabel}" method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content" hx-swap="outerHTML"
               tl:attr="action=${startAction},hx-post=${startAction}">
-          <button type="submit" class="btn btn-primary">Start Task</button>
+          <button type="submit" class="btn btn-primary" tl:text="${startLabel}">Start Task</button>
         </form>
         <form tl:if="${isCancellable}" method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content"
               hx-swap="outerHTML" tl:attr="action=${cancelAction},hx-post=${cancelAction}">
@@ -195,13 +182,6 @@
       </div>
 
       <div tl:unless="${isReview}">
-        <div tl:if="${isInterrupted}" class="task-status-bar task-status-running">
-          <tl:block tl:utext="${statusBadgeHtml}">badge</tl:block>
-          <form tl:if="${isCancellable}" method="post" hx-post="" hx-target="#tasks-content" hx-select="#tasks-content"
-                hx-swap="outerHTML" tl:attr="action=${cancelAction},hx-post=${cancelAction}">
-            <button type="submit" class="btn btn-ghost">Cancel Task</button>
-          </form>
-        </div>
         <div tl:if="${isRunning}" class="task-status-bar task-status-running">
           <tl:block tl:utext="${statusBadgeHtml}">badge</tl:block>
           <span class="task-elapsed" tl:attr="data-started-at=${startedAtIso}">--:--</span>

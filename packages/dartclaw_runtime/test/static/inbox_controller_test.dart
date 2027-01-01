@@ -77,7 +77,6 @@ const initCustomSelects = () => {};
 const isAtBottom = () => false;
 const queueToast = () => {};
 const readHtmxErrorMessage = () => '';
-const reconcileRestartBanner = () => {};
 const renderMarkdown = () => {};
 const scrollToBottom = () => {};
 const showToast = () => {};
@@ -120,12 +119,16 @@ assert(controller.elapsedLabel(new Date(now - 3734 * 1000).toISOString()) === '1
 
 // View state is per device. A value the menu cannot produce falls back rather
 // than filtering the rail down to nothing the user can undo.
-globalThis.storage.set('dartclaw-inbox-view', '{"filter":"bogus","group":"project","scope":"p1"}');
+globalThis.storage.set('dartclaw-inbox-view', '{"filter":"bogus","group":"status","scope":"p1"}');
 let view = controller.loadInboxView();
 assert(view.filter === 'all', 'an unknown stored filter was applied');
-assert(view.group === 'project', 'a valid stored grouping was discarded');
+assert(view.group === 'status', 'a valid stored grouping was discarded');
 assert(view.scope === 'p1', 'a stored scope was discarded');
 assert(view.selectMode === false, 'select mode was restored from storage');
+
+controller.inboxView = null;
+globalThis.storage.set('dartclaw-inbox-view', '{"group":"project"}');
+assert(controller.loadInboxView().group === 'none', 'the removed project grouping was applied');
 
 controller.inboxView = null;
 globalThis.storage.set('dartclaw-inbox-view', 'not json');

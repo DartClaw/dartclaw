@@ -27,10 +27,11 @@ class SessionsListCommand extends ConnectedCommand {
       writeLine('No sessions found.');
       return;
     }
-    writeLine('  ${'ID'.padRight(14)}  ${'TYPE'.padRight(10)}  ${'PROVIDER'.padRight(10)}  UPDATED');
+    final idWidth = idColumnWidth(sessions.map((session) => (session as Map)['id']), 14);
+    writeLine('  ${'ID'.padRight(idWidth)}  ${'TYPE'.padRight(10)}  ${'PROVIDER'.padRight(10)}  UPDATED');
     for (final raw in sessions) {
       final session = Map<String, dynamic>.from(raw as Map);
-      final id = truncate(session['id']?.toString() ?? '', 14).padRight(14);
+      final id = (session['id']?.toString() ?? '').padRight(idWidth);
       final type = (session['type']?.toString() ?? '').padRight(10);
       final provider = (session['provider']?.toString() ?? '—').padRight(10);
       writeLine('  $id  $type  $provider  ${formatDateTime(session['updatedAt'])}');

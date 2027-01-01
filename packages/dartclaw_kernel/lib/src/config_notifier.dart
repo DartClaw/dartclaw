@@ -76,11 +76,9 @@ class ConfigNotifier {
     'onboarding': (tier: ConfigReloadTier.restart, read: (config) => config.onboarding),
     'workflow': (tier: ConfigReloadTier.restart, read: (config) => config.workflow),
     'logging': (tier: ConfigReloadTier.reloadable, read: (config) => config.logging),
-    'usage': (tier: ConfigReloadTier.restart, read: (config) => config.usage),
     'container': (tier: ConfigReloadTier.restart, read: (config) => config.container),
     'channels': (tier: ConfigReloadTier.restart, read: (config) => config.channels),
     'governance': (tier: ConfigReloadTier.restart, read: (config) => config.governance),
-    'features': (tier: ConfigReloadTier.restart, read: (config) => config.features),
     'projects': (tier: ConfigReloadTier.restart, read: (config) => config.projects),
     'alerts': (tier: ConfigReloadTier.reloadable, read: (config) => config.alerts),
   };

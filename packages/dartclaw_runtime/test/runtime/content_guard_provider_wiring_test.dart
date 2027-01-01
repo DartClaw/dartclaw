@@ -173,7 +173,6 @@ echo '$answer'
       harnessFactory: factory,
       harnessRegistrars: registrars,
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       stderrLine: (_) {},
       exitFn: (code) => throw _Exit(code),
       resolvedConfigPath: (File(p.join(tempDir.path, 'dartclaw.yaml'))..writeAsStringSync('# test\n')).path,

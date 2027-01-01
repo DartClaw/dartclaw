@@ -160,7 +160,7 @@ Future<void> _proveEvidenceMemory(
   );
   final handlers = createMemoryHandlers(
     memoryIndex: personalIndex,
-    memoryFile: MemoryFileService(baseDir: workspace),
+    memoryFile: MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspace)),
     searchBackend: createSearchBackend(
       index: personalIndex,
       evidence: EvidenceProjection.bindLexicalSearch(evidenceIndex),

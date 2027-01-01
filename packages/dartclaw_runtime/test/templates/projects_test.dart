@@ -48,6 +48,17 @@ void main() {
       expect(html, contains('Other Project'));
     });
 
+    test('Fetch is offered only for a project with a remote', () {
+      String render(String remoteUrl) => projectsPageTemplate(
+        sidebarData: emptySidebar,
+        navItems: navItems,
+        projects: [makeProject(id: 'p1', name: 'P1', remoteUrl: remoteUrl)],
+      );
+
+      expect(render('https://example.com/p1.git'), contains('>Fetch</button>'));
+      expect(render(''), isNot(contains('>Fetch</button>')));
+    });
+
     test('the Projects SYSTEM nav entry survives the fragment split', () {
       final html = projectsPageTemplate(sidebarData: emptySidebar, navItems: navItems, projects: []);
       expect(html, contains('href="/projects"'));
@@ -361,7 +372,6 @@ void main() {
   group('taskCreatePanelFragment with projectOptions', () {
     test('project selector reflects server-side project state', () {
       final html = taskCreatePanelFragment(
-        goalOptions: const [],
         projectOptions: const [
           {'value': '_local', 'label': 'Local', 'status': 'ready', 'isDefault': 'false'},
           {'value': 'ready-proj', 'label': 'Ready', 'status': 'ready', 'isDefault': 'true'},
@@ -377,7 +387,6 @@ void main() {
 
     test('no project selector is rendered for the local project alone', () {
       final html = taskCreatePanelFragment(
-        goalOptions: const [],
         projectOptions: const [
           {'value': '_local', 'label': 'Local', 'status': 'ready', 'isDefault': 'true'},
         ],

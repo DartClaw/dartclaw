@@ -100,7 +100,6 @@ Future<({Handler handler, List<LogRecord> logs})> _startUntilBindFailure(
     config: config,
     environment: {'DARTCLAW_HOME': config.server.dataDir},
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: _inMemorySearchIndex,
     harnessFactory: _harnessFactory(),
     serverFactory: (server) => server,
@@ -289,6 +288,7 @@ void main() {
         staticDir: staticAssets.path,
       ),
       environment: {'DARTCLAW_HOME': tempDir.path},
+      taskBackendFactory: (_) async => openPreparedTaskBackend(),
       stderrLine: stderrLines.add,
       exitFn: (code) => throw _ExitIntercept(code),
     );

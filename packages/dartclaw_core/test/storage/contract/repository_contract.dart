@@ -6,7 +6,6 @@ import 'package:test/test.dart';
 
 import '../first_running_times_case.dart';
 import 'database_backend_contract.dart';
-import 'improvement_proposal_contract.dart';
 
 final _instant = DateTime.parse('2026-09-09T10:11:12.000Z');
 
@@ -67,23 +66,6 @@ void repositoryContractGroups(ContractBackend Function() current) {
         isFalse,
       );
       expect((await repository.getById(task.id))!.configJson.containsKey('blocked'), isFalse);
-    });
-  });
-
-  group('[contract:repository.goal] production repository', () {
-    test('round-trips the complete goal value', () async {
-      final repository = DatabaseGoalRepository(current().backend);
-      final goal = Goal(
-        id: 'goal-1',
-        title: 'Portable goal',
-        parentGoalId: 'root',
-        mission: 'Prove backend parity',
-        createdAt: _instant,
-        maxTokens: 4096,
-      );
-      await repository.insert(goal);
-      expect((await repository.getById(goal.id))?.toJson(), goal.toJson());
-      await repository.dispose();
     });
   });
 
@@ -334,7 +316,9 @@ void repositoryContractGroups(ContractBackend Function() current) {
     });
 
     test('firstRunningTimes maps each asked task to its earliest move to running in one read', () async {
-      await expectFirstRunningTimes(TaskEventService(current().backend));
+      final service = TaskEventService(current().backend);
+      await expectFirstRunningTimes(service);
+      expect((await service.firstRunningTimes(_moreIdsThanOneStatementBinds('once'))).keys, ['once']);
     });
   });
 
@@ -432,6 +416,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
             ),
         ]),
       );
+      expect((await service.taskSessionTokens(_moreIdsThanOneStatementBinds('task-b'))).single.sessionId, 'session-3');
       expect(await TurnTraceService(_NoQueryBackend()).taskSessionTokens(const []), isEmpty);
       await service.dispose();
     });
@@ -626,7 +611,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
         run('r4', 'test-job', PromptJobRunStatus.failed, day3),
         run('r5', 'daily-summary', PromptJobRunStatus.running, day3),
       ]) {
-        await repository.insert(row);
+        await repository.store(row);
       }
       return repository;
     }
@@ -649,7 +634,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
         cacheReadTokens: 500,
         cacheWriteTokens: 50,
       );
-      await repository.insert(row);
+      await repository.store(row);
 
       final stored = (await repository.getById('run-1'))!;
       expect(_promptJobRunFields(stored), _promptJobRunFields(row));
@@ -663,7 +648,7 @@ void repositoryContractGroups(ContractBackend Function() current) {
       });
       expect(await repository.getById('missing'), isNull);
 
-      await repository.insert(
+      await repository.store(
         PromptJobRun(id: 'run-2', jobId: 'heartbeat', startedAt: day1, status: PromptJobRunStatus.running),
       );
       final running = (await repository.getById('run-2'))!;
@@ -717,9 +702,40 @@ void repositoryContractGroups(ContractBackend Function() current) {
       expect(() => repository.finish(run('r4', 'test-job', PromptJobRunStatus.running, day3)), throwsArgumentError);
     });
 
+    test('store starts a record over unless it is completed', () async {
+      final repository = await seeded();
+      final rerun = day3.add(const Duration(hours: 1));
+      await repository.finish(
+        PromptJobRun(
+          id: 'r5',
+          jobId: 'daily-summary',
+          startedAt: day3,
+          endedAt: day3,
+          status: PromptJobRunStatus.failed,
+          sessionId: 'session-r5',
+          error: 'cut off',
+          inputTokens: 10,
+          details: PromptJobRunDetails(PromptJobOutcome.interrupted, calls: 1, reviewed: 1, proposals: 1),
+        ),
+      );
+      await repository.store(run('r6', 'test-job', PromptJobRunStatus.running, day3));
+      final completed = _promptJobRunFields((await repository.getById('r1'))!);
+
+      for (final (id, jobId) in [('r5', 'daily-summary'), ('r6', 'test-job')]) {
+        final again = run(id, jobId, PromptJobRunStatus.running, rerun);
+        expect(await repository.store(again), isTrue, reason: id);
+        final stored = (await repository.getById(id))!;
+        expect(_promptJobRunFields(stored), _promptJobRunFields(again), reason: id);
+        expect(stored.details, isNull, reason: id);
+      }
+
+      expect(await repository.store(run('r1', 'daily-summary', PromptJobRunStatus.running, rerun)), isFalse);
+      expect(_promptJobRunFields((await repository.getById('r1'))!), completed);
+    });
+
     test('failInterrupted marks only running records failed, with no end time, and counts them', () async {
       final repository = await seeded();
-      await repository.insert(run('r6', 'test-job', PromptJobRunStatus.running, day3));
+      await repository.store(run('r6', 'test-job', PromptJobRunStatus.running, day3));
       final untouched = {
         for (final id in ['r1', 'r2', 'r3', 'r4']) id: _promptJobRunFields((await repository.getById(id))!),
       };
@@ -784,13 +800,14 @@ void repositoryContractGroups(ContractBackend Function() current) {
           run('s4', 'heartbeat', PromptJobRunStatus.completed, day2, sessionId: 'per-fire'),
           run('s5', 'heartbeat', PromptJobRunStatus.completed, day3, sessionId: 'unasked'),
         ]) {
-          await repository.insert(row);
+          await repository.store(row);
         }
 
         expect(await repository.countBySession(['cron-shared', 'per-fire', 'missing', 'per-fire']), {
           'cron-shared': 3,
           'per-fire': 1,
         });
+        expect(await repository.countBySession(_moreIdsThanOneStatementBinds('cron-shared')), {'cron-shared': 3});
         expect(await repository.countBySession(const []), isEmpty);
       },
     );
@@ -807,15 +824,16 @@ void repositoryContractGroups(ContractBackend Function() current) {
       await current().backend.transaction((tx) async {
         final bulk = PromptJobRunRepository(tx);
         for (var index = 0; index < 500; index++) {
-          await bulk.insert(run('bulk-$index', 'heartbeat', PromptJobRunStatus.completed, day1));
+          await bulk.store(run('bulk-$index', 'heartbeat', PromptJobRunStatus.completed, day1));
         }
       });
       expect(await repository.list(const PromptJobRunFilter(), limit: 1000), hasLength(500));
     });
   });
-
-  improvementProposalContractGroup(current);
 }
+
+/// PostgreSQL binds at most 65,535 parameters per statement; [present] is the only id a record carries.
+List<String> _moreIdsThanOneStatementBinds(String present) => [for (var i = 0; i < 65536; i++) 'missing-$i', present];
 
 /// Every [PromptJobRun] field, so a comparison names the one that differs.
 Object _promptJobRunFields(PromptJobRun run) => (

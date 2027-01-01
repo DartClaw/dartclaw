@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 984" width="1000" height="984" role="img" aria-labelledby="title desc">
   <title id="title">Inbound pipeline</title>
-  <desc id="desc">A platform event passes access, deduplication, pause, command and rate-limit checks before entering the channel message queue. Dispatch attaches any bound task ID to the channel turn. Resume replays held messages directly into the queue.</desc>
+  <desc id="desc">A platform event passes access, deduplication, pause, command and rate-limit checks before entering the channel message queue. Resume replays held messages directly into the queue.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -146,7 +146,7 @@
     <text class="name" x="604" y="153">Google Chat</text>
     <g class="badge"><rect x="714" y="141" width="40" height="16" rx="8"/><text x="734" y="153">PULL</text></g>
     <text class="sub" x="604" y="169">Workspace Events pull</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">Google Chat</tspan> · GoogleChatSpaceEventsWiring.processMessage handles CloudEvents pulled from Pub/Sub</text><text class="p2" x="36" y="956">Carries un-mentioned space traffic, so its gate runs with mention gating off and a refused message is acked, never nacked.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">Google Chat</tspan> · GoogleChatSpaceEventsWiring.processMessage handles CloudEvents pulled from Pub/Sub</text><text class="p2" x="36" y="956">Carries un-mentioned space traffic: thread replies the bot takes part in pass, a refused message is acked, never nacked.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#131-transports-and-envelope-dispatch"><g class="n tint k-chan" id="sl">
     <rect class="box" x="776" y="134" width="172" height="58" rx="9"/>
@@ -185,7 +185,7 @@
     <text class="name mono-name" x="328" y="581">ChannelTaskBridge.tryHandle</text>
     <text class="sub" x="328" y="599">0  reserved command</text>
     <text class="sub" x="328" y="615">1  per-sender rate limit, admins exempt</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · channel_task_bridge.dart handles reserved commands and checks the per-sender limit</text><text class="p2" x="36" y="956">Accepted messages proceed to the same queue, including replies in task threads.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">ChannelTaskBridge.tryHandle</tspan> · channel_task_bridge.dart handles reserved commands and checks the per-sender limit</text><text class="p2" x="36" y="956">Accepted messages proceed to the same queue, whatever thread they arrive in.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#71-messagequeue"><g class="n tint k-host" id="queue">
     <rect class="box" x="290" y="672" width="380" height="72" rx="9"/>
@@ -193,15 +193,15 @@
     <text class="name mono-name" x="328" y="695">MessageQueue</text>
     <text class="sub" x="328" y="713">join consecutive messages on the same route</text>
     <text class="sub" x="328" y="729">per-session FIFO, global turn cap</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · each original keeps its sender and files through debounce and resume</text><text class="p2" x="36" y="956">A turn dispatches once. The queue retries reply delivery.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">MessageQueue</tspan> · each original keeps its sender and files through debounce and resume</text><text class="p2" x="36" y="956">PostgreSQL links each native ID to one attempt. A missing receipt holds the affected reply part.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#72-dispatchchannelturn"><g class="n tint k-host" id="disp">
     <rect class="box" x="290" y="770" width="380" height="72" rx="9"/>
     <g class="step"><circle cx="310" cy="792" r="10"/><text x="310" y="796">6</text></g>
     <text class="name mono-name" x="328" y="793">dispatchChannelTurn</text>
-    <text class="sub" x="328" y="811">session, attachments, persist the message</text>
-    <text class="sub" x="328" y="827">start turn with admitting row and any task ID</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">dispatchChannelTurn</tspan> · gets or creates the channel session, stages attachments and persists the message</text><text class="p2" x="36" y="956">The allowlist row governs the reader and agent. The current thread binding supplies the task ID as context.</text></g>
+    <text class="sub" x="328" y="811">commit originals and source IDs together</text>
+    <text class="sub" x="328" y="827">recheck row, route, writer and turn</text>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">dispatchChannelTurn</tspan> · gets or creates the channel session, stages attachments and persists the message</text><text class="p2" x="36" y="956">The allowlist row governs the reader and agent.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n tint k-neu" id="dropped">
     <rect class="box" x="740" y="248" width="236" height="154" rx="9"/>
@@ -222,10 +222,10 @@
   <a href="../channel-messaging-architecture.md#93-pause-and-resume"><g class="n tint k-sec" id="pause">
     <rect class="box" x="24" y="428" width="210" height="104" rx="9"/>
     <text class="name mono-name" x="36" y="451">PauseController</text>
-    <text class="sub" x="36" y="469">in-memory, resets on restart</text>
-    <text class="sub" x="36" y="485">queues non-reserved traffic</text>
+    <text class="sub" x="36" y="469">restore held originals</text>
+    <text class="sub" x="36" y="485">commit before queued reply</text>
     <text class="sub" x="36" y="501">200 total plus session limits</text>
-    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">Held messages reserve space in the session queue. Replay keeps each sender, destination and thread.</text></g>
+    <g class="d"><text class="p1" x="36" y="936"><tspan class="b">PauseController</tspan> · governance/pause_controller.dart; /resume drains the queue and unpauses atomically</text><text class="p2" x="36" y="956">The installed server restores each sender and native thread. Replay rechecks the grant and agent.</text></g>
   </g></a>
   <g transform="translate(24,862)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">platform adapter</text>

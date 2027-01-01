@@ -20,7 +20,6 @@ Future<ContractBackend> _openPostgresContract() async {
   final ready = Completer<({PostgresBackend backend, String namespace})>();
   final release = Completer<void>();
   final lifetime = withPostgresBackend((backend, namespace) async {
-    await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
     ready.complete((backend: backend, namespace: namespace));
     await release.future;
   });
@@ -32,30 +31,39 @@ Future<ContractBackend> _openPostgresContract() async {
   final opened = await ready.future;
   final backend = opened.backend;
   final namespace = opened.namespace;
+  final installation = backend.installation!;
 
   Future<void> reset() async {
     await backend.execute('DROP SCHEMA "$namespace" CASCADE');
     await backend.execute('CREATE SCHEMA "$namespace"');
+    if (await installation.marker.exists()) await installation.marker.delete();
+    if (await installation.attachments.exists()) await installation.attachments.delete(recursive: true);
   }
 
+  Future<void> prepare(DatabaseBackend target) => PostgresSchemaGate.prepare(
+    target,
+    databaseIdentity: backend.databaseIdentity,
+    installation: installation,
+    initialize: true,
+  );
+
   final schema = ContractSchemaAdapter(
-    prepare: () => PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity),
+    prepare: () => prepare(backend),
     snapshot: () => _postgresSnapshot(backend),
     verifyRequiredSchema: () => _verifyPostgresRequiredSchema(backend),
     seedAuthoritativeData: () => backend
-        .execute('INSERT INTO goals (id, title, mission, created_at, max_tokens) VALUES (?, ?, ?, ?, ?)', [
-          'schema-sentinel',
-          'Schema sentinel',
-          'Preserve authoritative data',
-          '2026-09-09T10:11:12.000Z',
-          73,
-        ])
+        .execute(
+          'INSERT INTO review_feedback (id, resolution, resolver_kind, surface, created_at, revision) VALUES (?, ?, ?, ?, ?, ?)',
+          ['schema-sentinel', 'accepted', 'operator', 'web', '2026-09-09T10:11:12.000Z', 73],
+        )
         .then((_) {}),
-    readAuthoritativeData: () =>
-        backend.query('SELECT id, title, mission, created_at, max_tokens FROM goals WHERE id = ?', ['schema-sentinel']),
+    readAuthoritativeData: () => backend.query(
+      'SELECT id, resolution, resolver_kind, surface, created_at, revision FROM review_feedback WHERE id = ?',
+      ['schema-sentinel'],
+    ),
     prepareAndCountWrites: () async {
       final recording = FailingDatabaseBackend(backend, failAt: 1 << 30);
-      await PostgresSchemaGate.prepare(recording, databaseIdentity: backend.databaseIdentity);
+      await prepare(recording);
       return recording.executeCount;
     },
     reset: reset,
@@ -64,15 +72,15 @@ Future<ContractBackend> _openPostgresContract() async {
     duplicateMarker: () async {
       await backend.execute('DROP TABLE dartclaw_schema');
       await backend.execute('CREATE TABLE dartclaw_schema (id bigint, epoch bigint)');
-      await backend.execute('INSERT INTO dartclaw_schema VALUES (1, 1), (2, 1)');
+      await backend.execute('INSERT INTO dartclaw_schema VALUES (1, 2), (2, 2)');
     },
     setTextEpoch: () async {
       await backend.execute('DROP TABLE dartclaw_schema');
       await backend.execute('CREATE TABLE dartclaw_schema (id bigint, epoch text)');
-      await backend.execute("INSERT INTO dartclaw_schema VALUES (1, '1')");
+      await backend.execute("INSERT INTO dartclaw_schema VALUES (1, '2')");
     },
-    dropRequiredTable: () => backend.execute('DROP TABLE goals').then((_) {}),
-    dropRequiredColumn: () => backend.execute('ALTER TABLE goals DROP COLUMN max_tokens').then((_) {}),
+    dropRequiredTable: () => backend.execute('DROP TABLE review_feedback').then((_) {}),
+    dropRequiredColumn: () => backend.execute('ALTER TABLE review_feedback DROP COLUMN revision').then((_) {}),
     dropRequiredIndex: () => backend.execute('DROP INDEX idx_tasks_status').then((_) {}),
     addOrphans: () async {
       await backend.execute('ALTER TABLE workflow_step_executions ADD COLUMN external_artifact_mount text');
@@ -80,10 +88,20 @@ Future<ContractBackend> _openPostgresContract() async {
       await backend.execute("INSERT INTO operator_notes VALUES ('keep')");
     },
     bootstrapStatementCount:
-        SchemaIdentity.tasks.bootstrapStatements.length + SchemaIdentity.search.bootstrapStatements.length + 2,
+        1 +
+        [
+          SchemaIdentity.tasks,
+          SchemaIdentity.search,
+          SchemaIdentity.conversations,
+          SchemaIdentity.operations,
+          SchemaIdentity.taskEffects,
+          SchemaIdentity.workflows,
+          SchemaIdentity.channels,
+          SchemaIdentity.imports,
+          SchemaIdentity.installation,
+        ].fold(0, (count, store) => count + store.bootstrapStatements.length),
     prepareWithFailure: (statementNumber) async {
-      final failing = FailingDatabaseBackend(backend, failAt: statementNumber);
-      await PostgresSchemaGate.prepare(failing, databaseIdentity: backend.databaseIdentity);
+      await prepare(FailingDatabaseBackend(backend, failAt: statementNumber));
     },
   );
 
@@ -120,9 +138,9 @@ Future<void> _verifyPostgresRequiredSchema(DatabaseBackend backend) async {
   final tables = tableRows.map((row) => row['table_name']).whereType<String>().toSet();
   final indexes = indexRows.map((row) => row['indexname']).whereType<String>().toSet();
   final marker = await backend.query('SELECT id, epoch FROM dartclaw_schema');
-  if (!_sameSet(tables, {...requiredTaskTables, 'memory_chunks', 'conversation_chunks', 'evidence_chunks'}) ||
+  if (!_sameSet(tables, {...requiredTables, 'memory_chunks', 'conversation_chunks', 'evidence_chunks'}) ||
       !_sameSet(indexes, {
-        ...requiredTaskIndexes,
+        ...requiredIndexes,
         'memory_chunks_content_tsv_idx',
         'conversation_chunks_content_tsv_idx',
         'evidence_chunks_content_tsv_idx',

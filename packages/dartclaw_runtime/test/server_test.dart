@@ -8,7 +8,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnRunner;
 import 'package:dartclaw_runtime/src/turn_runner.dart' show TurnRunner;
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeProjectService, InMemoryTaskRepository, RecordingGitRunner, openPreparedTaskBackend;
+    show FakeProjectService, InMemoryTaskRepository, RecordingGitRunner;
 import 'package:dartclaw_workflow/testing.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -75,6 +75,9 @@ class FakeWorkerService implements AgentHarness {
   bool get supportsNoWorkTools => false;
 
   @override
+  bool get supportsMaxTurns => false;
+
+  @override
   bool get supportsProviderSessionResume => false;
 
   @override
@@ -129,26 +132,6 @@ class FakeWorkerService implements AgentHarness {
   Future<void> get turnStarted => _turnStarted.future;
   bool get hasTurnStarted => _turnStarted.isCompleted;
   Future<void> closeEvents() => _eventsCtrl.close();
-}
-
-class _TestDashboardPage extends DashboardPage {
-  new({this.routePath = '/custom-dashboard'});
-
-  final String routePath;
-
-  @override
-  String get route => routePath;
-
-  @override
-  String get title => 'Custom';
-
-  @override
-  String get navGroup => 'extension';
-
-  @override
-  Future<Response> handler(Request request, PageContext context) async {
-    return Response.ok('custom dashboard');
-  }
 }
 
 RunnerObserver _buildRunnerObserver(FakeWorkerService worker, MessageService messages) {
@@ -693,46 +676,6 @@ void main() {
     });
   });
 
-  group('registerDashboardPage', () {
-    test('serves registered page routes and adds them to sidebar nav', () async {
-      server.registerDashboardPage(_TestDashboardPage());
-      final session = await sessions.createSession();
-      final handler = server.handler;
-
-      final pageRes = await handler(Request('GET', Uri.parse('http://localhost/custom-dashboard')));
-      final pageBody = await pageRes.readAsString();
-      expect(pageRes.statusCode, equals(200));
-      expect(pageBody, contains('custom dashboard'));
-
-      final sessionRes = await handler(Request('GET', Uri.parse('http://localhost/sessions/${session.id}')));
-      final sessionBody = await sessionRes.readAsString();
-      expect(sessionRes.statusCode, equals(200));
-      expect(sessionBody, contains('/custom-dashboard'));
-      expect(sessionBody, contains('Custom'));
-      expect(sessionBody, contains('Extensions'));
-    });
-
-    test('still allows registration after the handler is built but before first request', () async {
-      final _ = server.handler;
-      server.registerDashboardPage(_TestDashboardPage(routePath: '/late-dashboard'));
-
-      final response = await server.handler(Request('GET', Uri.parse('http://localhost/late-dashboard')));
-
-      expect(response.statusCode, equals(200));
-      expect(await response.readAsString(), contains('custom dashboard'));
-    });
-
-    test('throws after the server starts serving requests', () async {
-      final handler = server.handler;
-      await handler(Request('GET', Uri.parse('http://localhost/')));
-
-      expect(
-        () => server.registerDashboardPage(_TestDashboardPage(routePath: '/late-dashboard')),
-        throwsA(isA<StateError>()),
-      );
-    });
-  });
-
   group('task route wiring', () {
     late TaskService taskService;
     late EventBus eventBus;
@@ -1184,66 +1127,6 @@ void main() {
       // Handler builds without StateError — validates all config dependencies are met.
       final response = await s.handler(Request('GET', Uri.parse('http://localhost/')));
       expect(response.statusCode, isNot(equals(500)));
-    });
-  });
-
-  group('goal route wiring', () {
-    late DatabaseBackend taskBackend;
-    late GoalService goalService;
-    late DatabaseTaskRepository taskRepository;
-
-    setUp(() async {
-      taskBackend = await openPreparedTaskBackend();
-      taskRepository = DatabaseTaskRepository(taskBackend);
-      goalService = GoalService(DatabaseGoalRepository(taskBackend));
-      server = composeServer(
-        core: ServerCoreDeps(
-          sessions: sessions,
-          messages: messages,
-          worker: worker,
-          staticDir: _staticDirPath,
-          gatewayToken: 'test-token',
-          tokenService: TokenService(token: 'test-token'),
-        ),
-        turn: ServerTurnDeps(
-          turns: composeServerTurns(
-            sessions: sessions,
-            messages: messages,
-            worker: worker,
-            behavior: BehaviorFileService(workspaceDir: '/tmp/nonexistent-dartclaw-test'),
-          ),
-        ),
-        tasks: ServerTaskDeps(goalService: goalService),
-      );
-    });
-
-    tearDown(() async {
-      await goalService.dispose();
-      await taskRepository.dispose();
-      await taskBackend.close();
-    });
-
-    test('goal routes are mounted behind auth middleware', () async {
-      final response = await server.handler(Request('GET', Uri.parse('http://localhost/api/goals')));
-
-      expect(response.statusCode, equals(401));
-      final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-      expect(body['error'], 'Unauthorized');
-    });
-
-    test('authorized requests can reach mounted goal routes', () async {
-      final response = await server.handler(
-        Request(
-          'POST',
-          Uri.parse('http://localhost/api/goals'),
-          body: jsonEncode({'title': 'Goal from server', 'mission': 'Deliver the release safely.'}),
-          headers: {'content-type': 'application/json', 'authorization': 'Bearer test-token'},
-        ),
-      );
-
-      expect(response.statusCode, equals(201));
-      final body = jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-      expect(body['title'], 'Goal from server');
     });
   });
 }

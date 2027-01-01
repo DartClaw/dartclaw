@@ -12,7 +12,7 @@ void main() {
     final corpus = MemoryCorpusService(workspaceDir: root.path);
     addTearDown(corpus.close);
     await MemoryPreflight(workspaceDir: root.path, corpusService: corpus).preflight();
-    final file = MemoryFileService(baseDir: root.path, corpusService: corpus);
+    final file = MemoryFileService(corpusService: corpus);
     await file.appendDailyLog('legacy-private');
     await file.appendDailyLog(
       'owner-admitted',

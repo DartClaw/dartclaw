@@ -25,7 +25,11 @@ class ConfigGetCommand extends ConnectedCommand {
     final jsonKey = _normalizeJsonKey(inputKey);
     final result = lookupPath(configJson, jsonKey);
     if (!result.exists) {
-      writeLine('Unknown config key: $inputKey');
+      writeLine(
+        ConfigMeta.byJsonKey.containsKey(jsonKey)
+            ? 'The server does not report the value of $inputKey. Look it up in dartclaw.yaml.'
+            : 'Unknown config key: $inputKey',
+      );
       exitFn(1);
     }
     final value = result.value;

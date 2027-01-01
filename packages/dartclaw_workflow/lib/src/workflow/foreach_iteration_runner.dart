@@ -104,21 +104,26 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         !promotionAware &&
         (effectiveMaxParallel == 1 || resolvedWorktreeMode == 'shared');
     final mapCtx = MapStepContext(collection: collection, maxParallel: effectiveMaxParallel);
+    // A previous owner may have stopped between the child checkpoint and the controller join.
+    if (definition.maxTokens != null && _hasIncompleteForeachUsage(context)) {
+      return MapStepResult(
+        results: const [],
+        totalTokens: 0,
+        tokenUsageComplete: false,
+        failure: WorkflowForeachControllerFailure(
+          "Workflow accounting unavailable in foreach step '${controllerStep.id}'",
+        ),
+      );
+    }
     final completedIds = <String>{};
-    final legacyStateFailure = restoreIterationProgress(
+    restoreIterationProgress(
       mapCtx,
       completedIds,
       resumeCursor,
-      stepId: controllerStep.id,
       nodeType: WorkflowExecutionCursorNodeType.foreach,
       collectionLength: collection.length,
       markFailedAndCancelledItemsReady: false,
     );
-    if (legacyStateFailure != null) {
-      // Returned ahead of the first persist, so the legacy cursor is still on
-      // disk when the run fails and the operator can see where it stopped.
-      return MapStepResult(results: const [], totalTokens: 0, failure: legacyStateFailure);
-    }
     if (resumeCursor?.completedSubStepIdsByIndex.isNotEmpty == true) {
       context['_foreach.${controllerStep.id}.completedSubStepIdsByIndex'] = resumeCursor!.completedSubStepIdsByIndex
           .map((key, value) => MapEntry('$key', value));
@@ -135,11 +140,14 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       promotionAware: promotionAware,
     );
 
-    var totalTokens = 0;
+    final pendingReceipts = <Map<String, dynamic>>[];
+    var uncommittedKnown = 0;
+    WorkflowForeachControllerFailure? accountingFailure;
     var policyFailed = false;
     WorkflowSerializeRemainingSettleTimeout? serializeFailure;
     // Controller-level failure (budget exhaustion, unexpected exceptions).
     WorkflowForeachControllerFailure? controllerFailure;
+    StorageException? storageFailure;
     void emitCancelledIterationEvents(Iterable<int> indices) {
       for (final index in indices) {
         _eventBus.fire(
@@ -183,7 +191,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
 
     try {
       while (engine.hasWork(hasSerializedWork: pendingSerializeRemainingIteration() != null)) {
-        if (serializeFailure != null) break;
+        if (serializeFailure != null || storageFailure != null || mapCtx.aborted) break;
         final serializeIter = pendingSerializeRemainingIteration();
         if (serializeIter != null) {
           await enactSerializeRemaining(serializeIter);
@@ -224,9 +232,6 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           emitCancelledIterationEvents(cancelledByPolicy);
           break;
         }
-        // An aborted item stops all further dispatch; in-flight siblings settle
-        // on their own paths before the run pauses.
-        if (mapCtx.aborted) break;
         final isSerialMode = _SerializeRemainingState.read(context, stepId: controllerStep.id) != null;
         final poolAvailable = _turnAdapter?.availableRunnerCount?.call();
         while (engine.canDispatch(poolAvailable: poolAvailable, serialMode: isSerialMode)) {
@@ -255,12 +260,12 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           final projectResolved = identical(projectBindingStep, controllerStep)
               ? controllerResolved
               : resolveStepConfig(projectBindingStep, definition.stepDefaults, roleDefaults: _roleDefaults);
-          final effectiveProjectId = _resolveProjectIdWithMap(
+          final effectiveProjectId = _resolveProjectId(
             definition,
             projectBindingStep,
             context,
-            mapContext,
             resolved: projectResolved,
+            mapContext: mapContext,
           );
           mapCtx.inFlightCount++;
           final iterationFuture = (() async {
@@ -282,6 +287,11 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
                 projectId: effectiveProjectId,
                 controllerMaxParallel: maxParallel,
                 firstTaskIds: firstTaskIds,
+                pendingReceipts: pendingReceipts,
+                recordIncompleteUsage: (failure, known) {
+                  accountingFailure ??= failure;
+                  uncommittedKnown += known;
+                },
                 recordControllerFailure: (failure) {
                   controllerFailure ??= failure;
                   policyFailed = true;
@@ -297,6 +307,9 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
                 },
                 isCancelled: isCancelled,
               );
+            } on StorageException catch (error) {
+              // Keep the last committed cursor. The controller's in-memory results may be ahead of it.
+              storageFailure = error;
             } catch (e, st) {
               WorkflowExecutor._log.severe(
                 "Workflow '${run.id}': foreach step '${controllerStep.id}' iteration $iterIndex failed unexpectedly: $e",
@@ -431,23 +444,11 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
             run.status == WorkflowRunStatus.cancelled) {
           return null;
         }
-        // Foreach-scope tokens reach run.totalTokens only at foreach completion,
-        // so the mid-foreach check (and the 80% warning) adds them back as an
-        // evaluation-only basis from the persisted per-child/loop-checkpoint keys.
         final foreachConsumedTokens = workflow_budget_monitor.foreachScopeConsumedTokens(
           context.data,
           foreachStepId: controllerStep.id,
           childStepIds: childStepIds,
         );
-        if (definition.maxTokens != null &&
-            context.data.entries.any(
-              (entry) => entry.key.endsWith('.tokenCount') && entry.key.contains('[') && entry.value == null,
-            )) {
-          mapCtx.budgetExhausted = true;
-          controllerFailure ??= WorkflowForeachControllerFailure(
-            "Workflow accounting unavailable in foreach step '${controllerStep.id}'",
-          );
-        }
         run = await _checkWorkflowBudgetWarning(run, definition, additionalTokens: foreachConsumedTokens);
         if (_workflowBudgetExceeded(run, definition, additionalTokens: foreachConsumedTokens)) {
           mapCtx.budgetExhausted = true;
@@ -488,13 +489,15 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         }
       }
     } finally {
-      if (engine.hasInFlight && (await _repository.getById(run.id))?.executionStopPending == true) {
+      if (engine.hasInFlight &&
+          (storageFailure != null || (await _repository.getById(run.id))?.executionStopPending == true)) {
         // Connected pause sweeps again after the executor exits. An item can
         // still be inserting its task when a sibling observes the hold.
         await Future.wait(engine.inFlight.values);
       }
     }
-    if (mapCtx.aborted) {
+    if (storageFailure case final error?) throw error;
+    if (mapCtx.aborted && accountingFailure == null) {
       WorkflowExecutor._log.info(
         "Workflow '${run.id}': foreach step '${controllerStep.id}' aborted before settling all items",
       );
@@ -527,12 +530,18 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       }
       return null;
     }
+    final totalTokens =
+        uncommittedKnown +
+        workflow_budget_monitor.foreachScopeConsumedTokens(
+          context.data,
+          foreachStepId: controllerStep.id,
+          childStepIds: childStepIds,
+        );
     var tokenUsageComplete = true;
     for (var i = 0; i < collection.length; i++) {
       for (final childStep in childSteps) {
         final key = '${childStep.id}[$i].tokenCount';
         final t = context[key];
-        if (t is int) totalTokens += t;
         if (context.data.containsKey(key) && t == null) tokenUsageComplete = false;
       }
     }
@@ -554,7 +563,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         timestamp: DateTime.now(),
       ),
     );
-    final settledControllerFailure = controllerFailure;
+    final settledControllerFailure = accountingFailure ?? controllerFailure;
     if (settledControllerFailure != null) {
       return MapStepResult(
         results: List<dynamic>.from(mapCtx.results),
@@ -665,6 +674,8 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     required String? projectId,
     required int? controllerMaxParallel,
     required Map<int, String> firstTaskIds,
+    required List<Map<String, dynamic>> pendingReceipts,
+    required void Function(WorkflowForeachControllerFailure?, int) recordIncompleteUsage,
     required void Function(WorkflowForeachControllerFailure) recordControllerFailure,
     required String? activeWorkspaceRoot,
     required void Function(int iterIndex) requeueSerializeExhausted,
@@ -695,15 +706,39 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
 
     final completedSubStepIds = _completedForeachSubStepIds(context, controllerStep.id, iterIndex);
 
-    Future<void> persistProgress() =>
-        _persistForeachProgress(run, controllerStep, context, mapCtx, stepIndex: stepIndex, promotedIds: promotedIds);
+    Future<void> persistProgress() => _persistForeachProgress(
+      run,
+      controllerStep,
+      context,
+      mapCtx,
+      stepIndex: stepIndex,
+      promotedIds: promotedIds,
+      pendingReceipts: pendingReceipts,
+    );
 
-    Future<void> failAndReturn(WorkflowFailure failure, String? taskId) {
+    // The shell results go first: a stop before the next checkpoint must not leave them to answer for the new pass.
+    Future<void> restartItem() async {
+      await _repository.effects?.discardItemShellSteps(run.id, [
+        for (final step in childSteps) step.id,
+        for (final loop in definition.loops)
+          if (childSteps.any((step) => step.id == loop.id)) ...loop.steps,
+      ], iterIndex);
       _clearCompletedForeachSubStepIds(context, controllerStep.id, iterIndex);
-      // A settled item has no merge-resolve attempt in flight. Left behind, the sha would make a retry take its own
-      // conflict for an interrupted attempt and reset the story past the work it committed since.
+      // A settled item has no merge-resolve attempt in flight. Leaving its sha would reset a retry past newer commits.
       context.remove('_merge_resolve.${controllerStep.id}.$iterIndex.pre_attempt_sha');
-      return recordIterationFailureAndDecrement(
+    }
+
+    // Escalation authorizes one more promotion. The resolver's own evidence stays: its attempt counter does not restart.
+    Future<void> restartForSerialPass() async {
+      requeueSerializeExhausted(iterIndex);
+      await _repository.effects?.discardItemPromotions(run.id, controllerStep.id, iterIndex);
+      await restartItem();
+      mapCtx.inFlightCount--;
+    }
+
+    Future<void> failAndReturn(WorkflowFailure failure, String? taskId) async {
+      await restartItem();
+      await recordIterationFailureAndDecrement(
         _eventBus,
         mapCtx: mapCtx,
         iterIndex: iterIndex,
@@ -728,17 +763,8 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         iterResult[childStep.id] = _restoredForeachSubStepOutputs(context, childStep, iterIndex);
         continue;
       }
-      if (definition.maxTokens != null &&
-          context.data.entries.any(
-            (entry) => entry.key.endsWith('.tokenCount') && entry.key.contains('[') && entry.value == null,
-          )) {
-        mapCtx.budgetExhausted = true;
-        await failAndReturn(
-          WorkflowIterationFailure(
-            "Foreach child step '${childStep.id}' not dispatched: workflow accounting unavailable",
-          ),
-          firstTaskId,
-        );
+      if (mapCtx.aborted && mapCtx.budgetExhausted) {
+        mapCtx.inFlightCount--;
         return;
       }
       // Between children, re-check the budget against the foreach-scope basis so
@@ -772,6 +798,26 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         run = skippedRun;
         continue;
       }
+      void checkpointGap(StepOutcome outcome, int known) {
+        mapCtx
+          ..aborted = true
+          ..budgetExhausted = true;
+        context['${childStep.id}[$iterIndex].tokenCount'] = null;
+        if (outcome.pendingRead) {
+          pendingReceipts.add({
+            'taskId': outcome.task!.id,
+            'stepId': childStep.id,
+            'index': iterIndex,
+            'known': known,
+            'succeeded': outcome.settledPendingSuccess,
+            if (childStep.taskType == WorkflowTaskType.loop) ...{
+              'bodyStepId': outcome.step.id,
+              'bodyKnown': outcome.checkpointTokens,
+            },
+          });
+        }
+      }
+
       final nestedLoopScope = childStep.taskType == WorkflowTaskType.loop
           ? _NestedLoopScope(
               foreachStepId: controllerStep.id,
@@ -779,7 +825,8 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
               childStepIds: [for (final step in childSteps) step.id],
               runContext: context,
               persist: persistProgress,
-              isCancelled: isCancelled,
+              checkpointGap: checkpointGap,
+              isCancelled: () => (isCancelled?.call() ?? false) || (mapCtx.aborted && mapCtx.budgetExhausted),
               mapContext: mapContext,
               enclosingMaxParallel: controllerMaxParallel,
               onFirstTaskCreated: recordFirstTaskId,
@@ -800,12 +847,13 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       if (result == null) {
         final latest = await _repository.getById(run.id);
         final status = latest?.status ?? run.status;
-        if (status == WorkflowRunStatus.paused ||
+        if ((mapCtx.aborted && mapCtx.budgetExhausted) ||
+            status == WorkflowRunStatus.paused ||
             status == WorkflowRunStatus.awaitingApproval ||
             status == WorkflowRunStatus.cancelled) {
-          // The task wait was aborted by a run-level transition (teardown,
-          // pause, or a sibling's dependency hold) – not a task-creation
-          // failure. The iteration stays unsettled so resume re-runs it.
+          // A run transition can end a task wait. A sibling accounting
+          // stop can also halt a nested loop between body steps. Both
+          // leave the item open at its latest checkpoint.
           mapCtx.aborted = true;
           await persistProgress();
           mapCtx.inFlightCount--;
@@ -820,9 +868,17 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
       if (childIndex == 0) {
         firstTaskId = result.task?.id;
       }
+      final childKey = '${childStep.id}[$iterIndex]';
+      final usageKey = '$childKey.tokenCount';
+      // A retry replaces the child output, but its recovered charge is still part of the controller total.
+      final previous = nestedLoopScope == null ? context[usageKey] as int? ?? 0 : 0;
       final tokenCount = result.tokenCount;
-      iterTokens += tokenCount;
-      context['${childStep.id}[$iterIndex].tokenCount'] = result.tokenUsageComplete ? tokenCount : null;
+      final childTokens = previous + tokenCount;
+      iterTokens += childTokens;
+      context[usageKey] = result.tokenUsageComplete ? childTokens : null;
+      if (!result.tokenUsageComplete && result.settlement == _StepSettlement.ordinary) {
+        recordIncompleteUsage(null, childTokens);
+      }
       if (!result.success) {
         _mirrorForeachChildResult(
           context: context,
@@ -830,20 +886,30 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           result: result,
           childStep: childStep,
           iterIndex: iterIndex,
-          fallbackStatus: result.outcome == 'cancelled' ? 'cancelled' : 'failed',
+          fallbackStatus: result.failureStatus,
           mergeStepResult: _mergeStepResultIntoContext,
         );
-        if (result.outcome == 'cancelled') {
+        void fireFailure([String? reason]) => _fireStepOutcome(
+          run,
+          result,
+          stepIndex: childStepIndex,
+          totalSteps: definition.steps.length,
+          reason: reason,
+          displayScope: _mapItemDisplayScope(mapContext),
+        );
+        if (result.settlement != _StepSettlement.ordinary) {
           final reason =
               result.outcomeReason ?? "Foreach child step '${childStep.id}' was interrupted and can be resumed.";
-          // Outcome 'cancelled' means run-teardown interruption – synthesized
-          // by a nested loop or resolved from a direct child's cancelled task.
-          // A nested loop's retained checkpoint is the single budget source
-          // while interrupted, so dropping the per-child token key keeps
-          // workflow_budget_monitor's never-overlap invariant. A non-loop
-          // child (no checkpoint) keeps its token key.
-          if (childStep.taskType == WorkflowTaskType.loop) {
-            context.remove('${childStep.id}[$iterIndex].tokenCount');
+          if (result.settlement == _StepSettlement.accountingStop) {
+            final known = previous + result.checkpointTokens;
+            if (nestedLoopScope == null) checkpointGap(result, known);
+            recordIncompleteUsage(
+              WorkflowForeachControllerFailure(result.error ?? reason),
+              nestedLoopScope == null ? known : 0,
+            );
+          } else if (nestedLoopScope != null) {
+            // While interrupted the loop checkpoint already contributes its tokens.
+            context.remove(usageKey);
           }
           // The run pause is deferred to the controller so in-flight siblings
           // settle on their own paths instead of having their task waits
@@ -852,19 +918,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           mapCtx.abortReason ??= reason;
           await persistProgress();
           mapCtx.inFlightCount--;
-          _fireStepCompletedEvent(
-            run: run,
-            step: childStep,
-            stepIndex: childStepIndex,
-            totalSteps: definition.steps.length,
-            taskId: result.task?.id ?? '',
-            success: false,
-            outcome: result.outcome,
-            reason: reason,
-            tokenCount: tokenCount,
-            tokenUsageComplete: result.tokenUsageComplete,
-            displayScope: _mapItemDisplayScope(mapContext),
-          );
+          fireFailure(reason);
           return;
         }
         // A `needsInput` child is a recoverable hold (blocked), distinct from a
@@ -873,7 +927,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         final isBlocked = result.outcome == 'needsInput';
         if (isBlocked) {
           final reason = result.outcomeReason ?? "Foreach child step '${childStep.id}' requires input";
-          _clearCompletedForeachSubStepIds(context, controllerStep.id, iterIndex);
+          await restartItem();
           mapCtx.recordBlocked(
             iterIndex,
             WorkflowIterationBlockedHold(reason),
@@ -882,19 +936,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           );
           await persistProgress();
           mapCtx.inFlightCount--;
-          _fireStepCompletedEvent(
-            run: run,
-            step: childStep,
-            stepIndex: childStepIndex,
-            totalSteps: definition.steps.length,
-            taskId: result.task?.id ?? '',
-            success: false,
-            outcome: result.outcome,
-            reason: reason,
-            tokenCount: tokenCount,
-            tokenUsageComplete: result.tokenUsageComplete,
-            displayScope: _mapItemDisplayScope(mapContext),
-          );
+          fireFailure(reason);
           _eventBus.fire(
             MapIterationCompletedEvent(
               runId: run.id,
@@ -912,33 +954,12 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           );
           return;
         }
-        if (result.accountingReadError && result.task != null) {
-          context['_accounting.pendingTaskId'] = result.task!.id;
-          context['_accounting.pendingStepId'] = childStep.id;
-          context['_accounting.pendingKnownTokens'] = result.accountingKnownBeforeReadError;
-          context['_accounting.pendingScope'] = 'foreach';
-          context['_accounting.pendingContextKey'] = '${childStep.id}[$iterIndex].tokenCount';
-          context['_accounting.pendingControllerId'] = controllerStep.id;
-          context['_accounting.pendingIterationIndex'] = iterIndex;
-          context['_accounting.pendingTaskSucceeded'] = result.outcome == 'succeeded';
-        }
         if (result.executionError && _errorPolicyFor(result) == OnErrorPolicy.pause) {
           mapCtx.aborted = true;
           mapCtx.abortReason ??= result.error ?? "Foreach child step '${childStep.id}' failed";
           await persistProgress();
           mapCtx.inFlightCount--;
-          _fireStepCompletedEvent(
-            run: run,
-            step: childStep,
-            stepIndex: childStepIndex,
-            totalSteps: definition.steps.length,
-            taskId: result.task?.id ?? '',
-            success: false,
-            reason: result.error,
-            tokenCount: tokenCount,
-            tokenUsageComplete: result.tokenUsageComplete,
-            displayScope: _mapItemDisplayScope(mapContext),
-          );
+          fireFailure();
           return;
         }
         if (_errorPolicyFor(result) == OnErrorPolicy.continueWorkflow && !result.accountingReadError) {
@@ -949,19 +970,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           completedSubStepIds.add(childStep.id);
           _writeCompletedForeachSubStepIds(context, controllerStep.id, iterIndex, completedSubStepIds);
           await persistProgress();
-          _fireStepCompletedEvent(
-            run: run,
-            step: childStep,
-            stepIndex: childStepIndex,
-            totalSteps: definition.steps.length,
-            taskId: result.task?.id ?? '',
-            success: false,
-            outcome: result.outcome,
-            reason: result.outcomeReason ?? result.error,
-            tokenCount: tokenCount,
-            tokenUsageComplete: result.tokenUsageComplete,
-            displayScope: _mapItemDisplayScope(mapContext),
-          );
+          fireFailure();
           continue;
         }
         if (result.executionError && _errorPolicyFor(result) == OnErrorPolicy.fail) {
@@ -970,19 +979,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
           );
         }
         await failAndReturn(WorkflowIterationFailure("Foreach child step '${childStep.id}' failed"), result.task?.id);
-        _fireStepCompletedEvent(
-          run: run,
-          step: childStep,
-          stepIndex: childStepIndex,
-          totalSteps: definition.steps.length,
-          taskId: result.task?.id ?? '',
-          success: false,
-          outcome: result.outcome,
-          reason: result.outcomeReason ?? result.error,
-          tokenCount: tokenCount,
-          tokenUsageComplete: result.tokenUsageComplete,
-          displayScope: _mapItemDisplayScope(mapContext),
-        );
+        fireFailure();
         return;
       }
       _mirrorForeachChildResult(
@@ -994,7 +991,6 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         fallbackStatus: result.task?.status.name ?? 'completed',
         mergeStepResult: _mergeStepResultIntoContext,
       );
-      context['${childStep.id}[$iterIndex].tokenCount'] = result.tokenUsageComplete ? tokenCount : null;
       iterResult[childStep.id] = Map<String, dynamic>.from(result.outputs);
       completedSubStepIds.add(childStep.id);
       _writeCompletedForeachSubStepIds(context, controllerStep.id, iterIndex, completedSubStepIds);
@@ -1056,6 +1052,9 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
         projectId: projectIdValue,
         body: () async {
           final promotionResult = await callPromote(
+            repository: _repository,
+            run: run,
+            slot: 'map:${controllerStep.id}:$iterIndex',
             promote: promote,
             runId: run.id,
             projectId: projectIdValue,
@@ -1130,9 +1129,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
                     // Outer loop detects the typed serialize state and lets siblings settle.
                     // Re-queue first so this iteration stays visible after it leaves
                     // `inFlight` (BPC: distinct concurrent exhausted iters).
-                    requeueSerializeExhausted(iterIndex);
-                    _clearCompletedForeachSubStepIds(context, controllerStep.id, iterIndex);
-                    mapCtx.inFlightCount--;
+                    await restartForSerialPass();
                     stopAfterPromotion = true;
                     return;
                   case WorkflowGitPromotionConflict():
@@ -1161,9 +1158,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
               return;
             case PromotionSerializeRemaining():
               // Direct promote() never returns this sentinel; only merge-resolve does.
-              requeueSerializeExhausted(iterIndex);
-              _clearCompletedForeachSubStepIds(context, controllerStep.id, iterIndex);
-              mapCtx.inFlightCount--;
+              await restartForSerialPass();
               stopAfterPromotion = true;
               return;
             case PromotionNotConfigured():
@@ -1209,6 +1204,7 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     MapStepContext mapCtx, {
     required int stepIndex,
     Set<String> promotedIds = const <String>{},
+    List<Map<String, dynamic>> pendingReceipts = const [],
   }) => _checkpointLock.withLock(() async {
     context['_map.${step.id}.promotedIds'] = promotedIds.toList()..sort();
     final refreshedRun = await _repository.getById(run.id) ?? run;
@@ -1224,8 +1220,14 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     );
     final updatedRun = refreshedRun.copyWith(
       executionCursor: cursor,
+      tokenUsageComplete: refreshedRun.tokenUsageComplete && pendingReceipts.isEmpty,
       contextJson: {
         ...privateContextEntries(refreshedRun.contextJson, exclude: '_foreach.current'),
+        if (pendingReceipts.isNotEmpty) ...{
+          _pendingForeach: List.of(pendingReceipts),
+          '_accounting.baseComplete':
+              refreshedRun.contextJson['_accounting.baseComplete'] ?? refreshedRun.tokenUsageComplete,
+        },
         ...context.toJson(),
         '_foreach.current.stepId': step.id,
         '_foreach.current.total': mapCtx.collection.length,
@@ -1242,6 +1244,10 @@ extension WorkflowExecutorForeachIterationRunner on WorkflowExecutor {
     await _writeCheckpoint(updatedRun);
   });
 }
+
+bool _hasIncompleteForeachUsage(WorkflowContext context) => context.data.entries.any(
+  (entry) => entry.key.endsWith('.tokenCount') && entry.key.contains('[') && entry.value == null,
+);
 
 MapStepResult _serializeRemainingSettleTimeoutResult(WorkflowStep step, int inFlightCount, Duration settleTimeout) =>
     MapStepResult(
@@ -1282,6 +1288,8 @@ void _mirrorForeachChildResult({
   }
   if (result.outcomeReason != null && result.outcomeReason!.isNotEmpty) {
     context['step.${childStep.id}[$iterIndex].outcome.reason'] = result.outcomeReason!;
+  } else {
+    context.remove('step.${childStep.id}[$iterIndex].outcome.reason');
   }
 }
 
@@ -1351,7 +1359,6 @@ bool _isPromotionFailure(WorkflowFailure? failure) => switch (failure) {
   WorkflowIterationFailure() ||
   WorkflowIterationBlockedHold() ||
   WorkflowIterationCancelled() ||
-  WorkflowLegacyIterationStateFailure() ||
   null => false,
 };
 

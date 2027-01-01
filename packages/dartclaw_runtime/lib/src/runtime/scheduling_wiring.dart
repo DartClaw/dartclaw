@@ -1,6 +1,5 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
@@ -12,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../config/runtime_toggle_applier.dart';
 import '../config/scheduling_jobs_applier.dart';
 import '../conversation/inbox_service.dart';
+import '../memory/memory_prune_service.dart';
 import '../scheduling/dreaming_job.dart';
 import 'channel_wiring.dart';
 import 'security_wiring.dart';
@@ -88,7 +88,7 @@ class SchedulingWiring {
   ChannelManager? _fallbackDeliveryChannelManager;
   late SchedulingJobsApplier _jobsApplier;
   late List<ScheduledJob> _scheduledJobs;
-  late List<String> _missedOneTimeJobIds;
+  late Map<String, String> _missed;
   late final DeliveryService _deliveryService;
   late final PendingScheduleChangeStore _pendingScheduleChanges;
   late final ConversationInboxService _inboxService;
@@ -133,7 +133,7 @@ class SchedulingWiring {
   ///
   /// Their `scheduling.jobs` entries are stale: nothing will ever run them, so
   /// the composition root drops them instead of warning at every start.
-  List<String> get missedOneTimeJobIds => _missedOneTimeJobIds;
+  List<String> get missedOneTimeJobIds => _missed.keys.toList();
 
   List<Map<String, dynamic>> get displayJobs => _displayJobs;
   List<String> get systemJobNames => _systemJobNames;
@@ -180,13 +180,16 @@ class SchedulingWiring {
 
     // Config-declared jobs come from the one composer the live applier also
     // uses, so a boot load and a live application cannot answer differently.
+    final fires = kvService.backend == null ? null : ScheduleFires(kvService.backend!);
+    final pending = await ScheduleService.pendingDefinitions(fires);
     final composed = composeConfigJobs(
       config.scheduling,
+      outstandingDefinitions: pending,
       taskService: taskService,
       credentials: config.credentials,
       dataDir: config.server.dataDir,
     );
-    _missedOneTimeJobIds = composed.missedOnceIds;
+    _missed = composed.missedOnce;
     _scheduledJobs = [...composed.jobs];
 
     if (journalCron != null) {
@@ -256,19 +259,18 @@ class SchedulingWiring {
     // Register memory pruner as a built-in scheduled job.
     if (config.memory.pruningEnabled) {
       final pruner = _memoryPruner = MemoryPruner(
-        workspaceDir: config.workspaceDir,
+        corpusService: _storage.memoryCorpus,
         memoryIndex: memoryIndex,
         archiveAfterDays: config.memory.archiveAfterDays,
-        corpusService: _storage.memoryCorpus,
       );
+      final pruning = MemoryPruneService(pruner: pruner, kvService: kvService);
       _scheduledJobs.add(
         ScheduledJob(
           id: 'memory-pruner',
           scheduleType: ScheduleType.cron,
           cronExpression: CronExpression.parse(config.memory.pruningSchedule),
           onExecute: () async {
-            final result = await pruner.prune();
-            await _persistPruneResult(kvService, result);
+            final result = (await pruning.prune())!;
             final msg =
                 '${result.entriesArchived} archived, '
                 '${result.duplicatesRemoved} deduped, '
@@ -312,6 +314,10 @@ class SchedulingWiring {
         sessions: sessions,
         kg: _storage.kg,
         evidence: _storage.evidence,
+        imports: switch (kvService.backend) {
+          final PostgresBackend backend => KnowledgeImports(backend, _storage.memoryCorpus, wiki),
+          _ => null,
+        },
         maxBytes: inboxConfig.maxBytes,
         retryAttempts: inboxConfig.retryAttempts,
         processedRetentionDays: inboxConfig.processedRetentionDays,
@@ -422,35 +428,35 @@ class SchedulingWiring {
                 sessions: sessions,
                 config: config.sessions.maintenanceConfig,
                 activeChannelKeys: activeChannelKeys,
-                // Read at fire time, not from the wiring snapshot: a job added
-                // live after boot owns a cron session maintenance must protect.
-                activeJobIds: {
-                  for (final entry in _scheduleService?.entries ?? const <LoadedScheduleEntry>[]) entry.id,
-                },
+                activeJobIds: const {},
+                scheduler: _scheduleService,
                 isSessionActive: turns.isActive,
-                sessionsDir: _storage.sessions.baseDir,
                 taskService: taskService,
+                backend: _storage.hostedTaskBackend,
                 artifactRetentionDays: config.tasks.artifactRetentionDays,
                 dataDir: config.server.dataDir,
                 inbox: _inboxService,
               );
               final report = await maintenance.run();
-              _log.info(
-                'Maintenance complete: '
-                '${report.sessionsArchived} archived, '
-                '${report.sessionsDeleted} deleted, '
-                '${formatByteSize(report.diskReclaimedBytes)} reclaimed, '
-                '${report.artifactsDeleted} artifacts deleted '
-                '(${formatByteSize(report.artifactDiskReclaimedBytes)} reclaimed)',
-              );
+              _log.info('Maintenance complete: ${report.sessionsArchived} archived, ${report.sessionsDeleted} deleted');
+              for (final line in report.inventory) {
+                _log.info(line);
+              }
               for (final w in report.warnings) {
                 _log.warning('Maintenance warning: $w');
               }
+              String? auditResult;
               if (config.security.guardAuditMaxRetentionDays > 0) {
                 final deletedAuditFiles = await auditLogger.cleanOldFiles(config.security.guardAuditMaxRetentionDays);
-                _log.info('Audit cleanup: $deletedAuditFiles old files deleted');
+                auditResult = 'Audit cleanup: $deletedAuditFiles old files deleted';
+                _log.info(auditResult);
               }
-              return 'archived=${report.sessionsArchived} deleted=${report.sessionsDeleted}';
+              return [
+                'archived=${report.sessionsArchived} deleted=${report.sessionsDeleted} artifacts removed=${report.actions.where((a) => a.reason == 'artifact_retention' && a.applied).length}',
+                ...report.inventory,
+                ?auditResult,
+                ...report.warnings,
+              ].join('\n');
             },
           ),
         );
@@ -546,6 +552,7 @@ class SchedulingWiring {
       _log.info('${pendingChanges.values.length} scheduling change(s) awaiting operator approval');
     }
 
+    await fires?.reconcile();
     final promptJobRuns = _storage.promptJobRuns;
     // Only the serving path composes this wiring, under the PostgreSQL serving interlock, so a record still
     // `running` belongs to a fire a stopped server never finished.
@@ -557,6 +564,9 @@ class SchedulingWiring {
     // Constructed unconditionally: heartbeat and credential health are always
     // registered, and a live write must reach a scheduler that already exists.
     final scheduleService = _scheduleService = ScheduleService(
+      writer: _storage.writer,
+      fires: fires,
+      outstandingDefinitions: pending,
       turns: turns,
       sessions: sessions,
       jobs: _scheduledJobs,
@@ -564,10 +574,11 @@ class SchedulingWiring {
       eventBus: _eventBus,
       workerProviderId: config.agent.provider,
       workerPolicy: backgroundPolicy,
-      onOneTimeComplete: (id) => jobsStore.removeJobs([id]),
+      onOneTimeComplete: jobsStore.removeSpent,
       runRecords: promptJobRuns,
       reservedJobIds: const {dreamingJobId},
     );
+    await scheduleService.removeSpentJobs();
     if (!config.scheduling.heartbeatEnabled) scheduleService.pauseJob(heartbeatJobId);
     if (_gitSync != null && !config.workspace.gitSyncEnabled) {
       scheduleService.pauseJob(workspaceGitSyncJobId);
@@ -585,7 +596,7 @@ class SchedulingWiring {
     );
     // A one-time entry whose instant passed while the server was down is stale:
     // nothing will run it, so it goes now rather than warning at every start.
-    if (_missedOneTimeJobIds.isNotEmpty) await jobsStore.removeJobs(_missedOneTimeJobIds);
+    if (_missed.isNotEmpty) await jobsStore.removeJobs(_missed);
 
     // Memory status service — gathers metrics for the dashboard API.
     _memoryStatusService = MemoryStatusService(
@@ -604,6 +615,7 @@ class SchedulingWiring {
       promptMemoryStatusReader: _behavior?.promptMemoryProjection,
       memoryMissingVectorCount: _storage.memoryMissingVectorCount,
       conversationMissingVectorCount: _storage.conversationMissingVectorCount,
+      retrievalCurrent: _storage.retrievalCurrent,
       wikiSourceCounter: () async {
         final scan = await WikiSearchSource(workspaceDir: config.workspaceDir).listScan();
         return scan.degraded ? null : scan.results.length;
@@ -640,35 +652,6 @@ class SchedulingWiring {
   Future<void> dispose() async {
     await _fallbackDeliveryChannelManager?.dispose();
   }
-
-  /// Persists a prune result to KV store, keeping the last 10 entries.
-  static Future<void> _persistPruneResult(KvService kv, PruneResult result) async {
-    final entry = {
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-      'entriesArchived': result.entriesArchived,
-      'duplicatesRemoved': result.duplicatesRemoved,
-      'entriesRemaining': result.entriesRemaining,
-      'finalSizeBytes': result.finalSizeBytes,
-    };
-
-    List<dynamic> history = [];
-    try {
-      final existing = await kv.get('prune_history');
-      if (existing != null) {
-        final parsed = jsonDecode(existing);
-        if (parsed is List) history = parsed;
-      }
-    } catch (e) {
-      Logger('SchedulingWiring').fine('Prune history corrupt — resetting', e);
-    }
-
-    history.add(entry);
-    if (history.length > 10) {
-      history = history.sublist(history.length - 10);
-    }
-
-    await kv.set('prune_history', jsonEncode(history));
-  }
 }
 
 /// Probe interval for the built-in credential-health job.
@@ -677,6 +660,35 @@ class SchedulingWiring {
 /// warning windows, so a state change is surfaced within an hour of becoming
 /// true.
 const credentialHealthIntervalMinutes = 60;
+
+/// Derives protected routes from configuration without composing callbacks or arming timers.
+Set<String> configuredCronJobs(DartclawConfig config) {
+  final policy = ManagedMemoryPolicy(config);
+  final bindings = <AgentWorkspace?>[
+    null,
+    for (final def in config.agent.definitions)
+      if (def.workspace != null && def.workspaceConfigurationError == null && policy.allowsWrite(def)) def.workspace,
+  ];
+  return <String>{
+    for (final raw in config.scheduling.jobs)
+      if (SchedulingConfig.configuredJobId(raw) case final String id) id,
+    for (final job in config.scheduling.taskDefinitions)
+      if (job.enabled) ScheduledTaskRunner.jobIdForDefinition(job.id),
+    for (final workspace in bindings)
+      for (final base in [
+        if (config.memory.journalEnabled) MemoryJournal.jobId,
+        if (config.memory.curationEnabled) memoryCurationJobId,
+      ])
+        ScheduledJob.effectiveJobId(workspaceMemoryJobId(base, workspace), workspace),
+    'credential-health',
+    heartbeatJobId,
+    workspaceGitSyncJobId,
+    if (config.memory.pruningEnabled) 'memory-pruner',
+    if (config.sessions.maintenanceConfig.schedule.isNotEmpty &&
+        config.sessions.maintenanceConfig.schedule != 'disabled')
+      'session-maintenance',
+  };
+}
 
 /// Builds the built-in `credential-health` job and its scheduling-UI row.
 ({ScheduledJob job, Map<String, dynamic> displayJob}) buildCredentialHealthJob(CredentialHealthMonitor monitor) {

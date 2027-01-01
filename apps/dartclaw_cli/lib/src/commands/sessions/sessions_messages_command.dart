@@ -3,7 +3,7 @@ import '../connected_command_support.dart';
 class SessionsMessagesCommand extends ConnectedCommand {
   new({super.config, super.apiClient, super.writeLine, super.exitFn}) {
     argParser
-      ..addOption('limit', help: 'Maximum number of messages to show')
+      ..addOption('limit', help: 'Show only the newest N messages')
       ..addFlag('full', negatable: false, help: 'Print full message content')
       ..addFlag('json', negatable: false, help: 'Output as JSON');
   }
@@ -17,9 +17,9 @@ class SessionsMessagesCommand extends ConnectedCommand {
   @override
   Future<void> run() => runConnected((apiClient) async {
     final sessionId = requirePositionalArg('Session ID required');
+    final limit = parseLimitOption(this);
     final messages = await apiClient.getList('/api/sessions/$sessionId/messages');
-    final limit = int.tryParse((argResults!['limit'] as String?) ?? '');
-    final visible = limit == null || limit >= messages.length ? messages : messages.take(limit).toList(growable: false);
+    final visible = limit == null || limit >= messages.length ? messages : messages.sublist(messages.length - limit);
     if (argResults!['json'] as bool) {
       writePrettyJson(writeLine, visible);
       return;

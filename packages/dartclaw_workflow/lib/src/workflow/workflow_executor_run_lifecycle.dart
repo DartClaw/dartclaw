@@ -11,6 +11,7 @@ extension WorkflowExecutorRunLifecycle on WorkflowExecutor {
     required Task task,
   }) => workflow_artifact_committer.maybeCommitStepArtifacts(
     workflow_artifact_committer.ArtifactCommitPolicy(
+      repository: _repository,
       run: run,
       definition: definition,
       step: step,
@@ -26,7 +27,7 @@ extension WorkflowExecutorRunLifecycle on WorkflowExecutor {
   // ── Run persistence + initialization ────────────────────────────────────────
 
   Future<void> _persistContext(String runId, WorkflowContext context) =>
-      persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+      _repository.persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
 
   Future<String> _initializeRuntimeArtifactsDir(String runId) async {
     final dir = Directory(workflowRuntimeArtifactsDir(dataDir: _dataDir, runId: runId));

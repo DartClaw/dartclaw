@@ -1,5 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
+import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
+import 'package:dartclaw_google_chat/testing.dart';
 import 'package:dartclaw_runtime/src/web/page_support.dart';
 import 'package:dartclaw_runtime/src/web/channel_status.dart';
 import 'package:test/test.dart';
@@ -38,5 +40,15 @@ void main() {
 
     expect(await signalChannelStatus(channel), ChannelStatus.connectionError);
     expect(sidecar.linkUriRequests, 0);
+  });
+
+  test('a live Google Chat channel is enabled, not connected, because a webhook has no connection to check', () {
+    final channel = GoogleChatChannel(
+      config: const GoogleChatConfig(enabled: true),
+      restClient: FakeGoogleChatRestClient(),
+    );
+
+    expect(googleChatChannelStatus(channel, enabledInConfig: true), ChannelStatus.enabled);
+    expect(googleChatChannelStatus(null, enabledInConfig: true), ChannelStatus.configured);
   });
 }

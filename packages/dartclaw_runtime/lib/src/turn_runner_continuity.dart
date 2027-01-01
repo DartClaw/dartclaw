@@ -86,7 +86,7 @@ extension _TurnRunnerContinuity on TurnRunner {
   }) async {
     final requested = turn?.providerSessionId;
     final live = _liveContexts.remove(sessionId);
-    final state = session == null ? null : await _sessions?.getConversationState(sessionId);
+    final state = session == null ? null : await _sessions?.getDispatchState(sessionId);
     final proof = session?.retention.isDurable == true && state != null
         ? await _sessions?.takeProviderContext(sessionId, state.lifetime)
         : null;
@@ -107,6 +107,8 @@ extension _TurnRunnerContinuity on TurnRunner {
     final window = workflowGrant != null
         ? (head: await _messages.getMessages(sessionId), tail: const <Message>[], complete: true)
         : await _messages.getRecoveryOriginals(sessionId);
+    // Live claims exclude unsent requests. A removed queue item cannot form
+    // an admitted exchange because it never acquired a turn or a completion.
     final originals = [...window.head, ...window.tail].where((item) => state.includesMessage(item.id)).toList();
     final request = originals.where((item) => item.id == requestId && item.role == 'user').firstOrNull;
     if (request == null) {

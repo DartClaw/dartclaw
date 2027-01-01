@@ -106,7 +106,6 @@ const scrollToBottom = () => {};
 const showToast = () => {};
 const TOAST_QUEUE_KEY = 'toast-queue';
 const isAtBottom = () => false;
-const reconcileRestartBanner = () => {};
 const dismissRestartBannerState = () => {};
 const syncRestartBannerAfterSwap = () => {};
 `);

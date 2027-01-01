@@ -84,44 +84,20 @@ void main() {
     await expectLater(() => backend.query('SELECT 1'), throwsStateError);
   });
 
-  test('a task-backend open failure exits after canonical preflight', () async {
+  test('a task-backend open failure exits and leaves canonical memory untouched', () async {
     final config = await _seedConfig(tempDir);
     final memory = File(p.join(config.workspaceDir, 'MEMORY.md'));
-    var opened = false;
+    final before = memory.readAsBytesSync();
     final wiring = StorageWiring(
       config: config,
       eventBus: eventBus,
-      taskBackendFactory: (_) async {
-        opened = true;
-        expect(memory.existsSync(), isTrue);
-        throw StateError('task open failed');
-      },
+      taskBackendFactory: (_) async => throw StateError('task open failed'),
       searchIndexFactory: (_, _, {required withinTransaction}) => InMemoryFullTextIndex(),
       exitFn: (code) => throw _Exit(code),
     );
 
     await expectLater(wiring.wire(), throwsA(isA<_Exit>().having((error) => error.code, 'code', 1)));
-    expect(opened, isTrue);
-  });
-
-  test('a turn-state open failure exits before the database backend opens', () async {
-    final config = await _seedConfig(tempDir);
-    Directory(p.join(config.server.dataDir, 'turn_state.json')).createSync();
-    var opens = 0;
-    final wiring = StorageWiring(
-      config: config,
-      eventBus: eventBus,
-      taskBackendFactory: (_) async {
-        opens++;
-        return openPreparedTaskBackend();
-      },
-      taskBackendIsPrepared: true,
-      searchIndexFactory: (_, _, {required withinTransaction}) => InMemoryFullTextIndex(),
-      exitFn: (code) => throw _Exit(code),
-    );
-
-    await expectLater(wiring.wire(), throwsA(isA<_Exit>().having((error) => error.code, 'code', 1)));
-    expect(opens, 0);
+    expect(memory.readAsBytesSync(), before);
   });
 }
 
@@ -136,7 +112,6 @@ StorageWiring _wiring(
     config: config,
     eventBus: EventBus(),
     taskBackendFactory: (_) async => backend ?? openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         resolvedIndices.putIfAbsent(table, InMemoryFullTextIndex.new),
     indexReconciler: indexReconciler,

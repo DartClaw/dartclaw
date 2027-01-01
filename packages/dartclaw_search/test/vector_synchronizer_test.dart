@@ -8,6 +8,25 @@ const betaHash = 'f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf27
 const gammaHash = 'be9d587defa1f0c09ef49eb17e206983a5f8f8289e4281860bd0ee5a19592c67';
 
 void main() {
+  test('a later batch cannot send text withdrawn during an earlier call', () async {
+    final lexical = FakeFullTextIndex(
+      documents: [
+        for (var i = 0; i < 17; i++) document('d${i.toString().padLeft(2, '0')}', ['line $i']),
+      ],
+    );
+    final vectors = FakeVectorIndex();
+    final provider = FakeEmbeddingProvider()..afterDocumentEmbedding = () => lexical.documents.remove('d16');
+    final result = await VectorSynchronizer(
+      lexicalIndex: lexical,
+      vectorIndex: vectors,
+      embeddingProvider: provider,
+      sourceLayer: 'memory',
+    ).rebuild(userId: 'owner');
+    expect(provider.embeddedDocuments, isNot(contains('line 16')));
+    expect(result.degradations.single.reason, 'sourceChanged');
+    expect(vectors.records, hasLength(16));
+  });
+
   test('evidence synchronizer reconciles the shared corpus', () async {
     final lexical = FakeFullTextIndex(
       documents: [
@@ -22,7 +41,12 @@ void main() {
       sourceLayer: 'evidence',
     );
     expect((await synchronizer.rebuild(userId: 'shared')).embeddedCount, 1);
+    final visited = lexical.listCalls;
+    final counted = lexical.countCalls;
     expect((await synchronizer.synchronize(['evidence:change'], userId: 'shared')).reusedCount, 1);
+    expect(vectors.listedDocuments.last, {'evidence:change'});
+    expect(lexical.listCalls, visited);
+    expect(lexical.countCalls, counted);
     expect(vectors.records.single.documentId, 'evidence:change');
     expect(vectors.owners['replaceAll'], ['shared']);
   });
@@ -33,7 +57,7 @@ void main() {
         document('a', ['alpha']),
       ],
     );
-    final vectors = FakeVectorIndex();
+    final vectors = FakeVectorIndex(corpus: lexical);
     final synchronizer = VectorSynchronizer(
       lexicalIndex: lexical,
       vectorIndex: vectors,
@@ -46,7 +70,7 @@ void main() {
     expect((await synchronizer.rebuild(userId: 'memory-owner')).reusedCount, 1);
     expect(vectors.records.single.modelFingerprint, 'model-memory');
     expect(lexical.owners.keys, unorderedEquals(['fetch', 'count', 'list']));
-    expect(vectors.owners.keys, unorderedEquals(['list', 'upsert', 'replaceAll']));
+    expect(vectors.owners.keys, unorderedEquals(['list', 'upsert', 'missingCount', 'replaceAll']));
     for (final owners in [...lexical.owners.values, ...vectors.owners.values]) {
       expect(owners, isNotEmpty);
       expect(owners, everyElement('memory-owner'));
@@ -280,8 +304,8 @@ void main() {
     expect(result.degradations.single.reason, 'embeddingFailure');
   });
 
-  test('missing count treats an unavailable vector enumeration as all chunks missing', () async {
-    final vectors = FakeVectorIndex()..failList = true;
+  test('missing count treats an unreadable vector projection as all chunks missing', () async {
+    final vectors = FakeVectorIndex()..failCount = true;
     final synchronizer = VectorSynchronizer(
       lexicalIndex: FakeFullTextIndex(
         documents: [

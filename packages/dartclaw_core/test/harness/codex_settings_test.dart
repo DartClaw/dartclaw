@@ -15,7 +15,16 @@ void main() {
 
     test('translateApproval maps documented YAML values to Codex values', () {
       expect(CodexSettings.translateApproval('on-request'), 'on-request');
-      expect(CodexSettings.translateApproval('unless-allow-listed'), 'granular');
+      // Codex rejects a category's requests itself when its flag is false, so each must reach the host.
+      expect(CodexSettings.translateApproval('unless-allow-listed'), {
+        'granular': {
+          'mcp_elicitations': true,
+          'request_permissions': true,
+          'rules': true,
+          'sandbox_approval': true,
+          'skill_approval': true,
+        },
+      });
       expect(CodexSettings.translateApproval('never'), 'never');
       expect(CodexSettings.translateApproval(' on-request '), 'on-request');
       expect(CodexSettings.translateApproval(null), isNull);

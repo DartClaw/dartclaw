@@ -53,7 +53,7 @@ void main() {
 
     sessions = SessionService(baseDir: sessionsDir);
     messages = MessageService(baseDir: sessionsDir);
-    memoryFile = MemoryFileService(baseDir: workspaceDir);
+    memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
     worker = FakeAgentHarness();
     turnState = openTurnStateStore(p.join(tempDir.path, 'turn_state.json'));
     kvService = KvService(filePath: p.join(tempDir.path, 'kv.json'));
@@ -72,7 +72,7 @@ void main() {
   });
 
   tearDown(() async {
-    await memoryFile.dispose();
+    await memoryFile.corpusService.close();
     await messages.dispose();
     await worker.dispose();
     await turnState.dispose();
@@ -120,7 +120,7 @@ void main() {
     ]);
 
     expect(redactor.redactedCodeUnits, lessThan(256 * 1024));
-    expect(dailyLogToolSummaries(dailyLog().readAsStringSync()), anyElement(contains('[truncated: serialized bytes]')));
+    expect(dailyLogToolSummaries(dailyLogText(dailyLog())), anyElement(contains('[truncated: serialized bytes]')));
     expect(dailyLog().lengthSync(), lessThan(80 * 1024));
   });
 
@@ -131,7 +131,7 @@ void main() {
       ToolUseEvent(toolName: 'file_write', toolId: 'pem-repeat', input: {'content': _oversizedPem('TAIL_FIRST')}),
     ]);
 
-    final content = dailyLog().readAsStringSync();
+    final content = dailyLogText(dailyLog());
     final summaries = dailyLogToolSummaries(content);
     // Two calls differing only past the cut: one rendering, two log entries. The
     // third input is the first one again and dedups against it.
@@ -149,7 +149,7 @@ void main() {
       ),
     ]);
 
-    final summary = dailyLogToolSummaries(dailyLog().readAsStringSync()).single;
+    final summary = dailyLogToolSummaries(dailyLogText(dailyLog())).single;
     expect(summary, contains('"path":"notes.md"'));
     expect(summary, contains('"mode":"overwrite"'));
     expect(summary, isNot(contains('"":')));
@@ -171,7 +171,7 @@ void main() {
       ),
     ]);
 
-    final content = dailyLog().readAsStringSync();
+    final content = dailyLogText(dailyLog());
     expect(dailyLogToolSummaries(content).single, contains('"env":'));
     expect(content, isNot(contains('JWT_PAYLOAD_SENTINEL')));
   });

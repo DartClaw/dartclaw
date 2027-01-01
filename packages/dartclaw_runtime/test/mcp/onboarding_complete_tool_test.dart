@@ -35,36 +35,4 @@ void main() {
     expect((result as ToolResultText).content, contains('already complete'));
     expect(Directory(tempDir.path).listSync(), isEmpty);
   });
-
-  group('S-02 onboarding scope gate', () {
-    test('refuses to act when onboardingActive is false', () async {
-      final sentinel = File(p.join(tempDir.path, 'ONBOARDING.md'))..writeAsStringSync('onboarding');
-      final inactiveTool = OnboardingCompleteTool(workspaceDir: tempDir.path, onboardingActive: false);
-
-      final result = await inactiveTool.call({});
-
-      expect(result, isA<ToolResultText>());
-      expect(
-        (result as ToolResultText).content,
-        contains('not available'),
-        reason: 'tool must refuse when not in an onboarding-eligible context',
-      );
-      // Sentinel must not have been deleted.
-      expect(sentinel.existsSync(), isTrue, reason: 'ONBOARDING.md must survive a refused call');
-    });
-
-    test('onboardingActive defaults to true for backward-compatibility', () async {
-      File(p.join(tempDir.path, 'ONBOARDING.md')).writeAsStringSync('onboarding');
-      final defaultTool = OnboardingCompleteTool(workspaceDir: tempDir.path);
-      final result = await defaultTool.call({});
-      expect((result as ToolResultText).content, contains('Onboarding complete'));
-    });
-
-    test('onboardingActive false blocks even when ONBOARDING.md absent', () async {
-      final inactiveTool = OnboardingCompleteTool(workspaceDir: tempDir.path, onboardingActive: false);
-      final result = await inactiveTool.call({});
-      expect(result, isA<ToolResultText>());
-      expect((result as ToolResultText).content, contains('not available'));
-    });
-  });
 }

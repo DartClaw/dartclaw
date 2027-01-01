@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../util/datetime_format.dart';
+import 'evidence_locator.dart';
 import 'evidence_record.dart';
 import 'evidence_store.dart';
 
@@ -55,6 +56,7 @@ final class EvidenceDrop._(final String source, final EvidenceDropMode mode, fin
             throw const FormatException('record source must equal the header source');
           }
           final id = _identity(json['external_id'], 'external_id');
+          EvidenceLocator(source, id).validateSize();
           if (!externalIds.add(id)) throw const FormatException('duplicate external_id');
           final url = _requiredText(json['url'], 'url');
           final uri = Uri.tryParse(url);

@@ -49,7 +49,3 @@ workspace:
 
 logging:
   level: FINE
-
-features:
-  thread_binding:
-    enabled: true

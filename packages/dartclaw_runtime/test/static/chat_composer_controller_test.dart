@@ -6,10 +6,13 @@ import '../test_utils.dart';
 import 'controller_test_support.dart';
 
 void main() {
-  test('composer opens and selects references but opens nothing for slash text', () async {
-    final controller = await controllerAsset('dc_chat_controller.js');
-    await expectNodeHarness(_composerPaletteHarness, [controller.absolute.uri.toString()]);
-  });
+  test(
+    'composer opens and selects references, sends other @ tokens as text, and opens nothing for slash text',
+    () async {
+      final controller = await controllerAsset('dc_chat_controller.js');
+      await expectNodeHarness(_composerPaletteHarness, [controller.absolute.uri.toString()]);
+    },
+  );
 
   // The commands button used to prepend `/` to whatever the composer already
   // held, so the palette filtered on the draft, matched no command, and showed
@@ -160,6 +163,32 @@ assert(prevented, 'reference selection did not consume Enter');
 assert(controller.references.length === 1, 'reference selection was not recorded');
 assert(controller.references[0].id === 'p1', 'wrong reference was selected');
 assert(palette.hidden, 'reference palette stayed open after selection');
+
+textarea.value = '@project';
+textarea.selectionStart = textarea.value.length;
+controller.handleTextareaInput();
+textarea.value = '@project and more';
+textarea.selectionStart = textarea.value.length;
+controller.handleTextareaInput();
+await new Promise((resolve) => setTimeout(resolve, 0));
+assert(palette.hidden, 'a late lookup reopened the palette after the token');
+
+controller.conversationReady = true;
+textarea.value = 'ask @bob about @override';
+controller.updateSendState();
+assert(!sendButton.disabled, 'an unresolved token disabled Send');
+assert(controller.canSubmitRichInput(), 'an unresolved token blocked submission');
+controller.syncRichInputs();
+assert(JSON.parse(referencesInput.value).length === 1, 'the resolved reference was lost beside a plain token');
+
+globalThis.fetch = async () => { throw new Error('offline'); };
+textarea.value = '@bob';
+textarea.selectionStart = textarea.value.length;
+controller.handleTextareaInput();
+await new Promise((resolve) => setTimeout(resolve, 0));
+prevented = false;
+assert(!controller.handlePaletteKey({ key: 'Enter', preventDefault() { prevented = true; } }), 'Enter picked a failed lookup');
+assert(!prevented && controller.references.length === 1, 'a failed lookup became a reference');
 ''';
 
 const _commandsButtonHarness = r'''

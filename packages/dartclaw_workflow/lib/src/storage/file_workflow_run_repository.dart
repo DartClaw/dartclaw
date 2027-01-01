@@ -37,7 +37,7 @@ class FileWorkflowRunRepository implements WorkflowRunRepository, WorkflowRunCha
   @override
   Future<List<WorkflowRun>> list({WorkflowRunStatus? status, String? definitionName}) => _store.read((state) {
     final runs = _runs(state).values
-        .map((value) => _decode(value as Map<String, dynamic>))
+        .map((value) => WorkflowRun.fromJson(value as Map<String, dynamic>))
         .where(
           (run) =>
               (status == null || run.status == status) &&
@@ -119,14 +119,6 @@ class FileWorkflowRunRepository implements WorkflowRunRepository, WorkflowRunCha
 
   WorkflowRun? _get(Map<String, dynamic> state, String id) {
     final value = _runs(state)[id];
-    return value == null ? null : _decode(value as Map<String, dynamic>);
-  }
-
-  WorkflowRun _decode(Map<String, dynamic> value) {
-    final run = WorkflowRun.fromJson(value);
-    if (value['executionCursor'] != null && run.executionCursor == null) {
-      throw FormatException('Unsupported workflow execution cursor in ${_store.path} for run ${run.id}');
-    }
-    return run;
+    return value == null ? null : WorkflowRun.fromJson(value as Map<String, dynamic>);
   }
 }

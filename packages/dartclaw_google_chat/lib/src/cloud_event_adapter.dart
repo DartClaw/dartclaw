@@ -298,6 +298,7 @@ class CloudEventAdapter {
       groupJid: groupJid,
       text: text,
       timestamp: timestamp,
+      mentionedJids: utils.resolveMentionedUsers(messageResource),
       metadata: {
         'spaceName': spaceName,
         'spaceType': spaceType,
@@ -305,7 +306,6 @@ class CloudEventAdapter {
         'senderDisplayName': ?senderDisplayName,
         'senderAvatarUrl': ?senderAvatarUrl,
         'messageName': ?messageName,
-        'messageCreateTime': ?createTimeRaw,
         threadIdMetadataKey: ?threadId,
         if (messageResource['attachment'] case final List<Object?> attachments)
           utils.attachmentMetadataKey: attachments,

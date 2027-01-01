@@ -278,7 +278,6 @@ void main() {
 
 Future<void> _withMetricsStack(Future<void> Function(_MetricsStack stack) body) =>
     withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       final kvDir = await Directory.systemTemp.createTemp('dartclaw-run-metrics-');
       final kv = KvService(filePath: p.join(kvDir.path, 'kv.json'));
       final stack = _MetricsStack(backend: backend, kv: kv);
@@ -377,7 +376,7 @@ final class _MetricsStack {
     ),
   );
 
-  Future<void> fire(String id, {required DateTime startedAt, String? sessionId}) => promptJobRuns.insert(
+  Future<void> fire(String id, {required DateTime startedAt, String? sessionId}) => promptJobRuns.store(
     PromptJobRun(
       id: id,
       jobId: 'daily-summary',

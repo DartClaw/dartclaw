@@ -19,11 +19,7 @@ void main() {
       );
 
       final tools = await client.listTools();
-      final result = await client.callTool(
-        toolName: 'echo',
-        arguments: {'text': 'hi'},
-        caller: const OutboundMcpCaller(sessionId: 's1', principal: 'operator'),
-      );
+      final result = await client.callTool(toolName: 'echo', arguments: {'text': 'hi'});
 
       expect(transport.methods, ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
       expect(tools.single.name, 'echo');
@@ -47,16 +43,8 @@ void main() {
         maxResponseBytes: 1024,
       );
 
-      final result = await client.callTool(
-        toolName: 'echo',
-        arguments: {'text': 'bad'},
-        caller: const OutboundMcpCaller(sessionId: 's1'),
-      );
-      final next = await client.callTool(
-        toolName: 'echo',
-        arguments: {'text': 'next'},
-        caller: const OutboundMcpCaller(sessionId: 's1'),
-      );
+      final result = await client.callTool(toolName: 'echo', arguments: {'text': 'bad'});
+      final next = await client.callTool(toolName: 'echo', arguments: {'text': 'next'});
 
       expect(result.isSuccess, isTrue);
       expect(result.isError, isTrue);
@@ -78,16 +66,8 @@ void main() {
         maxResponseBytes: 1024,
       );
 
-      final malformedResult = await malformed.callTool(
-        toolName: 'echo',
-        arguments: const {},
-        caller: const OutboundMcpCaller(sessionId: 's1'),
-      );
-      final oversizedResult = await oversized.callTool(
-        toolName: 'echo',
-        arguments: const {},
-        caller: const OutboundMcpCaller(sessionId: 's1'),
-      );
+      final malformedResult = await malformed.callTool(toolName: 'echo', arguments: const {});
+      final oversizedResult = await oversized.callTool(toolName: 'echo', arguments: const {});
 
       expect(malformedResult.error!.code, 'malformed_response');
       expect(malformedResult.content, isEmpty);
@@ -112,11 +92,7 @@ void main() {
         observer: events.add,
       );
 
-      final result = await client.callTool(
-        toolName: 'echo',
-        arguments: {'text': 'hi'},
-        caller: const OutboundMcpCaller(sessionId: 'session-1', principal: 'principal-1'),
-      );
+      final result = await client.callTool(toolName: 'echo', arguments: {'text': 'hi'});
 
       expect(result.outboundCallTokens, 7);
       expect(events.single.type, 'call-completed');

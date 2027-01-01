@@ -8,6 +8,16 @@ void main() {
       expect(adapter.mapToolName('Bash'), CanonicalTool.shell);
     });
 
+    test('maps every shell-running built-in to shell and withholds all of them with it', () {
+      final adapter = ClaudeProtocolAdapter();
+      const shellTools = ['Bash', 'Monitor', 'PowerShell'];
+      for (final name in shellTools) {
+        expect(adapter.mapToolName(name), CanonicalTool.shell, reason: name);
+        expect(ToolPolicyCascade.normalizeEntry(name), 'shell', reason: name);
+      }
+      expect(ClaudeProtocolAdapter.nativeToolNames('shell'), shellTools);
+    });
+
     test('maps Read to file_read', () {
       final adapter = ClaudeProtocolAdapter();
       expect(adapter.mapToolName('Read'), CanonicalTool.fileRead);

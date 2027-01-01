@@ -31,11 +31,7 @@ final class OutboundMcpClient {
     return _tools;
   }
 
-  Future<OutboundMcpCallResult> callTool({
-    required String toolName,
-    required Map<String, dynamic> arguments,
-    required OutboundMcpCaller caller,
-  }) async {
+  Future<OutboundMcpCallResult> callTool({required String toolName, required Map<String, dynamic> arguments}) async {
     try {
       await _ensureInitialized();
       final result = await _transport.sendRequest(

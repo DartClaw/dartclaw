@@ -20,8 +20,19 @@ final class WorkflowTurnHistory {
   final MessageService _messages;
   final String _grant;
 
-  Future<List<Map<String, dynamic>>> admit(String sessionId, String prompt, {String? channelScope}) async {
-    final active = await _messages.insertMessage(sessionId: sessionId, role: 'user', content: prompt);
+  Future<List<Map<String, dynamic>>> admit(
+    String sessionId,
+    String prompt, {
+    required String turnId,
+    String? channelScope,
+  }) async {
+    final active = await TurnCompletion.admit(
+      _messages,
+      sessionId: sessionId,
+      turnId: turnId,
+      content: prompt,
+      replayScope: channelScope,
+    );
     return [
       {
         ...admittedUserEntry(active),

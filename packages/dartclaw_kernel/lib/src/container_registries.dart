@@ -162,7 +162,6 @@ const builtInRegistryRecords = <RegistryRecord>[
   ),
 ];
 
-const _recordKeys = {'enabled', 'upstreams', 'env', 'rewrite_json'};
 final _routePattern = RegExp(r'^[a-z0-9-]+$');
 final _envKeyPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 // Numeric host spellings (decimal, octal, hex labels) that resolvers read as an
@@ -176,7 +175,7 @@ final _numericHost = RegExp(r'^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*\.?$
 /// other entry replaces the record of its name whole, or adds one, with
 /// `enabled` defaulting to true. Throws [FormatException] naming the offending
 /// `container.registries.<name>…` path and rule. A disabled record is held to
-/// type checks only.
+/// type checks only. Unknown keys never get here: the load sweep refuses them.
 List<RegistryRecord> parseRegistryRecords(Object? raw) {
   const root = 'container.registries';
   if (raw == null) return builtInRegistryRecords;
@@ -192,11 +191,6 @@ List<RegistryRecord> parseRegistryRecords(Object? raw) {
     }
     final value = entry.value;
     if (value is! Map) throw FormatException('$path must be a map.');
-    for (final key in value.keys) {
-      if (!_recordKeys.contains(key)) {
-        throw FormatException('$path.$key is not a registry record field (${_recordKeys.join(', ')}).');
-      }
-    }
     final enabled = value['enabled'];
     if (enabled != null && enabled is! bool) throw FormatException('$path.enabled must be true or false.');
     final builtIn = records[name];
@@ -281,8 +275,6 @@ List<RegistryUpstream> _upstreams(Object? raw, String path) {
       if (item is! Map)
         throw FormatException('$path[$index] must be a map with route and origin.')
       else ...[
-        for (final key in item.keys)
-          if (key != 'route' && key != 'origin') throw FormatException('$path[$index].$key is not an upstream field.'),
         RegistryUpstream(
           route: _string(item['route'], '$path[$index].route'),
           origin: _string(item['origin'], '$path[$index].origin'),
@@ -303,14 +295,11 @@ Map<String, String> _env(Object? raw, String path) {
 List<RegistryJsonRewrite> _rewrites(Object? raw, String path) {
   if (raw == null) return const [];
   if (raw is! List) throw FormatException('$path must be a list of {route, path_prefix, content_types} entries.');
-  const keys = {'route', 'path_prefix', 'content_types'};
   return List.unmodifiable([
     for (final (index, item) in raw.indexed)
       if (item is! Map)
         throw FormatException('$path[$index] must be a map with route, path_prefix and content_types.')
       else ...[
-        for (final key in item.keys)
-          if (!keys.contains(key)) throw FormatException('$path[$index].$key is not a rewrite_json field.'),
         RegistryJsonRewrite(
           route: _string(item['route'], '$path[$index].route'),
           pathPrefix: _string(item['path_prefix'], '$path[$index].path_prefix'),

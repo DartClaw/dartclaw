@@ -42,13 +42,7 @@ DartclawConfig exposedProviderConfig(DartclawConfig base, {bool allConditions = 
     },
   ),
   harness: acpHarnessConfig({
-    'acp-worker': AcpAgentConfig(
-      binary: Platform.resolvedExecutable,
-      topology: AcpAgentTopology.direct,
-      modelProvider: 'anthropic',
-      verification: 'a0_1_goose_direct',
-      requiresGuardMediation: false,
-    ),
+    'acp-worker': AcpAgentConfig(binary: Platform.resolvedExecutable, runsUnguardedOnHost: true),
   }),
   channels: ChannelConfig(
     channelConfigs: {
@@ -82,7 +76,13 @@ DartclawConfig quietExposureConfig(DartclawConfig base) => base.copyWith(
       'slack': {
         'enabled': true,
         'group_access': 'allowlist',
-        'dm_allowlist': ['U0ANA'],
+        'dm_allowlist': [
+          {
+            'id': 'U0ANA',
+            'agent': 'eng-helper',
+            'domains': ['eng'],
+          },
+        ],
         'group_allowlist': [
           {
             'id': 'C0ENG',

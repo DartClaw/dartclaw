@@ -15,9 +15,264 @@ import 'package:test/test.dart';
 
 import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 
+import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
+import 'package:dartclaw_runtime/src/mcp/mcp_server.dart' show McpCaller, McpCallerIdentity;
+
 const _configuredDsn = 'postgresql://runtime:RuntimeSearchSecretX9@injected.invalid/dartclaw';
 
 void main() {
+  test('repairs approved memory after projection failure', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final workspace = AgentWorkspace.managed(
+      agentId: 'lab',
+      dataDir: fixture.root.path,
+      ownerWorkspaceDir: '${fixture.root.path}/workspace',
+    );
+    final config = _config(
+      fixture.root,
+      fixture.dsn,
+      agents: [
+        AgentDefinition(
+          id: 'lab',
+          description: 'Lab',
+          prompt: 'Lab',
+          workspace: workspace,
+          allowedTools: const {'memory_apply', 'memory_read', 'memory_search', 'memory_observe'},
+        ),
+      ],
+    );
+    await (await fixture.open(initialize: true)).close();
+    await WorkspaceService(dataDir: fixture.root.path).prepareManagedAgents([workspace]);
+    await seedCanonicalMemory(
+      workspace.directory,
+      topics: const {
+        'research': ['The obsoleteword document stays in the worktree.', 'A companion approved entry.'],
+      },
+    );
+    await seedCanonicalMemory(config.workspaceDir);
+    Future<DartclawRuntime> boot() async {
+      final writer = await fixture.open();
+      return DartclawRuntime.build(
+        config,
+        dataDir: fixture.root.path,
+        port: 0,
+        harnessFactory: _harnessFactory(),
+        taskBackendFactory: (_) async => writer,
+        stderrLine: (_) {},
+        exitFn: _unexpectedExit,
+        resolvedConfigPath: '${fixture.root.path}/dartclaw.yaml',
+        messageRedactor: MessageRedactor(),
+        resolvedAssets: const ResolvedAssets.embedded(),
+        providerAuthPreflight: FakeProviderAuthPreflight(),
+      );
+    }
+
+    final first = await boot();
+    final observer = await fixture.observe();
+    final session = await first.sessionService.createSession(workspace: workspace);
+    final corpus = MemoryCorpusService(workspaceDir: workspace.directory);
+    addTearDown(corpus.close);
+    final revision = (await corpus.manifest()).collectionRevision;
+    final caller = McpCaller(
+      identity: () => McpCallerIdentity(authorityId: 'agent:lab', sessionId: session.id, agentId: 'lab'),
+    );
+    try {
+      final original = await _callTool(first.server!, 'memory_search', {'query': 'obsoleteword'}, caller: caller);
+      expect(original['results'], hasLength(1));
+      final row = (await observer.query(
+        "SELECT entry_id,entry_revision FROM memory_chunks WHERE text LIKE '%obsoleteword%'",
+      )).single;
+      await observer.execute(
+        "ALTER TABLE memory_chunks ADD CONSTRAINT reject_edit CHECK (text NOT LIKE '%auroralmarker%')",
+      );
+      final saved = await _callTool(first.server!, 'memory_apply', {
+        'expectedRevision': revision,
+        'operations': [
+          {
+            'kind': 'revise',
+            'targetId': row['entry_id'],
+            'expectedEntryRevision': row['entry_revision'],
+            'state': 'active',
+            'correlationId': 'approved-edit',
+            'topic': 'research',
+            'content': 'The auroralmarker document stays in the worktree.',
+          },
+        ],
+      }, caller: caller);
+      expect(saved['canonicalOutcome'], 'committed');
+      expect(saved['indexOutcome'], 'degraded');
+      expect(await observer.query("SELECT locator FROM memory_chunks WHERE text LIKE '%auroralmarker%'"), isEmpty);
+
+      final documents = MemoryIndexProjection.documents(
+        await corpus.readCorpus(),
+        principal: workspace.storagePrincipal,
+      );
+      expect(documents.expand((entry) => entry.chunks), contains(contains('auroralmarker')));
+      expect((await corpus.manifest()).collectionRevision, saved['collectionRevision']);
+
+      expect(saved['collectionRevision'], revision + 1);
+      expect(documents.expand((entry) => entry.chunks), isNot(contains(contains('obsoleteword'))));
+      expect(await observer.query("SELECT locator FROM memory_chunks WHERE text LIKE '%obsoleteword%'"), hasLength(1));
+      final searched = await _callTool(first.server!, 'memory_search', {'query': 'obsoleteword'}, caller: caller);
+      expect(searched['results'], isEmpty);
+      expect(searched['degradedLayers'], contains('memory'));
+    } finally {
+      await first.shutdown();
+    }
+    await observer.execute('ALTER TABLE memory_chunks DROP CONSTRAINT reject_edit');
+    final restarted = await boot();
+    try {
+      final searched = await _callTool(restarted.server!, 'memory_search', {'query': 'auroralmarker'}, caller: caller);
+      expect(
+        (await _callTool(restarted.server!, 'memory_search', {'query': 'obsoleteword'}, caller: caller))['results'],
+        isEmpty,
+      );
+      expect((await corpus.manifest()).collectionRevision, revision + 1);
+      expect((await _callTool(restarted.server!, 'memory_search', {'query': 'auroralmarker'}))['results'], isEmpty);
+      expect((searched['results'] as List).single, containsPair('snippet', contains('auroralmarker')));
+      expect(await observer.query("SELECT locator FROM memory_chunks WHERE text LIKE '%obsoleteword%'"), isEmpty);
+      expect(await observer.query("SELECT user_id FROM memory_chunks WHERE text LIKE '%auroralmarker%'"), [
+        {'user_id': workspace.storagePrincipal},
+      ]);
+    } finally {
+      await restarted.shutdown();
+    }
+  });
+
+  test('repairs live originals and retires only the affected lifetime', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final config = _config(fixture.root, fixture.dsn);
+    Future<StorageWiring> start({bool initialize = false}) async {
+      final owner = await fixture.open(initialize: initialize);
+      if (initialize) {
+        await seedCanonicalMemory(
+          config.workspaceDir,
+          topics: const {
+            'research': ['Current keywords.'],
+          },
+        );
+      }
+      final storage = StorageWiring(
+        config: config,
+        eventBus: EventBus(),
+        taskBackendFactory: (_) async => owner,
+        embeddingProviderFactory: () => fail('lexical requested embeddings'),
+        exitFn: _unexpectedExit,
+      );
+      await storage.wire();
+      addTearDown(storage.dispose);
+      return storage;
+    }
+
+    final original = await start(initialize: true);
+    final observer = await fixture.observe();
+    final rows = <Map<String, Object?>>[];
+    final tracked = RecordingDatabaseBackend(original.hostedTaskBackend!, onRows: rows.addAll);
+    final sessions = SessionService(
+      baseDir: config.sessionsDir,
+      conversations: PostgresConversations(tracked, language: config.database.ftsLanguage),
+    );
+    final parent = await sessions.createSession();
+    final branch = parent.copyWith(id: '00000000-0000-4000-8000-000000000033');
+    final sibling = await sessions.createSession();
+    final turns = original.messages;
+    final admitted = await turns.insertMessage(sessionId: parent.id, role: 'user', content: 'forkcrystal');
+    await turns.insertMessage(sessionId: parent.id, role: 'assistant', content: 'parentonly');
+    await sessions.updateConversationState(parent.id, await sessions.getConversationState(parent.id));
+    await turns.conversations!.branch(
+      destination: branch,
+      link: ConversationBranchLink(
+        mutationId: 'fork',
+        kind: ConversationBranchKind.fork,
+        sourceSessionId: parent.id,
+        sourceMessageId: admitted.id,
+        destinationSessionId: branch.id,
+        destinationMessageId: admitted.id,
+        createdAt: DateTime.timestamp(),
+      ),
+      source: await sessions.getConversationState(parent.id),
+      child: ConversationState(),
+      copies: [admitted],
+      files: const {},
+      editedMetadata: null,
+    );
+    final child = (await turns.getMessage(branch.id, admitted.id))!;
+    final extra = await turns.insertMessage(sessionId: sibling.id, role: 'user', content: 'siblingmarker');
+    for (final session in [
+      await sessions.createSession(type: SessionType.task),
+      await sessions.createSession(type: SessionType.cron),
+      await sessions.createSession(retention: ConversationRetention.process),
+    ]) {
+      await MessageService(
+        baseDir: config.sessionsDir,
+        conversations: turns.conversations,
+        retentionForSession: sessions.retentionFor,
+      ).insertMessage(sessionId: session.id, role: 'user', content: 'forbiddenmarker');
+    }
+    final branchId = ConversationIndexProjection.documentId(branch.id, child.id);
+    expect(await observer.query("SELECT message_id FROM conversation_chunks WHERE text='forkcrystal'"), hasLength(2));
+    rows.clear();
+    await sessions.clearCurrentLifetime(
+      parent.id,
+      await sessions.getConversationState(parent.id),
+      DateTime.timestamp(),
+    );
+    expect(rows.expand((row) => row.keys), isNot(contains(anyOf('content', 'text', 'content_tsv'))));
+    expect(rows.toString(), isNot(contains(extra.content)));
+    expect(await observer.query("SELECT message_id FROM conversation_chunks WHERE text='forkcrystal'"), [
+      {'message_id': branchId},
+    ]);
+    final evidence = [
+      for (final id in ['live', 'removed'])
+        EvidenceRecordInput(
+          externalId: id,
+          body: '${id}first ${'word ' * 97}\n\n${id}second',
+          url: 'https://example.test/$id',
+          author: 'Jo',
+          createdAt: DateTime.utc(2026),
+          domains: DomainLabels.parse(['eng'], field: 'domains'),
+        ),
+    ];
+    Future<EvidenceDropResult> drop(List<EvidenceRecordInput> records) =>
+        original.evidence.applyDrop(source: 'git:restore', mode: EvidenceDropMode.snapshot, records: records);
+    await drop(evidence);
+    expect(await observer.query('SELECT locator FROM evidence_chunks'), hasLength(4));
+    await observer.execute("DELETE FROM evidence_chunks WHERE chunk_index=1 AND locator LIKE '%live'");
+    expect((await drop([evidence.first])).unchanged, 1);
+    expect(await observer.query('SELECT locator FROM evidence_chunks'), hasLength(1));
+    expect(await observer.execute('DELETE FROM conversation_chunks WHERE message_id=?', [branchId]), 1);
+    await original.dispose();
+    expect(await observer.execute("UPDATE memory_chunks SET content_tsv=to_tsvector('english','wronglanguage')"), 1);
+    final restored = await start();
+    expect(
+      await observer.query(
+        "SELECT locator FROM memory_chunks WHERE content_tsv IS DISTINCT FROM to_tsvector('english',text)",
+      ),
+      isEmpty,
+    );
+    expect((await restored.conversationSearch.search('forkcrystal')).single.documentId, branchId);
+    expect((await restored.messages.getMessage(branch.id, child.id))?.content, child.content);
+    expect(await restored.conversationIndex.search('forkcrystal', userId: 'agent:other'), isEmpty);
+    expect(
+      (await restored.conversationSearch.searchOriginals(
+        'forkcrystal',
+        principal: 'owner',
+        documentIds: {ConversationIndexProjection.documentId(sibling.id, child.id)},
+        limit: 10,
+      )).hits,
+      isEmpty,
+    );
+    expect(await restored.conversationSearch.search('parentonly OR forbiddenmarker'), isEmpty);
+    expect(await observer.query('SELECT message_id FROM conversation_chunks'), hasLength(2));
+    final visible = DomainLabels.parse(['eng'], field: 'domains');
+    final hits = await restored.evidenceSearch('livesecond', limit: 5, anyLabelOf: visible);
+    final locator = EvidenceLocator('git:restore', 'live').toString();
+    expect(hits.single.id, locator);
+    expect((await restored.evidence.recordByLocator(locator, anyLabelOf: visible))?.body, evidence.first.body);
+    expect(await restored.evidenceSearch('livesecond', limit: 5, anyLabelOf: DomainLabels.empty), isEmpty);
+    expect(await restored.evidenceSearch('removedfirst', limit: 5), isEmpty);
+    expect(await restored.evidence.recordByLocator(const EvidenceLocator('git:restore', 'removed').toString()), isNull);
+  });
   setUpAll(initEmbeddedTemplates);
   tearDownAll(resetTemplates);
   test('unknown PostgreSQL language aborts before search services are composed', () async {
@@ -117,15 +372,9 @@ void main() {
         expect(results, hasLength(1));
         expect((results.single as Map<String, dynamic>)['snippet'], contains(memoryText));
 
-        final statusResponse = await runtime.server!.handler(
-          Request('GET', Uri.parse('http://localhost/api/memory/status')),
-        );
-        final status = jsonDecode(await statusResponse.readAsString()) as Map<String, dynamic>;
-        final searchStatus = status['search'] as Map<String, dynamic>;
-        final indexStatus = status['index'] as Map<String, dynamic>;
-        expect(statusResponse.statusCode, 200);
-        expect(searchStatus['indexEntries'], 1);
-        expect(indexStatus['derivedChunkCount'], 1);
+        final memoryPage = await runtime.server!.handler(Request('GET', Uri.parse('http://localhost/memory')));
+        expect(memoryPage.statusCode, 200);
+        expect(await memoryPage.readAsString(), contains('1</span> <span class="metric-sub-inline">rebuildable rows'));
 
         final knowledgeResponse = await runtime.server!.handler(
           Request('GET', Uri.parse('http://localhost/knowledge?q=celestialdurability&layer=memory')),
@@ -152,7 +401,6 @@ void main() {
           'replacement': ['A replacement corpus row that must not publish after the injected failure.'],
         },
       );
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: 'postgres-live-test');
       await validatePostgresFtsLanguage(backend, config.database.ftsLanguage);
       final persistentIndex = PostgresFtsIndex(
         backend,
@@ -212,12 +460,12 @@ void main() {
         expect(searched['degradedLayers'], contains('memory'));
         expect(searched['degradations'], contains(containsPair('reason', 'indexNotCurrent')));
 
-        final statusResponse = await runtime.server!.handler(
-          Request('GET', Uri.parse('http://localhost/api/memory/status')),
+        final memoryPage = await runtime.server!.handler(Request('GET', Uri.parse('http://localhost/memory')));
+        expect(memoryPage.statusCode, 200);
+        expect(
+          await memoryPage.readAsString(),
+          contains(RegExp('status-badge-warning">\\s*degraded<', caseSensitive: false)),
         );
-        final status = jsonDecode(await statusResponse.readAsString()) as Map<String, dynamic>;
-        expect(statusResponse.statusCode, 200);
-        expect(status['index'], containsPair('state', 'degraded'));
         _expectNoDatabaseFiles(dataDir);
       } finally {
         await runtime?.shutdown();
@@ -227,8 +475,14 @@ void main() {
   });
 }
 
-Future<Map<String, dynamic>> _callTool(DartclawServer server, String name, Map<String, dynamic> arguments) async {
-  final raw = await server.mcpHandler.handleRequest(
+Future<Map<String, dynamic>> _callTool(
+  DartclawServer server,
+  String name,
+  Map<String, dynamic> arguments, {
+  McpCaller? caller,
+}) async {
+  final protocol = caller == null ? server.mcpHandler : server.mcpHandler.forCaller(caller);
+  final raw = await protocol.handleRequest(
     jsonEncode({
       'jsonrpc': '2.0',
       'id': 1,
@@ -246,8 +500,13 @@ Future<Map<String, dynamic>> _callTool(DartclawServer server, String name, Map<S
 
 HarnessFactory _harnessFactory() => HarnessFactory()..register('claude', (_) => FakeAgentHarness());
 
-DartclawConfig _config(Directory dataDir, String dsn, {String ftsLanguage = 'english'}) => DartclawConfig(
-  agent: const AgentConfig(provider: 'claude'),
+DartclawConfig _config(
+  Directory dataDir,
+  String dsn, {
+  String ftsLanguage = 'english',
+  List<AgentDefinition> agents = const [],
+}) => DartclawConfig(
+  agent: AgentConfig(provider: 'claude', definitions: agents),
   credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
   providers: ProvidersConfig(entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)}),
   gateway: const GatewayConfig(authMode: 'none'),

@@ -215,21 +215,6 @@ void main() {
       expect(result.single.effort, '   ');
     });
 
-    test('unknown keys in map are ignored and warning emitted', () {
-      final warns = <String>[];
-      final result = GroupEntry.parseList(
-        [
-          {'id': 'grp-1', 'unknown_key': 'value'},
-        ],
-        field: 'x.group_allowlist',
-        onWarning: warns.add,
-      );
-      expect(result, hasLength(1));
-      expect(result[0].id, 'grp-1');
-      expect(warns, hasLength(1));
-      expect(warns[0], contains('unknown key'));
-    });
-
     test('mixed list (strings + maps) produces correct combined result', () {
       final warns = <String>[];
       final result = GroupEntry.parseList(
@@ -309,18 +294,6 @@ void main() {
         {'id': '+46700000001', 'agent': 'ana'},
       ], field: 'signal.dm_allowlist');
       expect(result.single, const GroupEntry(id: '+46700000001', agent: 'ana'));
-    });
-
-    test('an unknown key still warns, naming the config path of the list being parsed', () {
-      final warns = <String>[];
-      GroupEntry.parseList(
-        [
-          {'id': '+46700000001', 'agnet': 'ana'},
-        ],
-        field: 'signal.dm_allowlist',
-        onWarning: warns.add,
-      );
-      expect(warns.single, startsWith('signal.dm_allowlist: unknown key "agnet"'));
     });
 
     test('the missing-id and duplicate rules are unchanged and name the same path', () {

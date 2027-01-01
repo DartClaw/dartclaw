@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show HarnessFactory;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime, PrCreator, customWorkflowsDir;
-import 'package:dartclaw_testing/dartclaw_testing.dart' show openPreparedTaskBackend;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
     show WorkflowAssetSourceResolver, WorkflowDefinitionParser, WorkflowDefinition, WorkflowDefinitionResolver;
 import 'package:path/path.dart' as p;
@@ -150,7 +149,6 @@ final class E2EFixture {
   final int dailyTokenBudget;
   final bool loopDetectionEnabled;
   final String loggingLevel;
-  final bool threadBindingEnabled;
   final String taskCompletionAction;
   final bool workspaceGitSyncEnabled;
   final bool workspaceGitSyncPushEnabled;
@@ -178,7 +176,6 @@ final class E2EFixture {
     int dailyTokenBudget = 5000000,
     bool loopDetectionEnabled = true,
     String loggingLevel = 'FINE',
-    bool threadBindingEnabled = true,
     String taskCompletionAction = 'accept',
     bool workspaceGitSyncEnabled = false,
     bool workspaceGitSyncPushEnabled = true,
@@ -215,7 +212,6 @@ final class E2EFixture {
       dailyTokenBudget: dailyTokenBudget,
       loopDetectionEnabled: loopDetectionEnabled,
       loggingLevel: loggingLevel,
-      threadBindingEnabled: threadBindingEnabled,
       taskCompletionAction: taskCompletionAction,
       workspaceGitSyncEnabled: workspaceGitSyncEnabled,
       workspaceGitSyncPushEnabled: workspaceGitSyncPushEnabled,
@@ -245,7 +241,6 @@ final class E2EFixture {
     required this.dailyTokenBudget,
     required this.loopDetectionEnabled,
     required this.loggingLevel,
-    required this.threadBindingEnabled,
     required this.taskCompletionAction,
     required this.workspaceGitSyncEnabled,
     required this.workspaceGitSyncPushEnabled,
@@ -278,8 +273,6 @@ final class E2EFixture {
   E2EFixture withTaskCompletionAction(String value) => _copy(taskCompletionAction: value);
 
   E2EFixture withLoggingLevel(String value) => _copy(loggingLevel: value);
-
-  E2EFixture withThreadBinding(bool value) => _copy(threadBindingEnabled: value);
 
   /// Switches provider and aligns unspecified per-role models with the new
   /// provider's preset (so `withProvider(value: 'claude', ...)` does not leave
@@ -393,7 +386,6 @@ final class E2EFixture {
       tasks: TaskConfig(completionAction: taskCompletionAction),
       // Workflow fixtures exercise the harness and tool guards independently of the external classifier.
       security: SecurityConfig(guards: GuardConfig(enabled: guardsEnabled), contentGuardEnabled: false),
-      features: FeaturesConfig(threadBinding: ThreadBindingFeatureConfig(enabled: threadBindingEnabled)),
     );
 
     return E2EFixtureInstance._(
@@ -430,7 +422,6 @@ final class E2EFixture {
     int? dailyTokenBudget,
     bool? loopDetectionEnabled,
     String? loggingLevel,
-    bool? threadBindingEnabled,
     String? taskCompletionAction,
     bool? workspaceGitSyncEnabled,
     bool? workspaceGitSyncPushEnabled,
@@ -460,7 +451,6 @@ final class E2EFixture {
       dailyTokenBudget: dailyTokenBudget ?? this.dailyTokenBudget,
       loopDetectionEnabled: loopDetectionEnabled ?? this.loopDetectionEnabled,
       loggingLevel: loggingLevel ?? this.loggingLevel,
-      threadBindingEnabled: threadBindingEnabled ?? this.threadBindingEnabled,
       taskCompletionAction: taskCompletionAction ?? this.taskCompletionAction,
       workspaceGitSyncEnabled: workspaceGitSyncEnabled ?? this.workspaceGitSyncEnabled,
       workspaceGitSyncPushEnabled: workspaceGitSyncPushEnabled ?? this.workspaceGitSyncPushEnabled,
@@ -597,7 +587,6 @@ final class E2EFixtureInstance {
       runtimeCwd: runtimeCwd,
       environment: environment,
       harnessFactory: harnessFactory ?? HarnessFactory(),
-      taskBackendFactory: (_) => openPreparedTaskBackend(),
       stderrLine: (_) {},
       exitFn: (code) => throw StateError('Headless runtime exited with code $code'),
       prCreator: prCreator,

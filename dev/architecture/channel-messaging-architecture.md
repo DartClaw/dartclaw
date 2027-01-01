@@ -1,8 +1,8 @@
 # DartClaw Channel Messaging Architecture
 
-How messages from WhatsApp, Signal, Google Chat and Slack are normalized, access-gated, routed to agent turns and answered through channel adapters, including thread binding, task and workflow-run notifications, run approvals from chat, and the governance around shared channels. Session keys and scoping belong to [session-state-architecture.md](session-state-architecture.md), turn execution to [control-protocol.md](control-protocol.md), guards, audit and emergency enforcement to [security-architecture.md](security-architecture.md), the task lifecycle to [task-execution-architecture.md](task-execution-architecture.md), and config keys to [configuration-architecture.md](configuration-architecture.md).
+How messages from WhatsApp, Signal, Google Chat and Slack are normalized, access-gated, routed to agent turns and answered through channel adapters, including task and workflow-run notifications, run approvals from chat, and the governance around shared channels. Session keys and scoping belong to [session-state-architecture.md](session-state-architecture.md), turn execution to [control-protocol.md](control-protocol.md), guards, audit and emergency enforcement to [security-architecture.md](security-architecture.md), the task lifecycle to [task-execution-architecture.md](task-execution-architecture.md), and config keys to [configuration-architecture.md](configuration-architecture.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -21,7 +21,7 @@ Three principles shape the code:
 
 1. **Normalize early.** Each adapter converts its platform payload into one `ChannelMessage` at the ingress point. Nothing downstream sees WhatsApp JIDs, Chat space payloads or Signal envelopes.
 2. **Outpost pattern.** WhatsApp and Signal use external binaries managed as subprocesses and spoken to over their native HTTP APIs ([ADR-005](../adrs/005-whatsapp-integration.md)). No shared runtime, no dependency contamination.
-3. **Core abstractions, platform packages.** `Channel`, `ChannelManager`, `MessageQueue`, thread binding and `ChannelTaskBridge` live in `dartclaw_core`; adapters live in their own packages and depend on core, never on each other. `ChannelWiring` in `dartclaw_runtime` assembles it all.
+3. **Core abstractions, platform packages.** `Channel`, `ChannelManager`, `MessageQueue`, `RunThreadBindingStore` and `ChannelTaskBridge` live in `dartclaw_core`; adapters live in their own packages and depend on core, never on each other. `ChannelWiring` in `dartclaw_runtime` assembles it all.
 
 Chat-side behavior is model-first: no host code parses chat prose into task, review or advisor commands ([ADR-054](../adrs/054-model-first-delegation-and-one-authority-per-concern.md); `dev/tools/fitness/check_no_prose_parsing.sh` keeps it so). The deterministic exceptions are the reserved commands in §4.2, which are enforcement and must not depend on a model turn.
 
@@ -35,24 +35,24 @@ Chat-side behavior is model-first: no host code parses chat prose into task, rev
 
 | Channel | Metadata keys |
 |---------|---------------|
-| Google Chat | `spaceName`, `spaceType`, `spaceDisplayName`, `senderDisplayName`, `senderAvatarUrl`, `messageName`, `messageCreateTime`, `threadId` for webhook or `threadName` for Space Events |
+| Google Chat | `spaceName`, `spaceType`, `spaceDisplayName`, `senderDisplayName`, `senderAvatarUrl`, `messageName`, `threadId` |
 | WhatsApp | `pushname`, `repliedToId` |
 | Signal | `sourceName`, `sourceUuid` |
 | Slack | `spaceName` (conversation ID), `threadId`, `senderDisplayName`, `messageTs` |
 
 `senderDisplayName` reads `senderDisplayName`, then `pushname`, then `sourceName`.
 
-**Thread key.** `threadId` (`threadIdMetadataKey`) is the platform-neutral thread key. Slack and the Google Chat webhook set it. `ChannelManager.deriveSessionKey` adds it to the session key under every scope. The queue and its early acknowledgements copy it to reply metadata for the adapter. Google Chat Space Events still supplies its native name as `threadName` for bindings, and that path retains its space key. A message without `threadId` uses its unthreaded key.
+**Thread key.** `threadId` (`threadIdMetadataKey`) is the platform-neutral thread key. Slack and both Google Chat ingress paths set it. `ChannelManager.deriveSessionKey` adds it to the session key under every scope. The queue and its early acknowledgements copy it to reply metadata for the adapter. A message without `threadId` uses its unthreaded key.
 
 **Attachments.** Slack and Google Chat download files after access checks. Each `ChannelMessage` keeps its own ordered attachments through debounce and pause. Channel dispatch stages the files per source and records a manifest for each source even when several share one turn.
 
 ### 2.2 ChannelResponse
 
-`ChannelResponse` carries `text`, `mediaAttachments`, `metadata`, `replyToMessageId` and `structuredPayload` (Chat Cards v2, Slack blocks). A producer that sets `structuredPayload` also sets `text`: it is the delivery fallback when structured rendering is unavailable or fails. Adapters deliver that `text` verbatim and never re-derive one from the payload; an empty `text` may become a generic placeholder.
+`ChannelResponse` carries `text`, `mediaAttachments`, `metadata` and `structuredPayload` (Chat Cards v2, Slack blocks). A producer that sets `structuredPayload` also sets `text`: it is the delivery fallback when structured rendering is unavailable or fails. Adapters deliver that `text` verbatim and never re-derive one from the payload; an empty `text` may become a generic placeholder.
 
 ### 2.3 Channel contract
 
-`Channel` (`channel.dart`) declares `name`, `type`, `connect`, `sendMessage`, `startTyping` / `stopTyping` (default no-op), `ownsJid`, `disconnect`, `formatResponse` and `threadedNotifications` (default null, §5.1).
+`Channel` (`channel.dart`) declares `name`, `type`, `connect`, `sendMessage`, `startTyping` / `stopTyping` (default no-op), `ownsJid`, `disconnect`, `formatResponse`, `sendsFiles` (default false, §8) and `threadedNotifications` (default null, §5.1).
 
 `ownsJid` is the routing predicate `ChannelManager` uses to find the adapter for a message:
 
@@ -75,7 +75,7 @@ Chat-side behavior is model-first: no host code parses chat prose into task, rev
 
 **Adapters.** WhatsApp (`handleWebhook`), Signal (SSE `_handleEvent`), Google Chat (`GoogleChatWebhookHandler`, `GoogleChatSpaceEventsWiring`) and Slack (`SlackChannel` over the envelope dispatch, §13.1) parse, drop their own and bot messages, and normalize. The numbered stages below match the figure.
 
-1. **Access gate.** Every path calls `ChannelInboundGate.evaluate` (`inbound_gate.dart`): DM messages go through `DmAccessController` (`pairing`, `allowlist`, `open`, `disabled`), group messages through `GroupAccessMode` and the group allowlist, then through `MentionGating`, which applies to group messages only. The gate is pure. It returns a `ChannelInboundDecision` and each adapter keeps its own logging and pairing effect: Google Chat and Slack post the pairing code into the conversation, WhatsApp and Signal only record it for confirmation through the settings page or the `dm-pairing` API. A `DmAccessController` allows 3 pending pairings, 8-character codes, 1 hour expiry. A missing controller or `MentionGating` admits at that stage. WhatsApp and Signal put nothing in `mentionedJids`, so group gating there depends on `mention_patterns`; Slack admits an un-mentioned reply in a thread the bot took part in (§13.2). The Google Chat Space Events path runs the gate with mention gating off and acks (never nacks) a refused message. A registered Chat or Slack slash command also skips mention gating.
+1. **Access gate.** Every path decides through `ChannelInboundGate.evaluate` (`inbound_gate.dart`): DM messages go through `DmAccessController` (`pairing`, `allowlist`, `open`, `disabled`), group messages through `GroupAccessMode` and the group allowlist, then through `MentionGating`, which applies to group messages only. The gate is pure. It returns a `ChannelInboundDecision` and each adapter keeps its own logging and pairing effect: Google Chat and Slack post the pairing code into the conversation, WhatsApp and Signal only record it for confirmation through the settings page or the `dm-pairing` API. A `DmAccessController` allows 3 pending pairings, 8-character codes, 1 hour expiry. A missing controller or `MentionGating` admits at that stage. WhatsApp and Signal put nothing in `mentionedJids`, so group gating there depends on `mention_patterns`. Slack and Google Chat call the gate through `ThreadParticipation` (`thread_participation.dart`), the one owner of the thread exception: an un-mentioned reply is admitted in a thread the bot takes part in. It keeps a bounded in-memory record (2,000 threads) of threads the bot was addressed or posted in, and on a miss, such as after a restart, asks the channel's lookup once per thread (§10.1, §13.2). The Google Chat Space Events path acks (never nacks) a refused message. A registered Chat or Slack slash command skips mention gating.
 2. **Deduplication.** One `MessageDeduplicator` (bounded insertion-ordered set, capacity 1000, keyed on the Chat message resource name) is shared by the Chat webhook and Pub/Sub paths so a message that arrives on both is processed once. It exists only when space events are enabled, Pub/Sub is configured and the user OAuth client resolves; without it the webhook path skips deduplication. Slack Events API requests use their own ledger keyed on `event_id`, checked per envelope before the gate runs (§13.1). WhatsApp and Signal do not deduplicate.
 3. **ChannelManager.** Derives the ordinary channel session key and checks whether to hold the message for a pause. Reserved commands pass the pause check. A message no channel owns is dropped with a warning.
 4. **Bridge.** `ChannelTaskBridge.tryHandle` (§4). Without a bridge (tests) the message goes straight to the queue.
@@ -97,18 +97,16 @@ Chat-side behavior is model-first: no host code parses chat prose into task, rev
 | 0 | Reserved command (§4.2) | when recognized, whether executed or refused |
 | 1 | Per-sender rate limit (`SlidingWindowRateLimiter`) | when over the limit; admins and reserved commands are exempt; the sender gets a rejection reply naming the limit |
 
-The same rate limit applies to bound and unbound threads. Pause replay enters the queue directly.
+Pause replay enters the queue directly.
 
 ### 4.2 Reserved commands
 
-`ReservedCommandHandler` (`dartclaw_runtime/lib/src/runtime/reserved_command_handler.dart`) recognizes `/stop` (and `stop!`), `/pause`, `/resume`, `/bind <taskId>`, `/unbind`, matching only the exact command or the command followed by a space. They are deterministic on purpose and bypass both rate limiting and pause queueing. All of them are admin-only (`governance.admin_senders`; an empty list makes every sender an admin). A refusal sends the reply and first writes one `AuditEntry` through `GuardAuditLogger.writeEntry`: guard `ReservedCommand`, hook `channel_command`, verdict `block`, the command name without arguments as `tool`. A missing logger writes nothing and a failing write is logged; the reply is sent either way. Admin commands write no entry.
+`ReservedCommandHandler` (`dartclaw_runtime/lib/src/runtime/reserved_command_handler.dart`) recognizes `/stop` (and `stop!`), `/pause`, `/resume`, matching only the exact command or the command followed by a space. They are deterministic on purpose and bypass both rate limiting and pause queueing. All of them are admin-only (`governance.admin_senders`; an empty list makes every sender an admin). A refusal sends the reply and first writes one `AuditEntry` through `GuardAuditLogger.writeEntry`: guard `ReservedCommand`, hook `channel_command`, verdict `block`, the command name without arguments as `tool`. A missing logger writes nothing and a failing write is logged; the reply is sent either way. Admin commands write no entry.
 
 | Command | Effect |
 |---------|--------|
 | `/stop`, `stop!` | `EmergencyStopHandler`: cancel active turns and running tasks (security-architecture, emergency controls) |
 | `/pause` / `/resume` | §9.3 |
-| `/bind <taskId>` | bind the current thread to a live task (§5.4); needs `features.thread_binding.enabled` |
-| `/unbind` | remove the current thread's task binding |
 
 Google Chat registers its own slash commands (`/new`, `/reset`, `/status`, `/stop`, `/pause`, `/resume`) and handles them in `SlashCommandHandler` (§10.6), which gates `/pause`, `/resume` and `/stop` on the same admin predicate but writes no audit entry. Slack registers `/stop`, `/pause`, `/resume` and routes them through the reserved-command path (§13.3).
 
@@ -122,7 +120,6 @@ No host grammar turns chat text into tasks or reviews. The surfaces are:
 | `task_create` MCP tool | any channel turn | the model decides; the calling turn's `TurnProvenance` is recorded as the task's run origin (§4.4) |
 | `task_review` MCP tool (`accept`, `reject`, `push_back`) | any channel turn | model-invoked. A chat caller needs a live admin sender and a task from its admitted conversation. A delegated turn cannot review |
 | Accept / Reject card buttons | Google Chat (`task_accept`, `task_reject` in `CARD_CLICKED`) | `ChannelReviewHandler` wrapped by `adminGatedReviewHandler`, audited as guard `TaskReviewGate` (`task/channel_review_gate.dart`). The card route must match the admitted task origin. The clicker is recorded as resolver `admin` when `governance.admin_senders` lists it, else `channel` (empty list: every sender may act, none recorded as admin), on a `review_feedback` row committed with the status change; a row that cannot be written leaves the task in review |
-| `task_bind`, `task_unbind` tools; `/bind`, `/unbind` | threaded channels | admin-gated twins (§5.4) |
 
 The review-ready notification tells the reader to open the web UI "or tell me here to accept or reject it"; the latter reaches the agent as an ordinary turn.
 
@@ -149,56 +146,52 @@ captured at turn admission. A direct conversational turn uses its live `TurnProv
 
 ---
 
-## 5. Thread Binding
+## 5. Run Threads
 
-A task binding gives replies in a channel thread the associated task ID. A run binding holds the thread a workflow run posts into.
-
-Task binding is opt-in through `features.thread_binding.enabled` (default off). The `ThreadBindingStore` itself exists when that flag is on **or** `workflow.chat_notifications` is configured, so `chat_notifications` alone gives one thread per run and no task binding. `ChannelWiring.taskThreadBindingStore` is the store only while the flag is on, and every task-binding reader and writer goes through it.
+A run thread is the chat thread a workflow run posts into when the run was started outside chat. A run started in chat posts to its origin and a task posts to its own recorded origin, so neither needs a stored thread (§6).
 
 ### 5.1 The `ThreadedNotifications` capability
 
-`Channel.threadedNotifications` (`threaded_notifications.dart`) is the single declaration that a channel threads. A channel without it cannot hold a binding, and core never names a platform's thread key. `ChannelManager.threadedNotificationsFor(channelType)` resolves it.
+`Channel.threadedNotifications` (`threaded_notifications.dart`) is the single declaration that a channel threads. A channel without it cannot hold a run thread, and core never names a platform's thread key. `ChannelManager.threadedNotificationsFor(channelType)` resolves it.
 
 | Operation | Role |
 |-----------|------|
-| `extractThread(metadata)` | Thread identity of an inbound message, or null. Google Chat: the webhook’s `threadId` or the Space Events adapter’s `threadName` (`spaces/X/threads/Y`). Slack: `<conversationId>:<thread_ts>` from `spaceName` and `threadId` |
+| `extractThread(metadata)` | Thread identity of an inbound message, or null. Google Chat: `threadId` (`spaces/X/threads/Y`). Slack: `<conversationId>:<thread_ts>` from `spaceName` and `threadId` |
 | `render(ChannelNotification)` | Turns a semantic notification (kind `task` or `run`, text, title, status, body, error, facts, `reviewActions`, labelled `actions` with `actionData`) into the channel's native card or blocks beside its plain text |
 | `sendToNewThread(recipient, response, threadKey:)` | First message of a thread; returns `ThreadedPost(threadId, messageId)` or null |
 | `sendToThread(recipient, response, threadId:)` | Message into an existing thread; same return |
 | `edit(recipient, messageId, response)` | Replaces a posted message, buttons included; returns whether the channel accepted it |
 
-WhatsApp and Signal declare nothing and receive plain `sendMessage` calls. Slack's two sends also record bot participation so a mention-free reply in a thread the bot opened is admitted.
+WhatsApp and Signal declare nothing and receive plain `sendMessage` calls. The sends of both adapters also record bot participation so a mention-free reply in a thread the bot opened is admitted.
 
-### 5.2 Model and store
+### 5.2 Store and lifecycle
 
-`ThreadBinding` (`thread_binding.dart`) is immutable: `channelType`, `threadId`, `kind` (`task` or `run`), `targetId`, `createdAt`, `lastActivity`. The compound key is `<channelType>::<threadId>`. `ThreadBinding.task(...)` and `ThreadBinding.run(...)` are the constructors. JSON keeps `taskId` for a task, uses `runId` for a run and adds `kind`. A row without `kind` reads as a task. The decoder ignores `sessionKey` in older rows.
+`RunThreadBinding` (`run_thread_binding.dart`) is immutable: `channelType`, `threadId`, `runId`, keyed `<channelType>::<threadId>`. `RunThreadBindingStore` exists only when `workflow.chat_notifications` is configured. It persists to the `thread_bindings` table, or to `thread-bindings.json` in standalone mode, and publishes each change to its synchronous view after commit. A stored row without a `runId` is ignored on load.
 
-`ThreadBindingStore` is an in-memory map backed by `<dataDir>/thread-bindings.json` (atomic temp-file-and-rename writes). Writes serialize by path and publish the new map to synchronous lookups only after the rename succeeds. Under the same lock, task writers check the current task status before claiming a free thread. Removal compares kind, target and creation time at the selected key, so a reply can refresh activity without invalidating the removal. For a chat caller, `task_unbind` checks every destination under the lock and leaves all bindings intact if any falls outside the caller's thread. `load()` keeps every well-formed row, because it runs before channels register and cannot tell an unresolvable row from one whose channel is still starting. Retirement is left to the idle sweep and `reconcile`.
-
-### 5.3 Reply context and lifecycle
-
-At channel dispatch, `ThreadBindingStore.recordTaskReply` looks up the current task binding by channel type and the identity from `ThreadedNotifications.extractThread`. It refreshes `lastActivity` and returns the task ID for the active turn. The reply uses the ordinary channel session, history, reader and execution policy. The binding requires no task session and grants no access to the task transcript.
-
-[![Thread binding lifecycle: creation, reply context, removal, startup reconcile](diagrams/channels-thread-binding-lifecycle.svg)](diagrams/channels-thread-binding-lifecycle.svg)
+[![Run thread lifecycle: created with a run's first post, held while the run is live, removed after its last post or at startup](diagrams/channels-run-thread-lifecycle.svg)](diagrams/channels-run-thread-lifecycle.svg)
 
 | Phase | Mechanism |
 |-------|-----------|
-| Creation | Task bindings come from `/bind`, `task_bind` and `POST /api/tasks/<id>/bindings`. A run binding is written for a run started outside chat that opens a thread at its configured destination (§6) |
-| Active | Dispatch looks up the current task binding and refreshes `lastActivity` |
-| Removal | `ThreadBindingLifecycleManager` subscribes to `TaskStatusChangedEvent` and deletes a task's bindings when the task reaches a terminal state. A periodic sweep (every 5 minutes) removes task bindings idle longer than `features.thread_binding.idle_timeout_minutes` (default 60). `/unbind` and `DELETE /api/tasks/<id>/bindings/...` remove one binding. `task_unbind` removes all bindings for the task. The run subscriber deletes a run binding after its terminal post. The sweep skips run bindings so an approval can wait longer than the timeout |
-| Startup | `reconcileThreadBindings` (`runtime/service_wiring_notifications.dart`) passes the non-terminal task IDs and run IDs to `ThreadBindingStore.reconcile`, dropping bindings of terminal or unknown targets, then `ThreadBindingLifecycleManager` starts (`ServiceWiring._wireThreadBinding`) |
+| Creation | `WorkflowRunNotificationSubscriber` writes the binding when the run's first post opens a thread at the configured destination. It is the store's only writer |
+| Live | The run's later posts go to that thread. `ChannelWiring.tookPartInGoogleChatThread` counts it as a thread the bot takes part in, so a mention-free reply is admitted after a restart. No idle timeout applies: an approval can wait any length of time |
+| Removal | The subscriber deletes the binding after the run's terminal post |
+| Startup | `reconcileRunThreads` (`runtime/service_wiring_notifications.dart`) keeps the bindings of non-terminal runs and drops the rest |
 
-The manager serializes its cleanup operations; `dispose()` cancels new work and drains pending writes, and a persistence failure is logged without blocking later cleanup.
-
-### 5.4 Writers and conflicts
-
-Three explicit writers create or remove task bindings: `/bind` and `/unbind`, `task_bind` and `task_unbind` (MCP tools), and the `/api/tasks/<id>/bindings` routes. All resolve the thread through the capability, so the read and write sides agree on the key. Each bind writer refuses a terminal or unknown task and a thread already bound to another task. An operator managing bindings sees a conflict when the thread has a run binding. Chat writers can only act on work from their own admitted conversation. A writer cannot remove a run binding. The `channel_type` enum of `task_bind` is the registered channels that declare the capability, read at each call; the API route answers 400 for a channel without it and 409 for a terminal task. `/bind` and `/unbind` act on the thread the message was typed in, so Slack registers neither as a slash command (a slash payload carries no thread).
+A reply in a run thread is an ordinary message: the channel route decides its session, history, reader and execution policy. The binding does not route it or add context to it.
 
 ---
 
 ## 6. Notifications and Run Approvals
 
 ### 6.1 Delivery
+
+`ChannelClaims.send` reserves each reply part, task notice, run post, approval edit and push-back revision
+before calling the receiver. The dispatch ID derives from the admitted attempt, committed revision or event
+and part. Its target fingerprints the native route and content. The last transport guard still checks the
+loaded Reader, route and writer. Native I/O runs outside the transaction. A receiver ID confirms that effect
+alone. A thread open with no receipt cannot fall back to another post. Owner recovery marks outstanding
+sends uncertain and fences their old continuations. [Operator evidence](../../docs/guide/postgresql.md#channel-delivery-evidence)
+settles the matching ID, target and revision once. Other deliveries continue independently.
 
 `TaskNotificationSubscriber` and `WorkflowRunNotificationSubscriber` (`dartclaw_runtime/lib/src/task/`) build a
 `ChannelNotification` and deliver it through `ChannelNotificationDelivery`. Channel work uses its stored Run Origin.
@@ -208,8 +201,7 @@ thread or failed post stops delivery. Logs record the refusal or failure separat
 notification body. Revocation stops future writes. Recipients can still see bytes already delivered.
 
 **Task notifications.** A chat-origin task posts the running, review, accepted, rejected and failed notices in its
-original thread or unthreaded conversation. The channel renderer chooses cards or text. The thread binding flag
-controls whether a conversation can carry bound task context. Task push-back rechecks work authority before transition
+original thread or unthreaded conversation. The channel renderer chooses cards or text. Task push-back rechecks work authority before transition
 and revalidates the origin before creating the feedback turn and before delivering its reply. The delegated turn
 carries the task ID and original Reader. Cancelling the task stops its own revision turn and blocks unsent reply
 chunks, including queued retries. Budget and loop notices use the same return route.
@@ -228,7 +220,7 @@ chunks, including queued retries. Budget and loop notices use the same return ro
 
 - A chat-origin run posts into its original authorized thread or as plain messages in its original unthreaded conversation.
 - A run started outside chat uses `workflow.chat_notifications` when configured. Threaded destinations open one
-  `run-<id>` thread and track it with a `ThreadBinding.run`. Unthreaded destinations receive plain messages.
+  `run-<id>` thread and track it with a `RunThreadBinding`. Unthreaded destinations receive plain messages.
 - An unknown or incomplete origin with no provable route produces no post.
 
 Events are chained per run ID. One run's posts keep event order, including opening a configured thread before later
@@ -282,23 +274,31 @@ Reader and work access are independent, including when a later thread cites the 
 
 ### 7.1 MessageQueue
 
+On the server the adapter caches shorten the replay path. The stable identity is the signed Slack
+`event_id` (Events API or Socket Mode), Google Chat message resource name (webhook or Space Events), or native
+message ID on other channels. Access checks precede these claims. The queue checks each original's sender and
+thread again and removes admitted copies before forming the input. The original, attempt and each admitted
+`channel_claims` receipt commit together. GitHub deliveries use the same owner inside workflow insertion.
+A different delivery for an active pull request still passes through the separate active-run guard.
+
 `MessageQueue` (`message_queue.dart`) is the last stage before a turn. Parameters from `channels:` and `governance:`: `debounceWindow` (`channels.debounce_window_ms`, 1 s), `maxQueueDepth` (`channels.max_queue_depth`, 100 per session), `maxQueued` (`governance.rate_limits.per_sender.max_queued`, 0 = unlimited, admins exempt), `queueStrategy` (`governance.queue_strategy`), `maxConcurrentTurns` (`concurrency.max_parallel_turns`) and `defaultRetryPolicy` (`channels.retry_policy`: 3 attempts, 1 s base, 0.2 jitter).
 
 - **Debounce.** A contiguous batch can share one turn when sender, channel, destination, thread and session match. A change to any of them seals the pending batch in arrival order. A zero window starts one turn per message.
 - **Order.** Per session, one turn at a time, FIFO. `fair` rotates across senders so one user cannot monopolize a shared session's queue.
 - **Concurrency.** A global slot cap with a `Completer` wait queue; a released slot is handed to the next waiter at release. `MessageQueueReconfigurer` (registered by `ChannelWiring.wire`) applies `concurrency.max_parallel_turns` reloads: a raise admits waiters at once, a lowering admits nothing new until in-flight turns drop below it, nothing is cancelled.
 - **Backpressure.** Each original pending message counts towards its session and sender limits, including during debounce. A full session queue or per-sender limit sends a "busy" or "queue full" reply (in the originating thread). `BudgetExhaustedError` (an interface in core, implemented in runtime) sends a polite budget notice instead of an error.
-- **No turn retry.** A turn is dispatched once. A failed turn is never re-run, because a re-dispatch would persist the inbound message again and start a second agent turn: the sender gets one error reply and the failure is logged severe. Only reply delivery retries: each chunk's `sendMessage` is retried with `baseDelay * attempt * (1 + random * jitterFactor)` up to `maxAttempts` while the session keeps its slot, and an exhausted chunk dead-letters the reply with a severe log and drops its remaining chunks. The queue sees only failures a channel throws. WhatsApp and Signal throw on a failed text send (WhatsApp sends media first and swallows media errors, so a retried chunk resends its media); Google Chat and Slack log and return, so the queue never retries their replies (Slack retries a rate-limited post once itself).
+- **Hosted native sends.** Each answer part requires the settled turn in the active conversation lifetime. The queue waits for settlement, then uses the native adapter once per part. It bypasses the standalone progress stream and retry loop. See [delivery](#61-delivery).
+- **Standalone retry policy.** A turn is dispatched once. A failed turn is never re-run, because a re-dispatch would persist the inbound message again and start a second agent turn: the sender gets one error reply and the failure is logged severe. Only reply delivery retries: each chunk's `sendMessage` is retried with `baseDelay * attempt * (1 + random * jitterFactor)` up to `maxAttempts` while the session keeps its slot, and an exhausted chunk dead-letters the reply with a severe log and drops its remaining chunks. The queue sees only failures a channel throws. WhatsApp and Signal throw on a failed text send (WhatsApp sends media first and swallows media errors, so a retried chunk resends its media); Google Chat and Slack log and return, so the queue never retries their replies (Slack retries a rate-limited post once itself).
 - **Typing.** Before dispatch the queue calls `Channel.startReplyTyping` for the originating message, and clears it in a bounded (3 s) cleanup before delivery, including failures. Failures never block the turn. WhatsApp and Signal implement typing through core's `TypingLeaseTracker` (per-recipient lease counting, serialized updates, one START retry); Signal refreshes every 10 s, WhatsApp does not refresh.
-- **Feedback.** `ChannelFeedbackStrategy` is the richer progress interface: Google Chat placeholder edits (§10.8) and Slack agent session status and streamed replies (§13.4). `FeedbackObserverFactory` fills the queue's single `TurnObserver` slot, bridging `TurnRunner.progressEvents` to the strategy of the channel the turn arrived on. When the observer reports it delivered the whole reply, the queue skips its own send. Both ask `ChannelManager.canDeliver` before sending. A revoked recipient, invalid thread or changed route produces a refusal log. Bytes already sent stay visible.
+- **File-backed feedback.** `ChannelFeedbackStrategy` is the richer progress interface: Google Chat placeholder edits (§10.8) and Slack agent session status and streamed replies (§13.4). `FeedbackObserverFactory` fills the queue's single `TurnObserver` slot, bridging `TurnRunner.progressEvents` to the strategy of the channel the turn arrived on. When the observer reports it delivered the whole reply, the queue skips its own send. Both ask `ChannelManager.canDeliver` before sending. A revoked recipient, invalid thread or changed route produces a refusal log. Bytes already sent stay visible.
 
 ### 7.2 dispatchChannelTurn
 
 The queue's dispatcher (built in `ChannelWiring._buildChannelManager`) resolves the allowlist row for the conversation and calls `dispatchChannelTurn`:
 
 1. Get or create the session by channel key (`SessionType.channel`). A row with `agent: <name>` makes `ChannelAgentBinder` resolve that agent through `ExecutionPolicyResolver`, and the session is created pinned to its provider, security profile, execution mode and workspace.
-2. Stage attachments into the session's `attachments/` directory through the same writer and context builder the web composer uses, so text types and eligible images reach the turn the same way (control-protocol owns the provider image forms).
-3. Persist the user input with the trusted sender ID and display label. For a coalesced turn, retain each source’s ID, sender, text and staged attachment manifest with the request. Set the title on first message. Build cold history from assistant originals whose typed successful outcome names the request original and turn. The active input is appended by its own ID, with its files and any bound task context. `TurnRunner` frames speaker identity as user input and keeps the channel instructions independent of the speaker.
+2. Stage attachments under the protected installation's `attachments/` root through the same writer and context builder the web composer uses, so text types and eligible images reach the turn the same way (control-protocol owns the provider image forms).
+3. Persist the user input with the trusted sender ID and display label. For a coalesced turn, retain each source’s ID, sender, text and staged attachment manifest with the request. Set the title on first message. Build cold history from assistant originals whose typed successful outcome names the request original and turn. The active input is appended by its own ID, with its files. `TurnRunner` frames speaker identity as user input and keeps the channel instructions independent of the speaker.
 4. Start the turn: `TurnManager.startTurn` with `source: 'channel'`, `isHumanInput: true`, `PromptScope.primary` for an unbound conversation. A bound conversation uses `reserveTurn` then `executeTurn` under the agent's name with the agent's persona and prompt scope.
 5. If the global turn cap refuses the start (`BusyTurnException`, not same-session), wait on `TurnManager.whenAdmissionCapacityAvailable()` and retry the start only. The inbound message is already persisted, so a caller-level retry would duplicate it.
 6. Wait for the outcome and return its response text.
@@ -321,18 +321,18 @@ Model and effort resolve per turn (`runtime/model_resolver.dart`): allowlist row
 
 **Recipient.** `resolveRecipientId` (`recipient_resolver.dart`): `metadata['spaceName']` if present (Google Chat space, Slack conversation), else `groupJid`, else `senderJid`.
 
-**Reply metadata.** A reply to an inbound message carries `sourceMessageId` (the message's `id`) and, when it had one, `threadId`. `MessageQueue` and the reserved-command handler set both, so an adapter knows which message a reply answers and where it belongs. Slack turns `sourceMessageId` into the ephemeral `response_url` answer for slash commands and `threadId` into `thread_ts`; Google Chat uses `sourceMessageId` for placeholder replacement and native quoting, and `threadId` for the native thread in its asynchronous reply.
+**Reply metadata.** A reply to an inbound message carries `sourceMessageId` (the message's `id`) and, when it had one, `threadId`. `MessageQueue` and the reserved-command handler set both, so an adapter knows which message a reply answers and where it belongs. Slack turns `sourceMessageId` into the ephemeral `response_url` answer for slash commands and `threadId` into `thread_ts`; Google Chat uses `sourceMessageId` for placeholder replacement, and `threadId` for the native thread in its asynchronous reply.
 
 **Formatting and chunking.** `standard_markdown_converter.dart` converts standard Markdown to a platform's native markup with a per-platform link renderer; `text_chunking.dart` splits at paragraph, line, sentence, then word boundaries and labels multi-part replies `(n/total)`. Channels use `chunkNativeChatMarkup`, which also protects code fences and markup spans. Scheduled announcements pass through `formatResponse` too.
 
 | Channel | Format | Chunk | Notes |
 |---------|--------|-------|-------|
-| WhatsApp | WhatsApp markup, model and agent attribution prefix | `maxChunkSize` (4000) | text via GOWA REST; media supported |
+| WhatsApp | WhatsApp markup, `response_prefix` line (the instance name by default) | `maxChunkSize` (4000) | text via GOWA REST; media supported |
 | Signal | readable text plus signal-cli `textStyle` ranges (UTF-16 offsets, remapped on chunking) | `maxChunkSize` (4000) | JSON-RPC `send`; DM `recipient`, group `groupId` |
-| Google Chat | Chat markup, table normalization | 4000 | Cards v2 for structured posts, placeholder or reaction typing, optional native quote-reply |
+| Google Chat | Chat markup, table normalization | 4000 | Cards v2 for structured posts, placeholder or reaction typing, optional sender attribution |
 | Slack | mrkdwn after escaping `&`, `<`, `>` | 4000 | into the source thread, at least 1 s apart per channel |
 
-**Media.** Only WhatsApp delivers outbound media (Google Chat and Slack warn and drop it; Signal ignores it). The `attach_media` tool takes a workspace path, applies `WorkspacePathGuard` (resolves symlinks on candidate and root, refuses traversal) and no recipient: `DeliveryService.deliverMedia` resolves the owner's active DM targets from channel sessions, so a model cannot choose a destination.
+**Media.** Only WhatsApp delivers outbound media and declares `Channel.sendsFiles`; its `sendMessage` throws when a file does not send. The `attach_media` tool takes a workspace path, applies `WorkspacePathGuard` (resolves symlinks on candidate and root, refuses traversal) and no recipient: `DeliveryService.deliverMedia` resolves the owner's active DM targets from channel sessions, so a model cannot choose a destination. It skips channels that do not declare `sendsFiles`: when no other target is left the tool fails with `channel_cannot_send_files` and names them, and a successful result lists them as `cannot_send_files`.
 
 **Proactive posts.** Besides replies: task and run notifications (§6), budget-warning and loop-detection notices (`service_wiring_notifications.dart`, sent to the origin channel of the session, into its thread when the key names one), scheduled-job announcements (`DeliveryService`, DM targets only, thread sessions skipped), and operational alerts (observability-operations-architecture).
 
@@ -352,7 +352,6 @@ Several people steering one agent from a shared space adds three needs on top of
 | `governance.rate_limits.per_sender` | `messages` per `window` (minutes; 0 messages disables), `max_queued` per sender in a session queue, `max_pause_queued` per sender while paused |
 | `governance.queue_strategy` | `fifo` or `fair` |
 | `governance.crowd_coding` | `model` and `effort` default for group sessions (the top-level `crowd_coding` key is ignored with a warning) |
-| `features.thread_binding` | §5 |
 | `governance.budget` | daily token budget; with `action: block` an exhausted budget refuses turns and `MessageQueue` sends the budget notice (security-architecture owns enforcement) |
 
 ### 9.2 Ordering
@@ -361,7 +360,7 @@ Pause is checked first (non-reserved traffic stops there), then the bridge runs 
 
 ### 9.3 Pause and resume
 
-`PauseController` (`governance/pause_controller.dart`) is in-memory and resets on restart. Reserved commands still run during a pause. Before acknowledging another message, `ChannelManager` checks room in `MessageQueue` including debounce and previously held originals. The pause queue also caps all sessions together at 200 and applies `max_pause_queued` per non-admin sender. Either queue can refuse the message before acknowledgement. `/resume` drains the queue and unpauses atomically. The drain returns the original messages with their captured session keys in admission order. Both resume paths hand them to `MessageQueue` for contiguous batching and the configured scheduling policy. Dispatch uses the current task binding when the turn runs.
+`PauseController` (`governance/pause_controller.dart`) keeps the active pause and sender limits in memory. The server saves each held original with its admission grant, route, staged file references and native source before acknowledging it. At startup a matching row, Reader, destination and work binding restore the original into a recovery pause. A revoked or changed grant discards the held payload. Reserved commands still run during a pause. Before acknowledging another message, `ChannelManager` checks room in `MessageQueue` including debounce and previously held originals. The pause queue also caps all sessions together at 200 and applies `max_pause_queued` per non-admin sender. Either queue can refuse the message before acknowledgement. `/resume` drains the queue and unpauses atomically. The drain returns the original messages with their captured session keys in admission order. Both resume paths hand them to `MessageQueue` for contiguous batching and the configured scheduling policy. Dispatch uses the current task binding when the turn runs.
 
 ---
 
@@ -373,7 +372,9 @@ Pause is checked first (non-reserved traffic stops there), then the bridge runs 
 
 **Webhook.** `GoogleChatWebhookHandler` verifies the JWT (`GoogleChatJwtVerifier`; 401 and a failed-auth event on failure), reads a bounded body, normalizes Workspace Add-on payloads to the legacy shape, and handles `MESSAGE`, `ADDED_TO_SPACE` (welcome, auto-subscribe to space events), `REMOVED_FROM_SPACE` (unsubscribe), `CARD_CLICKED` and `APP_COMMAND`. For an ordinary message in a threaded conversation, it validates `message.thread.name` against the space and refuses a missing or invalid required thread with HTTP 400 before dispatch. It applies the inbound gate, deduplicates on the message resource name, fetches admitted attachments and hands the message to `ChannelManager`. The queue starts one typing placeholder or reaction for the dispatched batch. The same native name reaches the session key, admitted turn provenance and asynchronous REST delivery. Delivery uses `thread.name` in the body and `messageReplyOption=REPLY_MESSAGE_OR_FAIL` in the query, so a failed existing-thread send cannot open a new thread. [Google Chat REST reply options](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create#messagereplyoption)
 
-**Pub/Sub.** `PubSubClient` polls a Cloud Pub/Sub subscription (REST pull) that Workspace Events fills with `message.v1.created` and `message.v1.batchCreated` CloudEvents, so the bot sees un-mentioned space traffic. `CloudEventAdapter` converts them into `AdapterResult` variants (`MessageResult`, `Filtered`, `LogOnly`, `Acknowledged`), accepting structured CloudEvents and the Pub/Sub binding format. It uses the webhook’s thread validator and acknowledges a missing or invalid required thread without dispatch. `GoogleChatSpaceEventsWiring.processMessage` gates (mention stage off, refusals acked), deduplicates, resolves the sender's display name through the members API (1 h cache, 500 entries; none rather than a raw ID on failure), fetches the admitted attachments and forwards. It returns `true` to ack and `false` to nack.
+**Pub/Sub.** `PubSubClient` polls a Cloud Pub/Sub subscription (REST pull) that Workspace Events fills with `message.v1.created` and `message.v1.batchCreated` CloudEvents, so the bot sees un-mentioned space traffic. `CloudEventAdapter` converts them into `AdapterResult` variants (`MessageResult`, `Filtered`, `LogOnly`, `Acknowledged`), accepting structured CloudEvents and the Pub/Sub binding format. It uses the webhook’s thread validator and acknowledges a missing or invalid required thread without dispatch. `GoogleChatSpaceEventsWiring.processMessage` gates (refusals acked), then deduplicates, in that order so a refused copy never hides the webhook copy of the same message, resolves the sender's display name through the members API (1 h cache, 500 entries; none rather than a raw ID on failure), fetches the admitted attachments and forwards. It returns `true` to ack and `false` to nack.
+
+**Mentions and threads.** The adapter reads `mentionedJids` from the message's `USER_MENTION` annotations on both paths and matches them with `bot_user`. While `bot_user` is unset the webhook skips the mention stage, because Chat sends it only the space messages that address the app; the Pub/Sub copy is refused without being marked as seen. The thread lookup reads persisted state and makes no Google API call: `ChannelWiring.tookPartInGoogleChatThread` accepts a run thread or an active group conversation keyed to the thread (`SessionService.hasGroupThread`), for any agent or member. A lookup that throws nacks, so Pub/Sub redelivers.
 
 ### 10.2 Authentication
 
@@ -422,7 +423,7 @@ Pull every 2 s, 100 messages per pull (`PubSubConfig`). Transient errors (429, 5
 
 **WhatsAppChannel.** `handleWebhook` parses the GOWA v8 envelope `{event, device_id, payload}`: only `event == 'message'`, drops `is_from_me`, empty text and missing sender; `from` becomes `senderJid`, a `chat_id` ending `@g.us` becomes `groupJid`; metadata is `pushname` and `repliedToId`. The webhook route is `POST /webhook/whatsapp?secret=...`, where the secret is generated per process and handed to GOWA in its webhook URL. A send error containing "banned", "restricted" or "account at risk" disables the channel for the rest of the process. `connect()` reads the device ID from GOWA status as the own JID for mention gating.
 
-**Formatting and media.** `ResponseFormatter` converts Markdown to WhatsApp markup with attribution; media goes through the `attach_media` tool (§8). Typing uses `POST /send/chat-presence` with `start` / `stop` through `TypingLeaseTracker`.
+**Formatting and media.** `ResponseFormatter` converts Markdown to WhatsApp markup under the configured `response_prefix`; media goes through the `attach_media` tool (§8). Typing uses `POST /send/chat-presence` with `start` / `stop` through `TypingLeaseTracker`.
 
 JIDs: `PHONE@s.whatsapp.net` (individual), `GROUPID@g.us` (group).
 
@@ -460,7 +461,7 @@ Both transports produce the same `SlackEnvelope` (kind: event, slash command, bl
 
 Dropped without a turn: any message with `bot_id`, any subtype other than a plain message, `file_share` or `thread_broadcast`, and unknown event types. An `app_mention` event is ignored because the same message arrives as a `message` event, which alone carries `files`, so exactly one turn runs per message.
 
-A thread reply needs no mention when the bot took part in the thread. Participation is a bounded in-memory record (2,000 threads); a miss, such as after a restart, asks `conversations.replies` once per thread and remembers the answer.
+A thread reply needs no mention when the bot took part in the thread (§3). Slack's lookup asks `conversations.replies`.
 
 ### 13.3 Slash commands
 
@@ -501,11 +502,10 @@ Per-key reference is in [configuration-architecture.md](configuration-architectu
 | Section | Keys |
 |---------|------|
 | `channels:` | `debounce_window_ms`, `max_queue_depth`, `retry_policy` (`max_attempts`, `base_delay_ms`, `jitter_factor`); per-channel subsections `whatsapp`, `signal`, `google_chat`, `slack` (typed in `dartclaw_kernel/lib/src/channel_config.dart`, resolved by `resolveChannelConfig`) |
-| per channel | `dm_access` (`pairing` / `allowlist` / `open` / `disabled`) with `dm_allowlist`, `group_access` (`allowlist` / `open` / `disabled`) with `group_allowlist`, `require_mention`, `mention_patterns`, `max_chunk_size` |
-| allowlist rows | a plain ID or a map with `id` plus optional `name`, `project`, `model`, `effort`, `agent`, `domains` (`GroupEntry.parseList`). `ConfigWriter.readChannelAllowlist` and `ChannelAccessService` edit rows by ID so an API or pairing write never flattens a structured row. `loadDartclawConfig` refuses a row naming an undeclared agent and requires both a bound agent and token authentication when domains are present. Within one list, a duplicate ID is refused if either row declares domains |
+| per channel | `dm_access` (`pairing` / `allowlist` / `open` / `disabled`) with `dm_allowlist`, `group_access` (`allowlist` / `open` / `disabled`) with `group_allowlist`, `require_mention`, `mention_patterns` (not Google Chat), `max_chunk_size` (WhatsApp, Signal) |
+| allowlist rows | a plain ID or a map with `id` plus optional `name`, `project`, `model`, `effort`, `agent`, `domains`, `development` (`GroupEntry.parseList`). `ConfigWriter.readChannelAllowlist` and `ChannelAccessService` edit rows by ID so an API or pairing write never flattens a structured row. `loadDartclawConfig` refuses a row naming an undeclared agent and requires both a bound agent and token authentication when domains are present. Within one list, a duplicate ID is refused if either row declares domains |
 | `sessions:` | `dm_scope`, `group_scope`, `channels.<channel>` (`dm_scope`, `group_scope`, `model`, `effort`) |
 | `governance:` | §9.1 |
-| `features.thread_binding` | `enabled`, `idle_timeout_minutes` |
 | `workflow.chat_notifications` | `channel`, `recipient`, `events` |
 | `concurrency.max_parallel_turns` | queue and turn cap, hot-reloadable |
 
@@ -513,7 +513,7 @@ Per-key reference is in [configuration-architecture.md](configuration-architectu
 
 ## 16. Package Dependencies and Server Integration
 
-Tier order and its enforcement are in [system-architecture.md](system-architecture.md#package-architecture). For channels, `dartclaw_kernel` holds the channel config and session-key types, `dartclaw_core` the channel contract and shared pipeline (`ChannelManager`, `MessageQueue`, `ChannelInboundGate`, thread binding, `ChannelTaskBridge`), `dartclaw_whatsapp`, `dartclaw_signal`, `dartclaw_google_chat` and `dartclaw_slack` one platform each, and `dartclaw_runtime` the wiring (`ChannelWiring`, `webhookRoutes`, `PauseController`, `ReservedCommandHandler`, notification subscribers).
+Tier order and its enforcement are in [system-architecture.md](system-architecture.md#package-architecture). For channels, `dartclaw_kernel` holds the channel config and session-key types, `dartclaw_core` the channel contract and shared pipeline (`ChannelManager`, `MessageQueue`, `ChannelInboundGate`, `RunThreadBindingStore`, `ChannelTaskBridge`), `dartclaw_whatsapp`, `dartclaw_signal`, `dartclaw_google_chat` and `dartclaw_slack` one platform each, and `dartclaw_runtime` the wiring (`ChannelWiring`, `webhookRoutes`, `PauseController`, `ReservedCommandHandler`, notification subscribers).
 
 Platform packages depend on core and never on each other; `dartclaw_runtime` depends on all of them (enforced by `dev/tools/arch_check.dart`). Circular dependencies are avoided by callbacks and interfaces: the bridge takes reserved-command and enqueue callbacks, pause state reaches `ChannelManager` as functions, and `BudgetExhaustedError` is a core interface implemented in runtime.
 
@@ -532,7 +532,7 @@ Platform packages depend on core and never on each other; `dartclaw_runtime` dep
 - [System Architecture](system-architecture.md): package DAG, composition root, service wiring
 - [Session State Architecture](session-state-architecture.md): session keys, scoping, locking
 - [Security Architecture](security-architecture.md): guards on channel traffic, webhook verification, audit, emergency controls
-- [Data Model](data-model.md): `thread-bindings.json` and the other channel state files
+- [Data Model](data-model.md): `thread_bindings`, `channel_claims` and adapter state
 - [Control Protocol](control-protocol.md): how a dispatched turn reaches the harness
 - [Task Execution Architecture](task-execution-architecture.md): task lifecycle, review, `TaskStatusChangedEvent`
 - [Workflow Architecture](workflow-architecture.md): approval steps and run events that feed §6 of this document

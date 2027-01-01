@@ -5,7 +5,12 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart'
-    show ManagedMemoryPolicy, WorkspaceService, createConfiguredEmbeddingProvider, resolveDatabaseDsn;
+    show
+        InstallationOpener,
+        ManagedMemoryPolicy,
+        WorkspaceService,
+        createConfiguredEmbeddingProvider,
+        rebuildEvidenceVectors;
 import 'package:dartclaw_search/dartclaw_search.dart';
 
 import 'config_loader.dart';
@@ -20,7 +25,7 @@ class RebuildIndexCommand extends Command<void> {
   final CanonicalIndexReconciler? _indexReconciler;
   final void Function(int) _exitFn;
   final DatabaseBackendFactory? _taskBackendFactory;
-  final bool _taskBackendIsPrepared;
+  final InstallationOpener _openInstallation;
   final EmbeddingProvider Function()? _embeddingProviderFactory;
   final RebuildIndexFactory? _indexFactory;
   final RebuildTargetFactory? _rebuildTargetFactory;
@@ -32,7 +37,7 @@ class RebuildIndexCommand extends Command<void> {
     CanonicalIndexReconciler? indexReconciler,
     void Function(int)? exitFn,
     DatabaseBackendFactory? taskBackendFactory,
-    bool taskBackendIsPrepared = false,
+    InstallationOpener openInstallation = const InstallationOpener(),
     EmbeddingProvider Function()? embeddingProviderFactory,
     RebuildIndexFactory? indexFactory,
     RebuildTargetFactory? rebuildTargetFactory,
@@ -41,8 +46,8 @@ class RebuildIndexCommand extends Command<void> {
        _writeLine = writeLine,
        _indexReconciler = indexReconciler,
        _exitFn = exitFn ?? exit,
+       _openInstallation = openInstallation,
        _taskBackendFactory = taskBackendFactory,
-       _taskBackendIsPrepared = taskBackendIsPrepared,
        _embeddingProviderFactory = embeddingProviderFactory,
        _indexFactory = indexFactory,
        _rebuildTargetFactory = rebuildTargetFactory,
@@ -54,13 +59,21 @@ class RebuildIndexCommand extends Command<void> {
   String get name => 'rebuild-index';
 
   @override
-  String get description => 'Rebuild the memory and conversation search indexes offline (stop DartClaw first)';
+  String get description =>
+      'Rebuild the memory, conversation and evidence search indexes offline (stop DartClaw first)';
 
   @override
   Future<void> run() async {
     final config = _config ?? loadCliConfig(configPath: globalResults?['config'] as String?);
     final write = _writeLine ?? stdout.writeln;
     final json = argResults?['json'] as bool? ?? false;
+    final workspaceFailures = <Map<String, String>>[];
+
+    void writeFailure(String message) => write(
+      json
+          ? jsonEncode({'error': message, if (workspaceFailures.isNotEmpty) 'workspaceFailures': workspaceFailures})
+          : message,
+    );
 
     if (!json) {
       for (final w in config.warnings) {
@@ -82,7 +95,7 @@ class RebuildIndexCommand extends Command<void> {
       WorkspaceService(dataDir: config.server.dataDir)
           .validateManagedAgents(rebuildDefinitions.map((definition) => definition.workspace!));
     } on StateError catch (error) {
-      write(error.message);
+      writeFailure(error.message);
       _exitFn(1);
       return;
     }
@@ -100,10 +113,13 @@ class RebuildIndexCommand extends Command<void> {
           })
         >[];
     final hybrid = config.search.backend == 'hybrid';
-    final workspaceFailures = <Map<String, String>>[];
     MessageService? messages;
     var failed = false;
     try {
+      final database = backend = await (_taskBackendFactory?.call(config.dartclawDbPath) ?? _openInstallation(config));
+      if (database is PostgresBackend) {
+        await validatePostgresFtsLanguage(database, config.database.ftsLanguage);
+      }
       final preflight = await MemoryPreflight(
         workspaceDir: config.workspaceDir,
         corpusService: corpusService,
@@ -141,33 +157,11 @@ class RebuildIndexCommand extends Command<void> {
         }
       }
       final health = IndexHealthStore(workspaceDir: config.workspaceDir);
-      final factory =
-          _taskBackendFactory ??
-          postgresBackendFactory(
-            config.database,
-            resolveDsn: (database) =>
-                resolveDatabaseDsn(database, credentials: CredentialRegistry(credentials: config.credentials)),
-            auditLogger: GuardAuditLogger(dataDir: config.server.dataDir),
-          );
-      backend = await factory(config.dartclawDbPath);
-      if (!_taskBackendIsPrepared) {
-        if (hybrid) {
-          await PostgresSchemaGate.preflightVectorExtension(
-            backend,
-            databaseIdentity: 'configured PostgreSQL database',
-          );
-        }
-        await PostgresSchemaGate.prepare(backend, databaseIdentity: 'configured PostgreSQL database');
-        if (hybrid) {
-          await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'configured PostgreSQL database');
-        }
-        await validatePostgresFtsLanguage(backend, config.database.ftsLanguage);
-      }
       final language = config.database.ftsLanguage;
       final target =
-          _rebuildTargetFactory?.call(backend, PostgresFtsTable.memoryChunks) ??
+          _rebuildTargetFactory?.call(database, PostgresFtsTable.memoryChunks) ??
           TransactionalRebuildTarget(
-            backend,
+            database,
             indexFactory: (tx) =>
                 PostgresFtsIndex.withinTransaction(tx, table: PostgresFtsTable.memoryChunks, language: language),
           );
@@ -195,16 +189,16 @@ class RebuildIndexCommand extends Command<void> {
         authenticateComplete: () => corpusService.authenticate(manifest),
       );
       final conversationIndex =
-          _indexFactory?.call(backend, PostgresFtsTable.conversationChunks) ??
-          PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: config.database.ftsLanguage);
+          _indexFactory?.call(database, PostgresFtsTable.conversationChunks) ??
+          PostgresFtsIndex(database, table: PostgresFtsTable.conversationChunks, language: config.database.ftsLanguage);
       final memoryIndex =
-          _indexFactory?.call(backend, PostgresFtsTable.memoryChunks) ??
-          PostgresFtsIndex(backend, table: PostgresFtsTable.memoryChunks, language: config.database.ftsLanguage);
+          _indexFactory?.call(database, PostgresFtsTable.memoryChunks) ??
+          PostgresFtsIndex(database, table: PostgresFtsTable.memoryChunks, language: config.database.ftsLanguage);
       for (final scoped in workspaceCorpora) {
         final target =
-            _rebuildTargetFactory?.call(backend, PostgresFtsTable.memoryChunks) ??
+            _rebuildTargetFactory?.call(database, PostgresFtsTable.memoryChunks) ??
             TransactionalRebuildTarget(
-              backend,
+              database,
               indexFactory: (tx) => PostgresFtsIndex.withinTransaction(
                 tx,
                 table: PostgresFtsTable.memoryChunks,
@@ -240,14 +234,16 @@ class RebuildIndexCommand extends Command<void> {
           failed = true;
         }
       }
-      final sessions = SessionService(baseDir: config.sessionsDir);
-      messages = MessageService(baseDir: config.sessionsDir);
+      final originals = database is PostgresBackend ? PostgresConversations(database, language: language) : null;
+      final sessions = SessionService(baseDir: config.sessionsDir, conversations: originals);
+      messages = MessageService(baseDir: config.sessionsDir, conversations: originals);
       final conversationProjection = ConversationIndexProjection(
         sessions: sessions,
         messages: messages,
         configuredPrincipals: {'owner', for (final scoped in workspaceCorpora) scoped.workspace.storagePrincipal},
       );
       final conversation = await conversationProjection.rebuild(conversationIndex);
+      if (originals != null) await EvidenceStore(database, ftsLanguage: language).rebuildIndex();
       final vectorCounts = <String, int?>{};
       final vectorDegradations = <String>[];
       if (hybrid) {
@@ -255,37 +251,54 @@ class RebuildIndexCommand extends Command<void> {
         if (!await conversationProjection.authenticateComplete()) {
           throw StateError('Conversation source changed during index reconciliation');
         }
-        embeddingProvider = _embeddingProviderFactory?.call() ?? createConfiguredEmbeddingProvider(config);
+        final provider = embeddingProvider =
+            _embeddingProviderFactory?.call() ?? createConfiguredEmbeddingProvider(config);
         final memoryPrincipals = {'owner', for (final scoped in workspaceCorpora) scoped.workspace.storagePrincipal};
-        for (final corpus in [
-          (name: 'memory', index: memoryIndex, table: VectorTable.memoryChunks, principals: memoryPrincipals),
-          (
-            name: 'conversation',
-            index: conversationIndex,
-            table: VectorTable.conversationChunks,
-            principals: conversation.principals,
-          ),
-        ]) {
-          final synchronizer = VectorSynchronizer(
-            lexicalIndex: corpus.index,
-            vectorIndex:
-                _vectorIndexFactory?.call(backend, corpus.table) ?? PostgresVectorIndex(backend, table: corpus.table),
-            embeddingProvider: embeddingProvider,
-            sourceLayer: corpus.name,
-          );
-          for (final principal in corpus.principals) {
-            try {
-              final vectors = await synchronizer.rebuild(userId: principal);
-              if (principal == 'owner') vectorCounts['${corpus.name}UnembeddedCount'] = vectors.unembeddedCount;
-              if (vectors.degradations.isNotEmpty) {
-                vectorDegradations.add(principal == 'owner' ? corpus.name : '${corpus.name}:$principal');
-              }
-            } on Exception {
-              if (principal == 'owner') vectorCounts['${corpus.name}UnembeddedCount'] = null;
-              vectorDegradations.add(principal == 'owner' ? corpus.name : '${corpus.name}:$principal');
-            }
+        final writer = database is PostgresBackend ? database.writer : null;
+        Future<void> repair(String name, String principal, Future<VectorSynchronizationResult> Function() work) async {
+          final key = '${name}UnembeddedCount';
+          final label = principal == 'owner' ? name : '$name:$principal';
+          try {
+            final vectors = await (writer?.admit(work) ?? work());
+            if (principal == 'owner') vectorCounts[key] = vectors.unembeddedCount;
+            if (vectors.degradations.isNotEmpty) vectorDegradations.add(label);
+          } on Exception {
+            if (principal == 'owner') vectorCounts[key] = null;
+            vectorDegradations.add(label);
           }
         }
+
+        Future<void> repairCorpus(
+          String name,
+          FullTextIndex index,
+          VectorTable table,
+          Iterable<String> principals,
+        ) async {
+          final synchronizer = VectorSynchronizer(
+            lexicalIndex: index,
+            vectorIndex: _vectorIndexFactory?.call(database, table) ?? PostgresVectorIndex(database, table: table),
+            embeddingProvider: provider,
+            sourceLayer: name,
+          );
+          for (final principal in principals) {
+            await repair(name, principal, () => synchronizer.rebuild(userId: principal));
+          }
+        }
+
+        await repairCorpus('memory', memoryIndex, VectorTable.memoryChunks, memoryPrincipals);
+        if (originals != null) {
+          await repair(
+            'evidence',
+            EvidenceProjection.userId,
+            () => rebuildEvidenceVectors(
+              database,
+              language: language,
+              provider: provider,
+              vectorIndexFactory: _vectorIndexFactory,
+            ),
+          );
+        }
+        await repairCorpus('conversation', conversationIndex, VectorTable.conversationChunks, conversation.principals);
       }
       if (json) {
         write(
@@ -325,10 +338,10 @@ class RebuildIndexCommand extends Command<void> {
         }
       }
     } on StorageException catch (error) {
-      write(error.message);
+      writeFailure(error.message);
       failed = true;
     } catch (_) {
-      write('Memory index rebuild failed. Check index health and retry rebuild-index.');
+      writeFailure('Memory index rebuild failed. Check index health and retry rebuild-index.');
       failed = true;
     } finally {
       try {

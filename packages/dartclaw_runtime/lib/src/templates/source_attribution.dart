@@ -1,25 +1,8 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels;
-import 'package:dartclaw_runtime/dartclaw_runtime.dart'
-    show CitationLayer, CitationSourceResolver, CitationStatement, SourceRef;
+import 'package:dartclaw_runtime/dartclaw_runtime.dart' show CitationLayer, CitationSourceResolver, SourceRef;
 
 import 'components.dart';
 import 'loader.dart';
-
-final class _ResolvedSourceAttribution {
-  final SourceRef? sourceRef;
-  final bool attributed;
-  final int marker;
-  final String? excerpt;
-  final bool showLayerBadge;
-
-  const new({
-    required this.sourceRef,
-    required this.attributed,
-    required this.marker,
-    this.excerpt,
-    this.showLayerBadge = true,
-  });
-}
 
 /// Resolves and renders a single source reference through the shared attribution fragment.
 ///
@@ -41,119 +24,33 @@ Future<String> sourceAttributionFragment({
       : resolved
       ? sourceRef
       : null;
-  return _renderSourceAttribution(
-    _ResolvedSourceAttribution(
-      sourceRef: live,
-      attributed: live != null,
-      marker: marker,
-      excerpt: excerpt,
-      showLayerBadge: showLayerBadge,
-    ),
-  );
-}
-
-/// Renders a cited statement with inline attribution markers.
-Future<String> citationStatementHtml({
-  required CitationStatement statement,
-  required CitationSourceResolver resolver,
-  Map<String, int> markerBySourceKey = const {},
-}) async {
-  final attributions = await _statementAttributions(statement.sourceRefs, resolver, markerBySourceKey);
-  final hasAttribution = attributions.any((attribution) => attribution.attributed);
-  final attributionHtml = hasAttribution
-      ? attributions.where((attribution) => attribution.attributed).map(_renderSourceAttribution).join(' ')
-      : _renderSourceAttribution(const _ResolvedSourceAttribution(sourceRef: null, attributed: false, marker: 1));
+  final evidence = live?.layer == CitationLayer.evidence;
 
   return _renderFragment(
-    fragment: 'citationStatement',
+    fragment: 'sourceAttribution',
     context: {
-      'text': statement.text,
-      'stateClass': hasAttribution ? 'attribution-statement--attributed' : 'attribution-statement--unattributed',
-      'attributionHtml': attributionHtml,
+      'attributed': live != null,
+      'inlineBadge': live != null && showLayerBadge,
+      'stateClass': live != null ? 'source-attribution--attributed' : 'source-attribution--unattributed',
+      'controllerName': live != null ? 'dc-attribution' : null,
+      'marker': '$marker',
+      'layerClass': live != null ? 'layer-badge--${live.layer.wireName}' : '',
+      'layerLabel': live != null ? citationSourceRoleLabel(live) : '',
+      'sourceHref': live != null ? _sourceHref(live) : '',
+      'sourceRel': evidence ? 'noopener noreferrer' : null,
+      'sourceLabel': live?.label ?? '',
+      'evidenceAttribution': live != null && evidence ? evidenceAttributionHtml(live) : null,
+      'labelsHtml': live != null && evidence ? domainLabelsHtml(live.labels ?? DomainLabels.empty) : null,
+      'excerpt': excerpt ?? live?.label ?? '',
+      'ariaLabel': live != null ? 'Citation $marker: ${live.label}' : '',
     },
   );
 }
-
-/// Renders a hub-style item fixture through the same shared attribution fragment.
-Future<String> hubItemAttributionFixture({
-  required SourceRef sourceRef,
-  required CitationSourceResolver resolver,
-}) async {
-  final attributionHtml = await sourceAttributionFragment(sourceRef: sourceRef, marker: 1, resolver: resolver);
-  return _renderFragment(
-    fragment: 'hubItemFixture',
-    context: {
-      'title': sourceRef.label,
-      'summary': 'Provenance kept separable across stores.',
-      'attributionHtml': attributionHtml,
-    },
-  );
-}
-
-/// Renders a timeline-style item fixture through the same shared attribution fragment.
-Future<String> timelineItemAttributionFixture({
-  required SourceRef sourceRef,
-  required CitationSourceResolver resolver,
-}) async {
-  final attributionHtml = await sourceAttributionFragment(sourceRef: sourceRef, marker: 1, resolver: resolver);
-  return _renderFragment(
-    fragment: 'timelineItemFixture',
-    context: {'meta': 'turn 312', 'fact': sourceRef.label, 'attributionHtml': attributionHtml},
-  );
-}
-
-Future<List<_ResolvedSourceAttribution>> _statementAttributions(
-  List<SourceRef> sourceRefs,
-  CitationSourceResolver resolver,
-  Map<String, int> markerBySourceKey,
-) async {
-  final attributions = <_ResolvedSourceAttribution>[];
-  for (var i = 0; i < sourceRefs.length; i++) {
-    final ref = sourceRefs[i];
-    final live = await resolver.resolve(ref);
-    attributions.add(
-      _ResolvedSourceAttribution(
-        sourceRef: live,
-        attributed: live != null,
-        marker: markerBySourceKey[_sourceKey(ref)] ?? i + 1,
-      ),
-    );
-  }
-  return attributions;
-}
-
-String _sourceKey(SourceRef ref) => '${ref.layer.wireName}\u{1f}${ref.locator}';
 
 String evidenceAttributionHtml(SourceRef sourceRef) => _renderFragment(
   fragment: 'evidenceAttribution',
   context: {'provenance': sourceRef.provenance, 'author': sourceRef.author},
 );
-
-String _renderSourceAttribution(_ResolvedSourceAttribution attribution) {
-  final sourceRef = attribution.sourceRef;
-  final attributed = attribution.attributed && sourceRef != null;
-  final evidence = attributed && sourceRef.layer == CitationLayer.evidence;
-
-  return _renderFragment(
-    fragment: 'sourceAttribution',
-    context: {
-      'attributed': attributed,
-      'inlineBadge': attributed && attribution.showLayerBadge,
-      'stateClass': attributed ? 'source-attribution--attributed' : 'source-attribution--unattributed',
-      'controllerName': attributed ? 'dc-attribution' : null,
-      'marker': '${attribution.marker}',
-      'layerClass': attributed ? 'layer-badge--${sourceRef.layer.wireName}' : '',
-      'layerLabel': attributed ? citationSourceRoleLabel(sourceRef) : '',
-      'sourceHref': attributed ? _sourceHref(sourceRef) : '',
-      'sourceRel': evidence ? 'noopener noreferrer' : null,
-      'sourceLabel': attributed ? sourceRef.label : '',
-      'evidenceAttribution': evidence ? evidenceAttributionHtml(sourceRef) : null,
-      'labelsHtml': evidence ? domainLabelsHtml(sourceRef.labels ?? DomainLabels.empty) : null,
-      'excerpt': attribution.excerpt ?? (attributed ? sourceRef.label : ''),
-      'ariaLabel': attributed ? 'Citation ${attribution.marker}: ${sourceRef.label}' : '',
-    },
-  );
-}
 
 String _renderFragment({required String fragment, required Map<String, dynamic> context}) {
   return templateLoader.trellis.renderFragment(

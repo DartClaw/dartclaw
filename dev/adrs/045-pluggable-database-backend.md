@@ -1,11 +1,11 @@
 # ADR-045: Pluggable Database Backend — SQLite Default, PostgreSQL Opt-In
 
-**0.32 amendment (2026-12-21).** [ADR-074](074-postgresql-writer-ownership.md) amends items 4
+**0.33 amendment (2026-12-21).** [ADR-074](074-postgresql-writer-ownership.md) amends items 4
 and 8(a) below. The dedicated lock session also commits all server writes. Retire its work on
 ownership loss and allow ten minutes for automatic recovery. Reconcile uncertain outcomes by
 operation ID before resuming affected work. The prohibition on automatic replay still applies.
 
-**0.32 amendment (2026-12-18).** [ADR-073](073-server-storage-and-recovery.md) moves server conversations,
+**0.33 amendment (2026-12-18).** [ADR-073](073-server-storage-and-recovery.md) moves server conversations,
 turn recovery and webhook claims into PostgreSQL. Recovery follows ownership and schema validation.
 Epoch 2 requires a fresh installation. The single-writer requirement remains in force.
 

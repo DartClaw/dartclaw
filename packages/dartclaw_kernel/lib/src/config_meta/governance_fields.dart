@@ -290,26 +290,6 @@ const Map<String, FieldMeta> _governanceFields = {
     description: 'What a detected runaway triggers: aborting the turn, or a warning only.',
     allowedValues: ['abort', 'warn'],
   ),
-  'features.thread_binding.enabled': FieldMeta(
-    yamlPath: 'features.thread_binding.enabled',
-    jsonKey: 'features.threadBinding.enabled',
-    type: ConfigFieldType.bool_,
-    mutability: ConfigMutability.restart,
-    description:
-        'Enable task thread bindings through /bind, task_bind and the API. '
-        'Replies stay in the channel conversation and carry the bound task ID. '
-        'Applies on every channel that threads (Google Chat, Slack). '
-        'Task and workflow notices use their own delivery routes regardless of this flag.',
-  ),
-  'features.thread_binding.idle_timeout_minutes': FieldMeta(
-    yamlPath: 'features.thread_binding.idle_timeout_minutes',
-    jsonKey: 'features.threadBinding.idleTimeoutMinutes',
-    type: ConfigFieldType.int_,
-    mutability: ConfigMutability.restart,
-    description: 'Minutes of thread inactivity before the binding is dropped. The sweep runs every five minutes, so removal can lag.',
-    min: 1,
-    max: 1440,
-  ),
   'alerts.enabled': FieldMeta(
     yamlPath: 'alerts.enabled',
     jsonKey: 'alerts.enabled',

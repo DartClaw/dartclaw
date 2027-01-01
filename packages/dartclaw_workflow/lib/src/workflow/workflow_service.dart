@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
+        ChannelClaims,
         EventBus,
         KvService,
         MessageService,
@@ -25,7 +26,14 @@ import 'workflow_definition.dart'
         WorkflowGitWorktreeStrategy,
         WorkflowTaskType;
 import 'workflow_run.dart' show WorkflowExecutionCursor, WorkflowExecutionCursorNodeType, WorkflowRun;
-import 'workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunChangeSource, WorkflowRunOwnershipLost;
+import 'workflow_run_repository.dart'
+    show
+        WorkflowRunRepository,
+        WorkflowRunChangeSource,
+        WorkflowRunOwnershipLost,
+        WorkflowRunSummary,
+        WorkflowSummaryFields;
+import '../storage/database_workflow_run_repository.dart';
 
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
@@ -49,7 +57,7 @@ import 'workflow_git_lifecycle.dart' show cleanupWorkflowGit, withKeptWorktrees;
 import 'workflow_failure.dart' show workflowExhaustedLoop;
 import 'workflow_run_paths.dart';
 import 'workflow_service_deps.dart';
-import 'workflow_view_helpers.dart' show WorkflowRevisionState, workflowRevisionState;
+import 'workflow_view_helpers.dart' show WorkflowRevisionState, workflowRevisionState, workflowContextValue;
 import 'workflow_turn_adapter.dart';
 import 'bash_process_owner.dart';
 import 'bash_step_runner.dart' show retryOwnedBashProcesses;
@@ -90,6 +98,11 @@ class WorkflowService {
   final bool Function(String taskId)? _isWorkflowTaskStopConfirmed;
   final _pausingRuns = <String>{};
   final MessageService _messageService;
+
+  /// Signed webhook admission shares the run repository's installation.
+  ChannelClaims? get webhookAdmissions =>
+      _repository is DatabaseWorkflowRunRepository ? _repository.webhookAdmissions : null;
+
   final WorkflowTurnAdapter? _turnAdapter;
   final WorkflowGitContext? _gitContext;
   final EventBus _eventBus;
@@ -106,7 +119,6 @@ class WorkflowService {
   final WorkflowGateFeedback? _gateFeedback;
   final Map<String, String>? _hostEnvironment;
   final List<String>? _bashStepEnvAllowlist;
-  final List<String>? _bashStepExtraStripPatterns;
   final BashProcessOwner _bashProcessOwner;
   final String? Function(RunOrigin origin)? _workRefusal;
 
@@ -227,7 +239,6 @@ class WorkflowService {
        },
        _hostEnvironment = options.hostEnvironment,
        _bashStepEnvAllowlist = options.bashStepEnvAllowlist,
-       _bashStepExtraStripPatterns = options.bashStepExtraStripPatterns,
        _bashProcessOwner = debugBashProcessOwner ?? BashProcessOwner(),
        _uuid = options.uuid ?? const Uuid();
 
@@ -356,7 +367,7 @@ class WorkflowService {
         throw StateError('Workflow status changed before start: $runId');
       }
 
-      await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+      await _repository.persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
 
       _fireStatusChanged(
         runId: runId,
@@ -528,7 +539,7 @@ class WorkflowService {
     var run = await _requireRun(runId, mayAct: mayAct);
     _requireWorkContinuation(run, approvalResolution: expect != null || resolver != null);
     _requirePauseConfirmed(runId, run: run, approvalResolution: expect != null || resolver != null);
-    if (expect != null) _checkExpectation(run, expect);
+    if (expect != null && _checkExpectation(run, expect, resolver: resolver, approved: true)) return run;
     final resumable =
         run.status == WorkflowRunStatus.paused ||
         run.status == WorkflowRunStatus.awaitingApproval ||
@@ -549,6 +560,12 @@ class WorkflowService {
       expect: expect,
       source: resolver?.source,
     );
+    final previous = run.status;
+    final definition = WorkflowDefinition.fromJson(run.definitionJson);
+    _ensureTaskPersistenceAvailable(_persistencePorts, definition);
+    await _repository.effects?.requireSettled(run.id);
+    await _repository.effects?.reopenFailures(run.id);
+    await _rehydrateWorkflowWorktreeBinding(run);
     if (takeOver) await _retireUnfinishedTasks(runId);
     if (pendingApprovalStepId != null) {
       run = await _recordApprovalResolution(
@@ -559,15 +576,10 @@ class WorkflowService {
       );
     }
 
-    // Load definition from snapshot.
-    final definition = WorkflowDefinition.fromJson(run.definitionJson);
-    _ensureTaskPersistenceAvailable(_persistencePorts, definition);
-
     final executionCursor = _resumeCursor(run, definition);
     final context = await _loadResumeContext(run, executionCursor);
     final resumeStepIndex = executionCursor?.stepIndex ?? run.currentStepIndex;
     _logResumeCursor(run, executionCursor, action: 'Resuming');
-    await _rehydrateWorkflowWorktreeBinding(run);
 
     final failingStepId = _stepIdForRetry(run, definition, executionCursor);
     final clearFailedStep = failingStepId != null && context['$failingStepId.status'] == 'failed';
@@ -576,27 +588,29 @@ class WorkflowService {
       context.remove('$failingStepId.error');
       context.remove('step.$failingStepId.outcome');
       context.remove('step.$failingStepId.outcome.reason');
-      await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+      await _repository.persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
     }
 
-    // Transition to running.
-    final running = run.copyWith(
-      status: WorkflowRunStatus.running,
-      errorMessage: null,
-      contextJson: _snapshotContextJson(
-        run.contextJson,
-        context,
-        removeFlatKeys: {
-          WorkflowRun.stopPendingKey,
-          if (clearFailedStep) '$failingStepId.status',
-          if (clearFailedStep) '$failingStepId.error',
-          if (clearFailedStep) 'step.$failingStepId.outcome',
-          if (clearFailedStep) 'step.$failingStepId.outcome.reason',
-        },
-      ),
-      updatedAt: DateTime.now(),
-    );
-    if (!await _repository.update(running, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt)) {
+    final running = pendingApprovalStepId != null
+        ? run
+        : run.copyWith(
+            status: WorkflowRunStatus.running,
+            errorMessage: null,
+            contextJson: _snapshotContextJson(
+              run.contextJson,
+              context,
+              removeFlatKeys: {
+                WorkflowRun.stopPendingKey,
+                if (clearFailedStep) '$failingStepId.status',
+                if (clearFailedStep) '$failingStepId.error',
+                if (clearFailedStep) 'step.$failingStepId.outcome',
+                if (clearFailedStep) 'step.$failingStepId.outcome.reason',
+              },
+            ),
+            updatedAt: DateTime.now(),
+          );
+    if (pendingApprovalStepId == null &&
+        !await _repository.update(running, expectedStatus: run.status, expectedUpdatedAt: run.updatedAt)) {
       throw StateError('Workflow status changed before resume: $runId');
     }
     _cancelFlags.remove(runId);
@@ -604,7 +618,7 @@ class WorkflowService {
     _fireStatusChanged(
       runId: runId,
       definitionName: run.definitionName,
-      oldStatus: run.status,
+      oldStatus: previous,
       newStatus: WorkflowRunStatus.running,
     );
 
@@ -663,6 +677,8 @@ class WorkflowService {
     final context = await _loadResumeContext(run, executionCursor);
     final retryStepIndex = executionCursor?.stepIndex ?? run.currentStepIndex;
     _logResumeCursor(run, executionCursor, action: 'Retrying');
+    await _repository.effects?.requireSettled(run.id);
+    await _repository.effects?.reopenFailures(run.id);
     await _rehydrateWorkflowWorktreeBinding(run);
 
     final failingStepId = _stepIdForRetry(run, definition, executionCursor);
@@ -672,7 +688,7 @@ class WorkflowService {
       context.remove('step.$failingStepId.outcome');
       context.remove('step.$failingStepId.outcome.reason');
     }
-    await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+    await _repository.persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
 
     final running = run.copyWith(
       status: WorkflowRunStatus.running,
@@ -740,7 +756,10 @@ class WorkflowService {
       return;
     }
     _requireWorkScope(run, mayAct);
-    if (expect != null) _checkExpectation(run, expect);
+    if (expect != null && _checkExpectation(run, expect, resolver: resolver, approved: false, feedback: feedback)) {
+      return;
+    }
+    await _repository.effects?.requireSettled(run.id);
     if (run.status.terminal) {
       if (attributed) {
         throw WorkflowApprovalRefused(
@@ -751,6 +770,7 @@ class WorkflowService {
       return;
     }
 
+    final previous = run.status;
     final pendingApprovalStepId = run.contextJson['_approval.pending.stepId'] as String?;
     if (pendingApprovalStepId != null) {
       run = await _recordApprovalResolution(
@@ -763,12 +783,14 @@ class WorkflowService {
     }
 
     // Transition workflow to cancelled.
-    final cancelled = await _repository.transitionStatus(
-      runId,
-      expectedStatus: run.status,
-      status: WorkflowRunStatus.cancelled,
-      completedAt: DateTime.now(),
-    );
+    final cancelled = pendingApprovalStepId != null
+        ? run
+        : await _repository.transitionStatus(
+            runId,
+            expectedStatus: run.status,
+            status: WorkflowRunStatus.cancelled,
+            completedAt: DateTime.now(),
+          );
     if (cancelled == null) {
       final current = await _repository.getById(runId);
       if (current == null || current.status.terminal) return;
@@ -778,7 +800,7 @@ class WorkflowService {
     _fireStatusChanged(
       runId: runId,
       definitionName: run.definitionName,
-      oldStatus: run.status,
+      oldStatus: previous,
       newStatus: WorkflowRunStatus.cancelled,
     );
 
@@ -860,7 +882,18 @@ class WorkflowService {
     WorkflowApprovalResolver? resolver,
   }) async {
     final run = await _requireRun(runId, mayAct: mayAct);
-    final revision = _requireChangesOpen(run, expect);
+    if (expect != null &&
+        _checkExpectation(
+          run,
+          expect,
+          resolver: resolver,
+          approved: false,
+          changesRequested: true,
+          feedback: feedback,
+        )) {
+      return run;
+    }
+    final revision = _requireChangesOpen(run, null);
     final text = feedback.trim();
     if (text.isEmpty) {
       throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.feedbackRequired, 'Feedback is required');
@@ -880,6 +913,7 @@ class WorkflowService {
     );
     final definition = WorkflowDefinition.fromJson(run.definitionJson);
     _ensureTaskPersistenceAvailable(_persistencePorts, definition);
+    await _repository.effects?.requireSettled(run.id);
     await _rehydrateWorkflowWorktreeBinding(run);
     final reviseId = definition.steps.firstWhere((step) => step.id == stepId).revise!;
     final reviseIndex = definition.steps.indexWhere((step) => step.id == reviseId);
@@ -922,7 +956,7 @@ class WorkflowService {
       throw StateError('Workflow status changed before request changes: $runId');
     }
     _clearApprovalTimeoutTimer(runId, stepId);
-    await persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
+    await _repository.persistWorkflowContext(dataDir: _dataDir, runId: runId, context: context);
     _cancelFlags.remove(runId);
 
     _eventBus.fire(
@@ -1026,7 +1060,14 @@ class WorkflowService {
     }
   }
 
-  void _checkExpectation(WorkflowRun run, WorkflowApprovalExpectation expect) {
+  bool _checkExpectation(
+    WorkflowRun run,
+    WorkflowApprovalExpectation expect, {
+    WorkflowApprovalResolver? resolver,
+    bool? approved,
+    bool changesRequested = false,
+    String? feedback,
+  }) {
     final interaction = WorkflowApprovalInteraction.of(run);
     final post = interaction?.post;
     if (interaction == null ||
@@ -1038,7 +1079,16 @@ class WorkflowService {
         (expect.route != null && (!post.routeRecorded || post.route != expect.route))) {
       throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.invalidNonce, 'Approval button is not valid');
     }
-    if (interaction.isResolved) {
+    if (interaction.resolution case final decision?) {
+      if (_repository.ownsContext &&
+          run.contextJson['_approval.pending.stepId'] == null &&
+          decision.source == WorkflowApprovalSource.button &&
+          decision.senderId == resolver?.identity.id &&
+          decision.approved == approved &&
+          decision.changesRequested == changesRequested &&
+          (approved == true || workflowContextValue(run, '${expect.stepId}.approval.feedback') == feedback?.trim())) {
+        return true;
+      }
       throw const WorkflowApprovalRefused(WorkflowApprovalRefusal.alreadyResolved, 'Approval was already resolved');
     }
     if (!_isPendingAt(run, expect.stepId)) {
@@ -1047,6 +1097,7 @@ class WorkflowService {
         'Workflow run is not waiting at ${expect.stepId} (${run.status.name})',
       );
     }
+    return false;
   }
 
   WorkflowApprovalRefusal _refusalForSettledRun(WorkflowRun run) =>
@@ -1067,6 +1118,20 @@ class WorkflowService {
 
   Future<List<WorkflowRun>> list({WorkflowRunStatus? status, String? definitionName}) =>
       _repository.list(status: status, definitionName: definitionName);
+
+  /// Reads a stable page without materializing every stored checkpoint.
+  Future<List<WorkflowRunSummary>> summaries({
+    WorkflowRunStatus? status,
+    String? definitionName,
+    int? limit,
+    int offset = 0,
+  }) async {
+    if (_repository case final DatabaseWorkflowRunRepository db) {
+      return db.summaries(status: status, definitionName: definitionName, limit: limit, offset: offset);
+    }
+    final runs = await list(status: status, definitionName: definitionName);
+    return [for (final run in runs.skip(offset).take(limit ?? runs.length)) run.summary];
+  }
 
   /// Detects and resumes incomplete workflow runs after server restart.
   ///
@@ -1177,42 +1242,6 @@ class WorkflowService {
     return current;
   }
 
-  WorkflowExecutionCursor? _resumeCursor(WorkflowRun run, WorkflowDefinition definition) {
-    final cursor = run.executionCursor;
-    if (cursor != null) {
-      return cursor;
-    }
-
-    final loopId = run.contextJson['_loop.current.id'] as String?;
-    if (loopId == null) return null;
-    final iteration = (run.contextJson['_loop.current.iteration'] as num?)?.toInt() ?? 1;
-    final loopStepId = run.contextJson['_loop.current.stepId'] as String?;
-    final loop = definition.loops.where((candidate) => candidate.id == loopId).firstOrNull;
-    if (loop == null) return null;
-    final fallbackStepId = loopStepId ?? loop.steps.first;
-    final stepIndex = definition.steps.indexWhere((step) => step.id == fallbackStepId);
-    if (stepIndex < 0) return null;
-    return WorkflowExecutionCursor.loop(loopId: loopId, stepIndex: stepIndex, iteration: iteration, stepId: loopStepId);
-  }
-
-  void _logResumeCursor(WorkflowRun run, WorkflowExecutionCursor? cursor, {required String action}) {
-    if (cursor == null) return;
-    switch (cursor.nodeType) {
-      case WorkflowExecutionCursorNodeType.loop:
-        _log.info(
-          "$action workflow '${run.definitionName}' (${run.id}): "
-          "loop '${cursor.nodeId}' at iteration ${cursor.iteration ?? 1}"
-          "${cursor.stepId != null ? ', step ${cursor.stepId}' : ''}",
-        );
-      case WorkflowExecutionCursorNodeType.foreach:
-        _log.info(
-          "$action workflow '${run.definitionName}' (${run.id}): "
-          "foreach step '${cursor.nodeId}' with ${cursor.completedIndices.length}/"
-          '${cursor.totalItems ?? cursor.resultSlots.length} completed iteration(s)',
-        );
-    }
-  }
-
   void _spawnExecutor(
     WorkflowRun run,
     WorkflowDefinition definition,
@@ -1255,7 +1284,6 @@ class WorkflowService {
       bashStepPolicy: BashStepPolicy(
         hostEnvironment: _hostEnvironment,
         envAllowlist: _bashStepEnvAllowlist ?? BashStepPolicy.defaultEnvAllowlist,
-        extraStripPatterns: _bashStepExtraStripPatterns ?? const <String>[],
       ),
     );
 
@@ -1333,7 +1361,8 @@ class WorkflowService {
 
     final executors = _activeExecutors.putIfAbsent(run.id, () => {});
     late final Future<void> future;
-    future = executeFn().whenComplete(() {
+    final writer = _repository.effects?.writer;
+    future = (writer == null ? executeFn() : writer.admit(executeFn)).whenComplete(() {
       executors.remove(future);
       if (executors.isEmpty) _activeExecutors.remove(run.id);
     });
@@ -1349,37 +1378,6 @@ class WorkflowService {
 
   void _requireWorkScope(WorkflowRun run, bool Function(RunOrigin)? mayAct) {
     if (mayAct?.call(run.origin) == false) throw ArgumentError('Workflow run not found: ${run.id}');
-  }
-
-  Future<void> _rehydrateWorkflowWorktreeBinding(WorkflowRun run) async {
-    final bindings = run.workflowWorktrees.isNotEmpty
-        ? run.workflowWorktrees
-        : await _repository.getWorktreeBindings(run.id);
-    for (final binding in bindings) {
-      if (binding.workflowRunId != run.id) {
-        throw StateError(
-          'Workflow worktree binding run ID mismatch: '
-          'persisted ${binding.workflowRunId}, requested ${run.id}',
-        );
-      }
-    }
-    final hydrate = _gitContext?.hydrateBinding;
-    if (hydrate == null) return;
-    for (final binding in bindings) {
-      await hydrate(binding);
-    }
-  }
-
-  String? _stepIdForRetry(WorkflowRun run, WorkflowDefinition definition, WorkflowExecutionCursor? executionCursor) {
-    if (executionCursor?.stepId case final String stepId?) {
-      return stepId;
-    }
-    if (run.contextJson['_parallel.failed.stepIds'] case final List<dynamic> failedIds when failedIds.isNotEmpty) {
-      return failedIds.first as String;
-    }
-    final stepIndex = executionCursor?.stepIndex ?? run.currentStepIndex;
-    if (stepIndex < 0 || stepIndex >= definition.steps.length) return null;
-    return definition.steps[stepIndex].id;
   }
 
   Future<WorkflowRun> _recordApprovalResolution({
@@ -1430,12 +1428,18 @@ class WorkflowService {
         if (approved && executionHold != null) workflowApprovedCandidateKey: executionHold.candidate,
       },
     );
-    final updatedRun = run.copyWith(contextJson: updatedContext, updatedAt: _monotonicUpdatedAt(run, DateTime.now()));
+    final updatedRun = run.copyWith(
+      status: approved ? WorkflowRunStatus.running : WorkflowRunStatus.cancelled,
+      errorMessage: null,
+      completedAt: approved ? null : resolvedTime,
+      contextJson: updatedContext,
+      updatedAt: _monotonicUpdatedAt(run, resolvedTime),
+    );
     if (!await _commitResolution(run, updatedRun, row)) {
       throw StateError('Workflow status changed before approval resolution: ${run.id}');
     }
     _clearApprovalTimeoutTimer(run.id, stepId);
-    await persistWorkflowContext(dataDir: _dataDir, runId: run.id, context: context);
+    await _repository.persistWorkflowContext(dataDir: _dataDir, runId: run.id, context: context);
     _eventBus.fire(
       WorkflowApprovalResolvedEvent(
         runId: run.id,
@@ -1485,29 +1489,15 @@ class WorkflowService {
   Future<void> _invokeWorkflowGitCleanup(WorkflowRun run) async {
     final preserveWorktrees = !workflowCleanupEnabledForRun(run, _log);
     try {
-      await cleanupWorkflowGit(run: run, turnAdapter: _turnAdapter, preserveWorktrees: preserveWorktrees);
+      await cleanupWorkflowGit(
+        repository: _repository,
+        run: run,
+        turnAdapter: _turnAdapter,
+        preserveWorktrees: preserveWorktrees,
+      );
     } catch (e, st) {
       _log.warning("Workflow '${run.id}' cleanup callback failed", e, st);
     }
-  }
-
-  Future<WorkflowContext?> _loadContext(String runId) async {
-    final file = File(workflowRunContextJson(dataDir: _dataDir, runId: runId));
-    if (!file.existsSync()) return null;
-    try {
-      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      return WorkflowContext.fromJson(json);
-    } catch (e) {
-      _log.warning('Failed to load context for workflow $runId: $e');
-      return null;
-    }
-  }
-
-  Future<WorkflowContext> _loadResumeContext(WorkflowRun run, WorkflowExecutionCursor? executionCursor) async {
-    if (executionCursor != null || run.contextJson['data'] is Map) {
-      return WorkflowContext.fromJson(run.contextJson);
-    }
-    return await _loadContext(run.id) ?? WorkflowContext.fromJson(run.contextJson);
   }
 
   void _fireStatusChanged({
@@ -1587,11 +1577,11 @@ class WorkflowService {
     if (run.contextJson['_approval.pending.stepId'] != stepId) return;
 
     _clearApprovalTimeoutTimer(run.id, stepId);
-    final context = await _loadContext(run.id) ?? WorkflowContext.fromJson(run.contextJson);
+    final context = await _loadResumeContext(run, null);
     context['$stepId.status'] = 'cancelled';
     context['$stepId.approval.status'] = 'timed_out';
     context['$stepId.approval.cancel_reason'] = 'timeout';
-    await persistWorkflowContext(dataDir: _dataDir, runId: run.id, context: context);
+    await _repository.persistWorkflowContext(dataDir: _dataDir, runId: run.id, context: context);
 
     final cancelled = run.copyWith(
       status: WorkflowRunStatus.cancelled,

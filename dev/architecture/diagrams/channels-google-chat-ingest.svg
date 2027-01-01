@@ -157,7 +157,7 @@
     <text class="name" x="700" y="119">Workspace Events API</text>
     <g class="badge"><rect x="877" y="107" width="89" height="16" rx="8"/><text x="922" y="119">CLOUDEVENTS</text></g>
     <text class="sub" x="700" y="135">message.v1.created, batchCreated</text>
-    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">Workspace Events API</tspan> · delivers un-mentioned space traffic, which is the point of the subscriptions</text><text class="p2" x="36" y="906">Subscriptions are created with user OAuth; there is no service-account fallback.</text></g>
+    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">Workspace Events API</tspan> · delivers un-mentioned space traffic, so thread replies reach the bot</text><text class="p2" x="36" y="906">Subscriptions are created with user OAuth; there is no service-account fallback.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#104-pubsubclient-behavior"><g class="n tint k-chan" id="subn">
     <rect class="box" x="688" y="190" width="288" height="48" rx="9"/>
@@ -184,11 +184,11 @@
   <a href="../channel-messaging-architecture.md#101-ingest"><g class="n tint k-host" id="wire">
     <rect class="box" x="704" y="482" width="256" height="108" rx="9"/>
     <text class="name mono-name" x="716" y="505">GoogleChatSpaceEventsWiring</text>
-    <text class="sub" x="716" y="523">gate: mention stage off, refusal acked</text>
+    <text class="sub" x="716" y="523">gate, refusal acked</text>
     <text class="sub" x="716" y="539">dedup, then sender name (members API)</text>
     <text class="sub" x="716" y="555">validated thread and uploads</text>
     <text class="sub" x="716" y="571">true acks, false nacks</text>
-    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">GoogleChatSpaceEventsWiring</tspan> · processMessage gates with the mention stage off, dedups, resolves the sender name, forwards</text><text class="p2" x="36" y="906">Display names are cached 1 h (500 entries), none rather than a raw ID on failure. A thrown error nacks and Pub/Sub redelivers.</text></g>
+    <g class="d"><text class="p1" x="36" y="886"><tspan class="b">GoogleChatSpaceEventsWiring</tspan> · processMessage gates, dedups admitted messages, resolves the sender name, forwards</text><text class="p2" x="36" y="906">Display names are cached 1 h (500 entries), none rather than a raw ID on failure. A thrown error nacks and Pub/Sub redelivers.</text></g>
   </g></a>
   <a href="../channel-messaging-architecture.md#3-inbound-pipeline"><g class="n solid k-host" id="dedup">
     <rect class="box" x="380" y="632" width="240" height="72" rx="9"/>

@@ -91,7 +91,9 @@ class _ControllableTaskRepository extends InMemoryTaskRepository {
   void releaseList() => _releaseList!.complete();
 
   @override
-  Future<List<Task>> list({TaskStatus? status}) async {
+  Future<List<Task>> listByWorkflowRunIds(Iterable<String> runIds) async {
+    if (runIds.isEmpty) return super.listByWorkflowRunIds(runIds);
+    expect(runIds, [_runId]);
     if (listError case final error?) throw error;
     final started = _listStarted;
     final release = _releaseList;
@@ -101,7 +103,7 @@ class _ControllableTaskRepository extends InMemoryTaskRepository {
       _listStarted = null;
       _releaseList = null;
     }
-    return super.list(status: status);
+    return super.listByWorkflowRunIds(runIds);
   }
 }
 

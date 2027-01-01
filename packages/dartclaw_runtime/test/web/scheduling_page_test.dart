@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' show MessageService;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
 import 'package:dartclaw_runtime/src/config/scheduling_jobs_applier.dart';
 import 'package:dartclaw_runtime/src/scheduling/schedule_mutation.dart';

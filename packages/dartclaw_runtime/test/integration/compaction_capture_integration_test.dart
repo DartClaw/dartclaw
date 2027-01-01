@@ -14,7 +14,6 @@ import 'package:dartclaw_runtime/src/task/task_event_recorder.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
 import 'package:dartclaw_runtime/src/workspace/workspace_service.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
-import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import '../conversation/provider_continuity_fixture.dart';
@@ -232,6 +231,7 @@ void main() {
     final active = await storage!.messages.insertMessage(sessionId: session.id, role: 'user', content: 'Compact now');
     final originalsBefore = await storage!.messages.getMessages(session.id);
     final stateBefore = await storage!.sessions.getConversationState(session.id);
+    final captures = recordContextCaptures();
     final events = <CompactionLifecycleEvent>[];
     final eventSubscription = eventBus.on<CompactionLifecycleEvent>().listen(events.add);
     addTearDown(eventSubscription.cancel);
@@ -309,10 +309,7 @@ void main() {
     process.emitStdout(boundary);
     process.emitStdout(boundary);
     if (checkTask) {
-      final firstSave = await _pollFor(
-        () => events.whereType<CompactionCaptureEvent>().firstOrNull,
-        (capture) => capture != null,
-      );
+      final firstSave = await _pollFor(() => captures.firstOrNull, (capture) => capture != null);
       expect(firstSave?.status, CompactionCaptureStatus.saved);
       process.emitStdout(preCompact('pre-compact-next-cycle', 'auto'));
       final flat = jsonEncode({
@@ -340,7 +337,6 @@ void main() {
     final starts = events.whereType<CompactionStartingEvent>().toList();
     expect(starts, hasLength(missingHook ? 0 : (checkTask ? 2 : 1)));
     if (starts.isNotEmpty) expect(starts.map((event) => event.contextId).toSet(), {completion.contextId});
-    final captures = events.whereType<CompactionCaptureEvent>().toList();
     expect(captures, hasLength(checkTask ? 2 : 1));
     final capture = captures.first;
     expect(capture.contextId, completion.contextId);
@@ -445,6 +441,7 @@ void main() {
     final runner = fixture.buildRunner(harness, provider: 'claude');
     final session = await fixture.sessions.createSession();
     await wire.drive(fixture.start(runner, session), 'Original prior answer');
+    final captures = recordContextCaptures();
     final events = <CompactionLifecycleEvent>[];
     final subscription = eventBus.on<CompactionLifecycleEvent>().listen(events.add);
     addTearDown(subscription.cancel);
@@ -477,7 +474,7 @@ void main() {
     );
     expect(turn.outcome.status, TurnStatus.completed);
     expect(events.whereType<CompactionCompletedEvent>(), hasLength(1));
-    expect(events.whereType<CompactionCaptureEvent>().single.status, CompactionCaptureStatus.failed);
+    expect(captures.single.status, CompactionCaptureStatus.failed);
     expect((await corpus.readCorpus()).observations, isEmpty);
     expect((await fixture.messages.getMessages(session.id)).map((item) => item.content), [
       'Keep this decision',
@@ -489,14 +486,7 @@ void main() {
   });
 
   test('reserve capture reports unavailable, denied and failed writes without another model turn', () async {
-    final outcomes = <CompactionCaptureEvent>[];
-    final subscription = eventBus.on<CompactionCaptureEvent>().listen(outcomes.add);
-    addTearDown(subscription.cancel);
-    final diagnosticRecords = <LogRecord>[];
-    final logSubscription = Logger.root.onRecord
-        .where((record) => record.loggerName == 'TurnRunner' && record.message.startsWith('Context capture:'))
-        .listen(diagnosticRecords.add);
-    addTearDown(logSubscription.cancel);
+    final outcomes = recordContextCaptures();
     var narrowed = false;
     var failWrite = false;
     var narrowAtWrite = false;
@@ -540,11 +530,7 @@ void main() {
     expect(attempts, 2);
     expect((await corpus.readCorpus()).observations, isEmpty);
     expect(fixture.wire.inputs, hasLength(5));
-    expect(diagnosticRecords.map((record) => record.message), [
-      for (final outcome in outcomes)
-        'Context capture: session=${outcome.sessionId}, context=${outcome.contextId}, '
-            'trigger=reserve, status=${outcome.status.name}',
-    ]);
+    expect(outcomes.map((outcome) => outcome.trigger).toSet(), {'reserve'});
   });
 
   test('Claude PreCompact does not write owner memory for a filtered row', () async {

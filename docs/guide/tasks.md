@@ -12,7 +12,7 @@ draft -> queued -> running -> review -> accepted
                      |          |-> running    (push back)
                      |          |-> queued     (start again)
                      |          `-> failed
-                     |-> accepted              (reviewMode: auto-accept)
+                     |-> accepted              (reviewMode: auto-accept, no worktree)
                      |-> interrupted -> queued (manual restart)
                      `-> failed -> queued      (retry or manual restart)
 
@@ -23,14 +23,23 @@ queued -> failed                               (project setup refused before dis
 `accepted`, `rejected` and `cancelled` are final. Push-back moves a review task to `running` with operator feedback
 attached (see [Review Workflow](#review-workflow)).
 
-On server startup, tasks left `running` become `interrupted`. Checkout alone cannot establish whether a worker
-started or what it changed. DartClaw leaves the outcome open and does not retry automatically. Check the timeline,
-worktree and external effects before you start the task again or cancel it. For a workflow step, inspect the
-[parent run](workflows.md) and its stop confirmation first.
+### After a restart
+
+Open the task timeline before starting interrupted work. The server checks recorded results on startup and after
+a database handover. A completed turn can return to review without another provider call. If checkout was the
+last recorded step, the task stays interrupted until you start it. The original conversation still needs a current
+development grant. For a workflow step, check the [parent run](workflows.md) and its stop confirmation first.
+
+If an operation needs evidence, keep its ID and inspect the named target. A pending turn, merge, push or pull request
+blocks another attempt that could repeat the work. Check the original receiver and rule out a late result before
+reporting that nothing happened. A failed Slack post after a successful revision leaves the work in review.
+
+Keep the checkout and collected files with the matching installation. When the expected commit or file digest
+differs, recovery preserves the contents for inspection. Replace missing files from that same backup before reopening.
 
 Starting a failed task — from the task page or `POST /api/tasks/<id>/start` — re-queues it as a fresh attempt: the
-retry counter resets to zero and the previous run's recorded error and error summary are cleared, so the restarted run
-gets the task's full `maxRetries` budget again and shows no leftover failure text while it runs.
+previous run's recorded error and error summary are cleared, so it shows no leftover failure text while it runs. The
+page offers no re-queue for a workflow step: resume or retry its run, which starts a new task for the step.
 
 ## Creating Tasks
 
@@ -41,7 +50,6 @@ Open **Runs** in the rail's **Work** group and use **New task**; the **New Task*
 - title
 - description
 - acceptance criteria
-- optional goal
 - `autoStart`
 - advanced overrides such as model and token budget
 - whether the task needs an isolated git worktree
@@ -64,8 +72,6 @@ Content-Type: application/json
   "configJson": {"needsWorktree": true}
 }
 ```
-
-Tasks can also be linked to a goal with `goalId`.
 
 ### Project Targeting
 
@@ -102,7 +108,7 @@ When creating a task (via API or web UI), you can set per-task overrides in `con
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
 | `model` | `string` | global `agent.model` on `agent.provider`, else the harness default | Model override for this specific task |
-| `tokenBudget` | `int` | goal budget, else `tasks.budget.default_max_tokens` (unbudgeted by default) | Maximum total token spend; task auto-fails if exceeded (`budget` is a deprecated alias). Per-task budgets are independent of the server-wide [daily token budget](governance.md#daily-token-budget) |
+| `tokenBudget` | `int` | `tasks.budget.default_max_tokens` (unbudgeted by default) | Maximum total token spend; task auto-fails if exceeded (`budget` is a deprecated alias). Per-task budgets are independent of the server-wide [daily token budget](governance.md#daily-token-budget) |
 | `needsWorktree` | `bool` | `false` | Whether the task runs in an isolated git worktree |
 | `artifactExtensions` | `list<string>` | all modified files | Extensions to retain when collecting files from a non-worktree task, for example `['.md']` |
 | `reviewMode` | `string` | `mandatory` | `auto-accept`, `mandatory`, or `worktree-only` |
@@ -228,16 +234,18 @@ it. Rows are never
 changed or deleted, deleting the task keeps them, and earlier rounds stay after a later push-back overwrites the comment
 the agent sees. The row is written in the same database step as the status change, so if it cannot be written the
 review does not happen: the task page shows an error, the API answers 500, the tool answers `action_failed`, the card
-reports an error, and the task stays in `review`; an automatic accept fails the task instead, with the error in its
-summary. A held or refused attempt records nothing. Retrying an accept is safe: a merge that already landed is not
+reports an error, and the task stays in `review`; a task accepted straight from `running` fails instead, with the error
+in its summary. A held or refused attempt records nothing. Retrying an accept is safe: a merge that already landed is not
 applied twice, and a project task keeps the pull request its first attempt opened. List the rows with
 [`dartclaw feedback list`](cli-reference.md#feedback-list), [`GET /api/feedback`](web-ui-and-api.md#review-feedback)
 or the `feedback_list` tool. Standalone workflow runs keep no feedback. The 0.29 upgrade backfilled earlier push-backs
-with resolver kind `unknown`. DartClaw 0.30 preserves those rows. The [improvement workflow](workflows.md#improvement-proposals)
+with resolver kind `unknown`. DartClaw 0.30 preserves those rows. The [improvement workflow](workflows.md#propose-improvements--fix-recurring-mistakes)
 reads the `admin` rows of a project and proposes a change for a correction that recurs across runs.
 
-`tasks.completion_action: accept` automatically accepts a task that reaches `review`, except when its worktree
-changes an execution surface. The check includes committed branch changes, tracked edits and untracked files,
+`tasks.completion_action: accept` automatically accepts a task that reaches `review`. A task with its own
+`reviewMode: auto-accept` and a worktree is accepted the same way whatever `completion_action` says: it passes through
+`review`, and accepting it merges or pushes its changes. Without a worktree it goes straight to `accepted`. A worktree
+that changes an execution surface is held instead. The check includes committed branch changes, tracked edits and untracked files,
 case-insensitively, at the repository root:
 
 - `.claude/`, `.codex/`, `.husky/`, `.githooks/`, `.github/workflows/`
@@ -251,8 +259,8 @@ A held task stays in `review`; its detail page names the paths and the API inclu
 `configJson._executionSurfaceHold.paths`. Review the diff, then use **Accept** in the web UI, the review API, or a
 channel review button. An agent's `task_review` accept is automatic for this rule and cannot release the hold, even
 in your admin chat. Slack has no task review buttons, so a person must open the task page or use the API instead of
-asking the agent to accept its own execution-surface changes. A merge conflict or push failure also leaves the task
-in `review`.
+asking the agent to accept its own execution-surface changes. A merge conflict, a push failure or a project task with
+no changes to push also leaves the task in `review`.
 
 The task detail page combines:
 
@@ -278,8 +286,6 @@ argument the schema does not name is rejected before the tool runs.
 | `task_list` | optional `status`, `limit` (max 200, default 50) | matching tasks with full IDs, plus whether the listing was truncated |
 | `review_list` | no arguments | the tasks awaiting review, oldest first, with full IDs |
 | `task_review` | `task_id`, `action` (`accept`, `reject`, `push_back`), `feedback` (required for `push_back` only) | the task's full ID, title and new status |
-| `task_bind` | `task_id`, `channel_type` (a registered channel that threads: `googlechat`, `slack`), `thread_id` | the task, channel and thread identifiers, and whether the binding was created |
-| `task_unbind` | `task_id` | how many bindings were removed |
 | `feedback_list` | optional `project_id`, `task_id`, `run_id`, `step_id`, `resolution`, `resolver_kind`, `since` and `until` (ISO-8601 date-times), `limit` (max 200, default 50) | review feedback rows, newest first, in the `GET /api/feedback` row shape, plus whether the listing was truncated |
 
 Both listings emit full task IDs, so an ordinal reference in the conversation ("accept the second one") resolves
@@ -300,25 +306,9 @@ What these tools cannot do:
   knowledge (see [Governance](governance.md#admin-senders)). A task created from web chat records `web` with its
   session, from a scheduled turn `cron`, and from a client running no turn `mcp`.
 - **Work tools from chat are scoped to the admitted conversation.** `task_list`, `review_list` and `feedback_list`
-  include only work in that scope. `task_review`, `task_bind` and `task_unbind` also require a live admin sender
+  include only work in that scope. `task_review` also requires a live admin sender
   ([Governance](governance.md#admin-senders)). A delegated step can read within its inherited scope and cannot act
   as a human reviewer. Owner management uses the authenticated operator route.
-- **`task_bind` takes the thread identity explicitly.** In chat that identity must match the current thread. The
-  `/bind` command uses the thread the message arrived in.
-
-- **`task_bind` binds a thread, not a group, and `channel_type` accepts only a registered channel that threads
-  (Google Chat and Slack).** A binding is keyed by the per-message thread identity that inbound routing reads from the
-  channel, and only those channels send one: a Slack thread is named `<conversation ID>:<thread timestamp>`, a Google
-  Chat thread by its resource name. Naming any other channel (WhatsApp, Signal) fails the tool's schema, because a
-  binding needs a thread identity. The choices are read at each call, so they follow the
-  channels that are enabled.
-
-  An authenticated operator can bind a free thread to a non-terminal task. If two tasks claim the same thread
-  concurrently, only one succeeds. In chat, `task_unbind` leaves every binding intact if any belongs to another
-  thread. A reply stays in the incoming conversation and gives its agent the task ID for context. The channel
-  determines history, reader permissions and execution policy. The binding itself grants no access to the task
-  transcript. To constrain who can create bindings in a shared channel, deny the write tool in a guard rule or
-  leave it out of the agent's allowlist.
 - **`task_review` with `push_back` reports the transition to running.** Follow the task timeline for the outcome.
 
 Every call is guard-evaluated and audited at the MCP dispatch seam; a blocked call comes back as a tool error with no
@@ -376,9 +366,8 @@ scheduling:
 
 See [Scheduling](scheduling.md) for the broader scheduler model.
 
-## Goals and Observability
+## Observability
 
-- Tasks can be grouped under goals for planning and reporting
 - the runs list (`/runs`) lists tasks with what waits on you first, and the rail's **Waiting on you** entry counts the tasks in review or interrupted and runs awaiting approval or paused; `GET /api/runners` and `dartclaw runners` report lease-derived worker utilization
 - task detail pages expose recent session messages plus artifacts for operator review
 

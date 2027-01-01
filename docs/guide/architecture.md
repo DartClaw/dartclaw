@@ -1,6 +1,6 @@
 # Architecture
 
-> Current through: **0.32.1**
+> Current through: **0.33.0**
 
 DartClaw is a 2-layer agent runtime where each layer has a distinct role and trust level. The Dart host owns all state, security, and orchestration. Agent CLI binaries handle reasoning and tool execution. This document explains how they fit together, why they are separated, and how the major subsystems interact.
 
@@ -32,9 +32,9 @@ package boundaries from drifting after refactors, see
 
 ### Layer 1: Dart Host
 
-The Dart host is the control plane. It is an AOT-compiled Shelf HTTP server with file-based storage that:
+The Dart host is the control plane. It is an AOT-compiled Shelf HTTP server that:
 
-- **Stores state** — sessions/messages/canonical memory in files, relational/search data in PostgreSQL, instance-local recovery in files, and config in YAML
+- **Stores state** — conversations and work in PostgreSQL, protected attachments, workspace documents and audit in files
 - **Serves the web UI** — Trellis HTML templates, HTMX + SSE streaming, CSS design tokens
 - **Orchestrates turns** — receives messages (from web, WhatsApp, Signal, Google Chat, Slack), composes system prompts, dispatches to agent harnesses, streams results back
 - **Enforces security** — guard chain (command/file/network/tool guards, content classification), credential isolation, container management, audit logging
@@ -50,7 +50,7 @@ The actual agent runtimes. DartClaw supports multiple providers (since 0.13):
 |----------|--------|----------|--------|
 | **Claude** (default) | `claude` CLI | Bidirectional JSONL | Claude Haiku, Sonnet, Opus |
 | **Codex** | `codex` CLI | JSON-RPC JSONL | OpenAI GPT-4o, GPT-5, o-series, Ollama |
-| **ACP agents** | Goose, Vibe, or other configured ACP binaries | ACP stdio JSON-RPC | Depends on the agent's configured model provider |
+| **ACP agents** | Goose or Vibe | ACP stdio JSON-RPC | Depends on the agent's configured model provider |
 
 Each provider binary is spawned as a subprocess. The Dart host manages its lifecycle, including auto-restart with exponential backoff on crash. The `HarnessFactory` creates the appropriate harness type based on the configured provider ID.
 
@@ -58,7 +58,7 @@ Bounded workflow agent steps run through the guarded harness path on one leased 
 
 In a mixed deployment, the execution coordinator owns one fixed serialized primary lane plus provider-scoped worker capacity. The primary lane uses `agent.provider` for main user and unbound channel turns. Tasks, cron/system work, logical agents, bound channel conversations, and workflow steps acquire hard per-provider worker leases; each provider defaults to capacity `2`, overridden by `providers.<id>.pool_size`. See [Agents § Providers](agents.md#providers) and [Configuration](configuration.md) for details.
 
-`AcpHarness` is the ACP implementation. It runs ACP agents over stdio JSON-RPC and adapts ACP session updates into DartClaw turn events. Direct-provider ACP agents can be guard-mediated only when verification proves they honor host filesystem reverse-calls. Relay or unverified ACP topologies claim no guard mediation, so a container would be their only boundary — and DartClaw mediates no provider credential or host capability for an ACP client inside a container, so those registrations are rejected at startup. ACP runs on the host only, on the long-lived surface only.
+`AcpHarness` is the ACP implementation. It runs ACP agents over stdio JSON-RPC and adapts ACP session updates into DartClaw turn events. An ACP agent runs unguarded on the host, on the long-lived surface only: no container confines it, and DartClaw's guards see only the file reads, file writes and permission requests it chooses to send. Startup is refused until its registration accepts that with `runs_unguarded_on_host: true`. See [Security](security.md#acp-and-logical-agent-security-modes).
 
 ACP filesystem reverse-calls are bound to the active task session and workspace. ACP terminal reverse-calls are disabled on every host until complete descendant containment can be proven.
 
@@ -92,7 +92,7 @@ The protocol supports:
 - **Streaming events** — text deltas, tool use, tool results, all parsed via a sealed class hierarchy
 - **Hook callbacks** — the binary asks the Dart host for permission or lifecycle coordination before key operations (`PreToolUse`, `PostToolUse`, `PermissionDenied`, `PreCompact`), enabling guard enforcement, audit logging, and compaction observability
 - **Control messages** — interrupt, model switching, permission mode changes
-- **ACP reverse-calls** – verified direct ACP agents route `fs/read_text_file` and `fs/write_text_file` through DartClaw's guard chain within the active task session and workspace
+- **ACP reverse-calls** – an ACP agent may send `fs/read_text_file` and `fs/write_text_file`, which pass DartClaw's guard chain and stay within the active session's workspace
 
 ### Why stdio?
 
@@ -159,26 +159,19 @@ The key boundaries are simple: `dartclaw_kernel` has no workspace dependency, ru
 
 ## Storage Design
 
-DartClaw uses two storage authorities: **files are the source of truth** for sessions, messages, memory/wiki, config,
-credentials, projects, logs and instance-local recovery. **PostgreSQL stores authoritative relational data and
-derived search indexes.** They remain separate backup targets.
+Restore the [matching database and protected files](postgresql.md#what-each-store-holds) at one recovery point.
+Server KV, recovery markers and delivery claims travel with the database.
 
-### File-Based Storage
+### Instance files
 
 ```
-~/.dartclaw/                          # dataDir (configurable)
-├── dartclaw.yaml                     # Config (YAML, backup-on-write)
-├── kv.json                           # Global key-value store
-├── audit-YYYY-MM-DD.ndjson           # Guard audit log partitions with retention cleanup
-├── usage.jsonl                       # Token tracking (append + rotate)
-├── turn_state.json                   # Active turn recovery state
-├── webhook_deliveries/               # Webhook reservation and dedup markers
-├── projects.json                     # Project registry (multi-project support)
-├── sessions/
-│   ├── .session_keys.json            # Deterministic key → UUID index
-│   └── <uuid>/
-│       ├── meta.json                 # Session metadata
-│       └── messages.ndjson           # Conversation transcript (append-only)
+~/.dartclaw/                          # data_dir (configurable)
+├── dartclaw.yaml                     # Operator configuration
+├── .dartclaw-installation            # Identity matching the PostgreSQL installation
+├── attachments/                      # Hidden volume marker and original bytes
+├── audit-YYYY-MM-DD.ndjson           # Guard audit
+├── projects.json                     # Runtime-created project registry
+├── standalone/                       # Isolated workflow files and checkpoint
 ├── projects/
 │   └── <projectId>/                  # Git repository clones
 └── workspace/
@@ -201,40 +194,33 @@ The corpus manifest authenticates canonical member identity, role,
 length, digest, and record IDs so targeted reads and sparse writes preserve unopened documents. Startup authenticates
 the complete canonical union in bounded batches before it reports the derived index healthy. If the manifest is missing,
 DartClaw can rebuild member metadata from Markdown. Only the manifest and a recovering transaction journal
-can prove which private approvals and reversals committed. Back them up alongside sessions, which hold the
+can prove which private approvals and reversals committed. Back them up with the database, which holds the
 corresponding receipts. Inconsistent canonical content blocks index publication.
 
 ### PostgreSQL
 
 | Tables | Contents | Authoritative? |
 |----------|----------|----------------|
-| Memory and conversation lexical/vector projections | Search rows rebuilt from canonical memory and session NDJSON | No — rebuildable via `dartclaw rebuild-index` |
-| Evidence lexical/vector projections | Search rows derived from evidence records | No |
-| Tasks, goals, executions, workflow runs, artifacts, turn traces, task events, review feedback, prompt-job runs, improvement proposals, knowledge facts, evidence records | Relational data and state-machine transitions | Yes |
+| Durable conversations | Routes, originals, attempts, queue, artifacts, branch membership and attachment metadata | Yes |
+| Recovery | Active turns, thread bindings, webhook claims, provider and delivery receipts, KV and usage | Yes |
+| Tasks, executions, workflow runs, facts, evidence and feedback | Work, ownership and results | Yes |
+| Memory, conversation and evidence projections | Search rows rebuilt from authorized originals with `dartclaw rebuild-index` | No |
 
-PostgreSQL 14+ uses native full-text search for the default lexical mode. Hybrid retrieval is explicit and adds an
-administrator-installed pgvector extension plus an embedding provider. Startup validates the connection and schema.
-`dartclaw init` provisions the database and bootstraps its empty application schema. After manual provisioning,
-`doctor --fix` may bootstrap only an empty application schema. Both `dartclaw serve` and `rebuild-index` can upgrade
-the released 0.30 schema in place. They validate all four task foreign keys and add nullable columns for
-audited fire details and graph publication witnesses. Other incompatible stores are refused.
-Bring older schemas through a 0.30.x build first. See [PostgreSQL](postgresql.md) for native
-setup, backup/restore, and the bounded v0.26.1 cutover. Standalone workflow runs (`dartclaw workflow run
---standalone`) need no database: they keep their execution records in a locked JSON checkpoint under
-`<data_dir>/standalone/`.
+PostgreSQL 14+ supports lexical search. Hybrid mode also needs pgvector and an embedding provider.
+[Provision a fresh installation](postgresql.md#fresh-installation-for-033) with `dartclaw init --provision-database`,
+or set up the empty application schema and use `dartclaw doctor --fix`. Standalone workflow runs use
+`<data_dir>/standalone/execution.json` without PostgreSQL.
 
-### Crash Recovery
+## Crash Recovery
 
-Messages in NDJSON files use their line number as a cursor. After a crash or restart, the client requests "all messages after cursor X" to resume exactly where it left off. Before appending, DartClaw finishes a complete last line that lacks a newline or removes an incomplete suffix.
-If the session key register is unreadable, restore it with the matching session directories. If it is missing, DartClaw
-can recover unique active main, channel, scheduled and task keys. It refuses to guess between conflicting sessions.
+Serving acquires the PostgreSQL writer lock before checking the schema and installation identity.
+The writer reconciles interrupted operations, confirms ownership and then admits work. On ownership loss
+the host closes admission and repeats those checks on a new session. Check [storage readiness](postgresql.md#initialize-and-check-readiness)
+before routing work. A lost acknowledgement can leave a provider call or delivery unresolved.
+Check its recorded result before retrying.
 
-When the server restarts, tasks left running become `interrupted`. Review the work before retrying it.
-A provider or tool may already have acted before the interruption.
-
-Separately, active turn reservations are persisted synchronously in `turn_state.json`. On restart, the server removes orphaned records and surfaces a one-time recovery notice for the affected sessions. Webhook dedup uses per-delivery marker files in `webhook_deliveries/`; processed markers expire after seven days from commit. Leftover `state.db` and `webhook_deliveries.db` files are ignored and may be deleted.
-
-The restart path is covered by the integration-tagged crash-recovery smoke test in `packages/dartclaw_runtime/test/integration/crash_recovery_smoke_test.dart`. It starts a server, reserves an active turn, kills the process, restarts against the same data directory, verifies orphan cleanup, and checks that the recovered session still renders the user-visible recovery banner and turn-failed message styling.
+A session retains its ID, route, ordered message cursors and attachment references across a matching restore.
+Temporary conversations and their files stay in bounded memory until ended or the process exits.
 
 ### Memory Search
 
@@ -265,7 +251,7 @@ TurnRunner (per-harness)
     ├── System prompt composition (behavior files + context)
     ├── AgentHarness.turn() → provider protocol over stdio
     ├── SSE streaming to web UI
-    ├── Message persistence (NDJSON append)
+    ├── Message persistence (PostgreSQL commit)
     ├── Usage tracking (token attribution)
     └── Self-improvement (canonical error + learning capture)
 ```
@@ -300,14 +286,12 @@ All channels flow through the same `ChannelManager`, which handles session key r
 Each channel normalizes inbound messages, formats outbound responses, and may provide best-effort typing feedback; unsupported channels use no-op hooks.
 
 A channel that threads (Google Chat and Slack) declares one capability for it, and that declaration is the only thing
-DartClaw consults: WhatsApp and Signal declare none and receive plain messages. With thread binding on, task
-notifications on such a channel create a dedicated thread and DartClaw persists a `ThreadBinding` with the task ID.
-Replies give the channel agent that ID and use the incoming conversation's history, reader and execution policy.
-Review decisions are made through the task UI, API, or
-the agent's `task_review` tool. Workflow runs post their started, awaiting-approval and finished or failed messages the
-same way, into the thread that started the run or into one thread per run in the `workflow.chat_notifications` channel.
+DartClaw consults: WhatsApp and Signal declare none and receive plain messages. Task
+notices post to the thread or conversation the task was started from. Review decisions are made through the task UI, API, or
+the agent's `task_review` tool. Workflow runs post their started, awaiting-approval and finished or failed messages
+into the thread that started the run or into one thread per run in the `workflow.chat_notifications` channel.
 
-Google Chat also carries reply metadata through the shared queue. Inbound `messageName` and `messageCreateTime` survive queued delivery, so `channels.google_chat.quote_reply` works for both webhook-originated messages and Space Events messages: `sender` (or `true`) prefixes a text attribution line to replies outside DMs, and `native` quotes the inbound `messageName` as a native quoted reply in spaces, which needs user-level auth and falls back to the attribution line when the API refuses it. Optional `channels.google_chat.feedback.*` settings let long-running turns edit a placeholder message with progress while work is in progress; defaults remain off, so existing deployments keep the old behavior until the feature is enabled.
+With `channels.google_chat.quote_reply: sender` (or `true`), a Google Chat reply outside a DM starts by naming the sender it answers. Optional `channels.google_chat.feedback.*` settings let long-running turns edit a placeholder message with progress while work is in progress; defaults remain off, so existing deployments keep the old behavior until the feature is enabled.
 
 Runtime governance also applies at the channel boundary. Per-sender rate limits, deployment-wide token budgets, and facilitator-only emergency controls (`/stop`, `/pause`, `/resume`) are enforced before normal inbound processing continues.
 
@@ -338,9 +322,9 @@ Key components:
 - **TaskEventRecorder** — records structured task events (status changes, tool calls, artifacts, token usage) to the task timeline, visible on the task detail page
 
 Task creation and review use the runtime's UI, API, and registered agent tools. `ChannelManager` stays in `dartclaw_core`
-and owns deterministic reserved-command, thread-binding, rate-limit, and session-routing behavior.
+and owns deterministic reserved-command, rate-limit, and session-routing behavior.
 
-Runnable tasks carry explicit execution declarations instead of a category. An operator may declare `workspace` or `restricted` through authenticated task creation. Legacy `research` input and pre-upgrade rows are refused with migration guidance.
+Runnable tasks carry explicit execution declarations instead of a category. An operator may declare `workspace` or `restricted` through authenticated task creation. Input naming the retired `research` category is refused with a message naming the declaration to use.
 
 For a user-facing comparison of background tasks and logical-agent sessions, see the [Agents guide](agents.md).
 
@@ -406,7 +390,7 @@ DartClaw runs background work on cron schedules:
 - **Scheduled jobs** — user-defined cron entries (morning briefings, research prompts, custom prompts). Each job gets its own session via deterministic `SessionKey.cronSession(jobId)`.
 - **Heartbeat** — periodic health check
 - **Memory pruning** — archives old entries, removes duplicates, enforces disk budget
-- **Session maintenance** — prunes idle sessions, enforces count caps and disk budgets, cleans up orphaned cron sessions
+- **Session maintenance** — prunes idle sessions, enforces count caps, cleans up orphaned cron sessions
 - **Task automation** — scheduled jobs can create tasks that enter the review queue
 
 When a scheduled job exhausts its retry budget, the scheduler emits `ScheduledJobFailedEvent` on the internal event bus. That lets observability and alert-routing subscribers react without coupling job execution directly to channels or UI surfaces.
@@ -442,12 +426,12 @@ Built-in MCP tools:
 | Memory | `memory_apply`, `memory_observe`, `memory_search`, `memory_read` | Curated personal-memory and capture writes; read-only indexed retrieval and bounded canonical reads |
 | Knowledge | `context_research`, `kg_query`, `kg_timeline`, `kg_contradictions`, `kg_add`, `kg_invalidate`, `wiki_write` | Cited research across memory, graph facts, wiki pages and evidence visible to the caller |
 | Agents | `sessions_spawn`, `sessions_send` | Start a configured logical-agent conversation and continue it by its handle |
-| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`, `feedback_list` | Create, list, review and bind tasks; read the review feedback record |
+| Tasks | `task_create`, `task_list`, `review_list`, `task_review`, `feedback_list` | Create, list and review tasks; read the review feedback record |
 | Workflows | `workflow_run`, `workflow_list`, `workflow_status`, `workflow_resume`, `workflow_cancel`, `workflow_request_changes` | Start, inspect and steer workflow runs, including approval gates |
 | Improvement | `improvement_signals` | Hands an improvement workflow step its project's review feedback and recorded failures |
 | Scheduling and media | `schedule_upsert`, `schedule_list`, `attach_media` | Manage scheduled jobs; send a workspace file to the owner as a media attachment |
 | Web | `web_fetch`, `brave_search`, `tavily_search` | Fetch web content (SSRF-hardened); web search when that provider is enabled with an API key |
-| Onboarding | `onboarding_complete` | Ends onboarding; registered only while `ONBOARDING.md` exists |
+| Onboarding | `onboarding_complete` | Ends onboarding by removing `ONBOARDING.md` |
 
 Additional tools can be registered via the `registerTool()` SDK API.
 
@@ -484,7 +468,6 @@ When you send a message:
 | `/knowledge` | Wiki search, inbox, and knowledge-graph timeline |
 | `/projects` | Project and repository management |
 | `/workflows` | Workflow definitions and launch forms |
-| `/improvements` | Improvement inbox for the improvement workflow's proposals |
 | `/settings` | Live configuration editor, guard config viewer, channel access management |
 | `/scheduling` | Cron job management (add/edit/delete) |
 

@@ -38,7 +38,9 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'onboarding.expiryDays',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Days a pairing invitation stays valid. Minimum 1; an expired invite must be re-issued.',
+    description:
+        'Days ONBOARDING.md stays in conversation prompts, counted from its last change. Default 14. After that, '
+        'dartclaw init --personalize restarts onboarding.',
     min: 1,
   ),
   'port': FieldMeta(
@@ -69,7 +71,7 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'baseUrl',
     type: ConfigFieldType.string,
     mutability: ConfigMutability.restart,
-    description: 'Public URL used to build absolute links for pairing, webhooks and notifications. Null falls back to the bound interface and port.',
+    description: 'Public URL of this instance, used for the page links in channel notifications and the source links in cited answers. Null produces no absolute links.',
     nullable: true,
   ),
   'data_dir': FieldMeta(
@@ -268,7 +270,8 @@ const Map<String, FieldMeta> _serverFields = {
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
     description:
-        'Whether stale run artifacts are only reported (warn) or actually deleted (enforce) during maintenance.',
+        'Whether dartclaw sessions cleanup only reports stale run artifacts (warn) or deletes them (enforce). '
+        'Scheduled maintenance never touches them, and deleting needs the server stopped.',
     allowedValues: ['warn', 'enforce'],
   ),
   'workflow.runtime_artifacts_retention.prune_after_days': FieldMeta(
@@ -276,7 +279,7 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'workflow.runtimeArtifactsRetention.pruneAfterDays',
     type: ConfigFieldType.int_,
     mutability: ConfigMutability.restart,
-    description: 'Age in days past which run artifacts are pruned. 0 keeps them indefinitely.',
+    description: 'Age in days past which dartclaw sessions cleanup prunes run artifacts. 0 keeps them indefinitely.',
     min: 0,
   ),
   'auth.cookie_secure': FieldMeta(
@@ -300,13 +303,6 @@ const Map<String, FieldMeta> _serverFields = {
     type: ConfigFieldType.stringList,
     mutability: ConfigMutability.restart,
     description: 'Environment variable names a workflow bash step may read, added to the built-in set. Everything else is stripped from its environment.',
-  ),
-  'security.bash_step.extra_strip_patterns': FieldMeta(
-    yamlPath: 'security.bash_step.extra_strip_patterns',
-    jsonKey: 'security.bashStep.extraStripPatterns',
-    type: ConfigFieldType.stringList,
-    mutability: ConfigMutability.restart,
-    description: 'Extra regexes whose matches are removed from bash-step output before the model sees it.',
   ),
   'concurrency.max_parallel_turns': FieldMeta(
     yamlPath: 'concurrency.max_parallel_turns',
@@ -360,13 +356,6 @@ const Map<String, FieldMeta> _serverFields = {
     description: 'PostgreSQL lexical search, optionally extended with embeddings.',
     allowedValues: ['lexical', 'hybrid'],
   ),
-  'search.default_depth': FieldMeta(
-    yamlPath: 'search.default_depth',
-    jsonKey: 'search.defaultDepth',
-    type: ConfigFieldType.string,
-    mutability: ConfigMutability.restart,
-    description: 'Effort a query spends when the caller names none: fast, standard or deep.',
-  ),
   'search.embedding.provider': FieldMeta(
     yamlPath: 'search.embedding.provider',
     jsonKey: 'search.embedding.provider',
@@ -398,23 +387,6 @@ const Map<String, FieldMeta> _serverFields = {
     mutability: ConfigMutability.readonly,
     description: 'Named generic API-key credential for the HTTP embedding provider.',
     nullable: true,
-  ),
-  'usage.budget_warning_tokens': FieldMeta(
-    yamlPath: 'usage.budget_warning_tokens',
-    jsonKey: 'usage.budgetWarningTokens',
-    type: ConfigFieldType.int_,
-    mutability: ConfigMutability.restart,
-    description: 'Daily token count that raises a warning banner. Null shows no warning.',
-    nullable: true,
-    min: 1,
-  ),
-  'usage.max_file_size_bytes': FieldMeta(
-    yamlPath: 'usage.max_file_size_bytes',
-    jsonKey: 'usage.maxFileSizeBytes',
-    type: ConfigFieldType.int_,
-    mutability: ConfigMutability.restart,
-    description: 'Largest upload accepted through the web UI and channels, in bytes.',
-    min: 1,
   ),
   'gateway.auth_mode': FieldMeta(
     yamlPath: 'gateway.auth_mode',
@@ -468,7 +440,7 @@ const Map<String, FieldMeta> _serverFields = {
     jsonKey: 'gateway.reload.mode',
     type: ConfigFieldType.enum_,
     mutability: ConfigMutability.restart,
-    description: 'How a YAML edit reaches the running server: off never, signal on SIGHUP, auto on file change.',
+    description: 'How a YAML edit reaches the running server: off never, signal on SIGUSR1 (POSIX only), auto on a file change as well as on SIGUSR1.',
     allowedValues: ['off', 'signal', 'auto'],
   ),
   'gateway.reload.debounce_ms': FieldMeta(

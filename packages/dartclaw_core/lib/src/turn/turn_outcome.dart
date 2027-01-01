@@ -16,14 +16,6 @@ enum TurnLimitBreach {
   final String jsonName;
 
   new(this.jsonName);
-
-  /// Parses a serialized breach value.
-  static TurnLimitBreach? fromJson(String value) {
-    for (final breach in values) {
-      if (breach.jsonName == value) return breach;
-    }
-    return null;
-  }
 }
 
 /// Result of a completed turn including status and optional error.
@@ -31,6 +23,9 @@ class TurnOutcome {
   final String turnId;
   final String sessionId;
   final TurnStatus status;
+
+  /// True only when the runner can rule out dispatch to the provider.
+  final bool failedBeforeDispatch;
 
   /// Failure detail, or the breached budget for a limit-attributed cancellation.
   final String? errorMessage;
@@ -80,6 +75,7 @@ class TurnOutcome {
     required this.turnId,
     required this.sessionId,
     required this.status,
+    this.failedBeforeDispatch = false,
     this.errorMessage,
     this.responseRefused = false,
     this.responseText,

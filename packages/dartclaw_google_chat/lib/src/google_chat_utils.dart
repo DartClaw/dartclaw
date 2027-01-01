@@ -48,6 +48,14 @@ String? resolveMessageText(Map<String, dynamic> message) {
   return null;
 }
 
+/// The user resource names a Google Chat message mentions, from its annotations.
+List<String> resolveMentionedUsers(Map<String, dynamic> message) => [
+  if (message['annotations'] case final List<Object?> annotations)
+    for (final annotation in annotations)
+      if (asMap(annotation) case {'type': 'USER_MENTION', 'userMention': final Object? mention})
+        if (asMap(asMap(mention)?['user'])?['name'] case final String name when name.isNotEmpty) name,
+];
+
 /// Resolves the normalized space type from a Google Chat `space` resource.
 ///
 /// A legacy `ROOM` can be a named space or a group chat. Preserve the more

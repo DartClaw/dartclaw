@@ -20,7 +20,6 @@ abstract interface class WorkflowTaskService {
     required String title,
     required String description,
     bool autoStart = false,
-    String? goalId,
     String? acceptanceCriteria,
     String? createdBy,
     String? provider,

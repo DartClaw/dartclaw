@@ -4,10 +4,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+source "${SCRIPT_DIR}/../postgres.sh"
 EVIDENCE_ROOT="$1"
 COMPARE_WIREFRAMES="$2"
 DATA_DIR="$(mktemp -d "${EVIDENCE_ROOT}/runtime-data-XXXXXX")"
 PORT="${DARTCLAW_CONVERSATION_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')}"
+PG_DIR="${EVIDENCE_ROOT}/postgres"
 PG_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 BASE_URL="http://localhost:${PORT}"
 SERVER_PID=""
@@ -22,7 +24,7 @@ close_all() {
     wait "${SERVER_PID}" >/dev/null 2>&1 || true
   fi
   if [ "${PG_STARTED}" -eq 1 ]; then
-    pg_ctl -D "${DATA_DIR}/postgres" stop -m immediate >/dev/null 2>&1 || true
+    pg_ctl -D "${PG_DIR}" stop -m immediate >/dev/null 2>&1 || true
   fi
 }
 trap close_all EXIT
@@ -35,14 +37,18 @@ check() {
   ab --json eval "$1" >"${EVIDENCE_ROOT}/$2.json"
 }
 
-dart run "${SCRIPT_DIR}/w7_memory_seed.dart" "${DATA_DIR}" >"${EVIDENCE_ROOT}/seed.log" 2>&1
-initdb -D "${DATA_DIR}/postgres" -A trust -U w7_fixture >"${EVIDENCE_ROOT}/postgres-init.log" 2>&1
-pg_ctl -D "${DATA_DIR}/postgres" -o "-h 127.0.0.1 -p ${PG_PORT}" -l "${EVIDENCE_ROOT}/postgres.log" start >"${EVIDENCE_ROOT}/postgres-start.log" 2>&1
+initdb -D "${PG_DIR}" -A trust -U w7_fixture >"${EVIDENCE_ROOT}/postgres-init.log" 2>&1
+pg_ctl -D "${PG_DIR}" -o "-h 127.0.0.1 -p ${PG_PORT}" -l "${EVIDENCE_ROOT}/postgres.log" start >"${EVIDENCE_ROOT}/postgres-start.log" 2>&1
 PG_STARTED=1
 createdb -h 127.0.0.1 -p "${PG_PORT}" -U w7_fixture w7_memory
 export DARTCLAW_POSTGRES_URL="postgres://w7_fixture@127.0.0.1:${PG_PORT}/w7_memory?sslmode=disable"
 sed "s|__DATA_DIR__|${DATA_DIR}|g" "${SCRIPT_DIR}/w7_memory.yaml" >"${DATA_DIR}/dartclaw.yaml"
 dart run "${REPO_ROOT}/dev/tools/embed_assets.dart" >"${EVIDENCE_ROOT}/assets.log" 2>&1
+# A new installation accepts only dartclaw.yaml in its data directory, so the memory files follow it.
+{
+  profile_seed_tool "${DATA_DIR}" --install-only
+  dart run "${SCRIPT_DIR}/w7_memory_seed.dart" "${DATA_DIR}"
+} >"${EVIDENCE_ROOT}/seed.log" 2>&1
 dart --packages="${REPO_ROOT}/.dart_tool/package_config.json" \
   "${REPO_ROOT}/apps/dartclaw_cli/bin/dartclaw.dart" \
   --config "${DATA_DIR}/dartclaw.yaml" serve --dev --data-dir "${DATA_DIR}" --source-dir "${REPO_ROOT}" --port "${PORT}" \

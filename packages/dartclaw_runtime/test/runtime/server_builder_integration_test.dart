@@ -10,7 +10,6 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show PostMcpStartupHook;
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
-import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -199,8 +198,6 @@ const _taskMcpToolAccess = {
   'task_review': McpToolAccess.write,
   'task_list': McpToolAccess.read,
   'review_list': McpToolAccess.read,
-  'task_bind': McpToolAccess.write,
-  'task_unbind': McpToolAccess.write,
 };
 
 DartclawConfig _baseConfig(Directory tempDir, {McpServersConfig mcpServers = const McpServersConfig.defaults()}) {
@@ -266,7 +263,6 @@ void main() {
         harnessFactory: _harnessFactoryFor(worker),
         serverFactory: serverFactory,
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         stderrLine: (_) {},
         exitFn: _unexpectedExit,
         resolvedConfigPath: configFile.path,
@@ -769,10 +765,12 @@ mcp_servers:
     await result.shutdownExtras();
 
     expect(transport.closeCount, 1);
-    expect(
-      () => result.requireSelfImprovement.appendLearning(text: 'rejected after shared corpus shutdown'),
-      throwsStateError,
+    await result.requireSelfImprovement.appendError(
+      errorType: 'AFTER_SHUTDOWN',
+      sessionId: 'session',
+      context: 'rejected after shared corpus shutdown',
     );
+    expect(File(p.join(config.workspaceDir, 'errors.md')).existsSync(), isFalse);
   });
 
   test('DartclawRuntime wires AlertRouter into the production EventBus', () async {
@@ -848,57 +846,6 @@ mcp_servers:
     expect(response.statusCode, 400, reason: responseBody);
     final body = jsonDecode(responseBody) as Map<String, dynamic>;
     expect(((body['error'] as Map<String, dynamic>)['message'] as String), contains('Ref "missing/ref" not found'));
-  });
-
-  test('DartclawRuntime drops legacy session_cost entries at boot and logs the cleanup count', () async {
-    final seededKv = KvService(filePath: p.join(tempDir.path, 'kv.json'));
-    await seededKv.set(
-      'session_cost:legacy',
-      jsonEncode({'input_tokens': 100, 'new_input_tokens': 20, 'output_tokens': 50, 'total_tokens': 150}),
-    );
-    await seededKv.set(
-      'session_cost:current',
-      jsonEncode({
-        'input_tokens': 20,
-        'output_tokens': 10,
-        'cache_read_tokens': 5,
-        'cache_write_tokens': 0,
-        'total_tokens': 30,
-        'effective_tokens': 30,
-        'estimated_cost_usd': 0.0,
-        'turn_count': 1,
-        'provider': 'claude',
-      }),
-    );
-    await seededKv.dispose();
-
-    final config = _baseConfig(tempDir);
-
-    final oldLevel = Logger.root.level;
-    Logger.root.level = Level.ALL;
-    final records = <LogRecord>[];
-    final logSub = Logger.root.onRecord.listen(records.add);
-    addTearDown(() async {
-      await logSub.cancel();
-      Logger.root.level = oldLevel;
-    });
-
-    final wiring = buildWiring(config);
-
-    final result = await wiring();
-    addTearDown(() => _disposeRuntime(result, logService));
-
-    expect(await result.kvService.get('session_cost:legacy'), isNull);
-    expect(await result.kvService.get('session_cost:current'), isNotNull);
-    expect(
-      records.any(
-        (record) =>
-            record.loggerName == 'DartclawRuntime' &&
-            record.level == Level.INFO &&
-            record.message == 'Dropped 1 legacy session_cost entries (pre-Tier-1b schema)',
-      ),
-      isTrue,
-    );
   });
 
   test('serve composition writes no skill into the data directory or a configured project', () async {

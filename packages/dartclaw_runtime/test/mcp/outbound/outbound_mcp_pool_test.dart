@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, OutboundMcpGovernanceEvent;
 import 'package:dartclaw_runtime/src/mcp/outbound/outbound_mcp_errors.dart';
 import 'package:dartclaw_runtime/src/mcp/outbound/outbound_mcp_models.dart';
 import 'package:dartclaw_runtime/src/mcp/outbound/outbound_mcp_pool.dart';
@@ -569,9 +568,6 @@ void main() {
     test('token budget consumes outboundCallTokens and rejects until window reset', () async {
       var now = DateTime.utc(2026, 1, 1, 12);
       final transport = _PoolTransport(outboundCallTokens: 7);
-      final bus = EventBus();
-      final events = <OutboundMcpGovernanceEvent>[];
-      final subscription = bus.on<OutboundMcpGovernanceEvent>().listen(events.add);
       final pool = OutboundMcpPool(
         mcpServers: _registry({
           'linear': McpServerEntry(
@@ -583,29 +579,20 @@ void main() {
         transportFactory: (server, options) async => transport,
         guardDecisionHook: _allow,
         auditLogger: GuardAuditLogger(),
-        eventBus: bus,
         clock: () => now,
       );
-      addTearDown(() async {
-        await subscription.cancel();
-        await bus.dispose();
-        await pool.close();
-      });
+      addTearDown(pool.close);
 
       final first = await _callTool(pool, tool: 'list_issues');
       final denied = await _callTool(pool, tool: 'list_issues');
       now = now.add(const Duration(seconds: 11));
       final afterReset = await _callTool(pool, tool: 'list_issues');
-      await Future<void>.delayed(Duration.zero);
 
       expect(first.outboundCallTokens, 7);
       expect(denied.error!.code, 'egress_denied');
       expect(denied.reason, contains('token budget'));
       expect(afterReset.isSuccess, isTrue);
       expect(transport.callCount, 2);
-      expect(events.map((event) => event.tokensUsed), contains(7));
-      expect(events.last.rejections, 0);
-      expect(events.any((event) => event.rejectionReason?.contains('token budget') ?? false), isTrue);
     });
 
     test('surfaced tools are listed selectively while un-surfaced tools remain dispatchable', () async {
@@ -691,7 +678,6 @@ void main() {
         ContentScan? scan,
         McpNetworkClass networkClass = McpNetworkClass.public,
         McpServerTokenBudget tokenBudget = const McpServerTokenBudget(),
-        EventBus? eventBus,
         GuardAuditLogger? auditLogger,
       }) => OutboundMcpPool(
         mcpServers: _registry({
@@ -700,7 +686,6 @@ void main() {
         transportFactory: (server, options) async => transport,
         guardDecisionHook: _allow,
         auditLogger: auditLogger ?? GuardAuditLogger(),
-        eventBus: eventBus,
         contentScan: scan,
       );
 
@@ -787,29 +772,21 @@ void main() {
 
       test('an oversize public result is denied without a classifier call, and still charges usage', () async {
         final classifier = FakeContentClassifier(result: 'safe');
-        final bus = EventBus();
-        final events = <OutboundMcpGovernanceEvent>[];
-        final subscription = bus.on<OutboundMcpGovernanceEvent>().listen(events.add);
         final pool = poolFor(
           _PoolTransport(outboundCallTokens: 7),
           scan: ContentScan(classifier: classifier, maxContentBytes: 16),
-          tokenBudget: const McpServerTokenBudget(tokens: 100, window: Duration(seconds: 10)),
-          eventBus: bus,
+          tokenBudget: const McpServerTokenBudget(tokens: 7, window: Duration(seconds: 10)),
         );
-        addTearDown(() async {
-          await subscription.cancel();
-          await bus.dispose();
-          await pool.close();
-        });
+        addTearDown(pool.close);
 
         final result = await _callTool(pool, arguments: {'text': 'x' * 100});
-        await pumpEventQueue();
 
         expect(result.isSuccess, isFalse);
         expect(result.reason, 'Content blocked: result exceeds guards.content.max_bytes (16 bytes)');
         expect(result.reason, isNot(contains('100')), reason: 'the payload length must not be echoed');
         expect(classifier.callCount, 0);
-        expect(events.map((event) => event.tokensUsed), contains(7));
+        final next = await _callTool(pool, arguments: {'text': 'payload'});
+        expect(next.reason, contains('token budget'), reason: 'the blocked call spent the whole budget');
       });
 
       test('a non-text-typed block carrying unsafe text is denied', () async {
@@ -883,27 +860,19 @@ void main() {
       });
 
       test('a blocked result still records its outboundCallTokens', () async {
-        final bus = EventBus();
-        final events = <OutboundMcpGovernanceEvent>[];
-        final subscription = bus.on<OutboundMcpGovernanceEvent>().listen(events.add);
         final pool = poolFor(
           _PoolTransport(outboundCallTokens: 7),
           scan: ContentScan(classifier: FakeContentClassifier(result: 'prompt_injection')),
-          tokenBudget: const McpServerTokenBudget(tokens: 100, window: Duration(seconds: 10)),
-          eventBus: bus,
+          tokenBudget: const McpServerTokenBudget(tokens: 7, window: Duration(seconds: 10)),
         );
-        addTearDown(() async {
-          await subscription.cancel();
-          await bus.dispose();
-          await pool.close();
-        });
+        addTearDown(pool.close);
 
         final result = await _callTool(pool, arguments: {'text': 'payload'});
-        await pumpEventQueue();
 
         expect(result.isSuccess, isFalse);
         expect(result.outboundCallTokens, 0);
-        expect(events.map((event) => event.tokensUsed), contains(7));
+        final next = await _callTool(pool, arguments: {'text': 'payload'});
+        expect(next.reason, contains('token budget'), reason: 'the blocked call spent the whole budget');
       });
 
       // A null scan means "classification not configured", never an implicit block —

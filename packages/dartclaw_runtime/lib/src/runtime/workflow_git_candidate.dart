@@ -130,3 +130,10 @@ Future<String> _sweepCandidateTree({
   }
   return revision;
 }
+
+/// Whether [source] holds no commit that [baseRevision] lacks and no uncommitted change.
+Future<bool> _addsNothing(String projectDir, _WorkflowGitTree source, String baseRevision) async {
+  if (await _readGit(projectDir, ['rev-parse', '${source.revision}^{tree}']) != source.tree) return false;
+  final ahead = await _readGit(projectDir, ['rev-list', '--max-count=1', source.revision, '^$baseRevision']);
+  return ahead.isEmpty;
+}

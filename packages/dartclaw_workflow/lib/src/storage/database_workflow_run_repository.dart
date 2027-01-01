@@ -1,12 +1,13 @@
 import 'dart:convert';
 
-import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelClaims, RepeatedIngress, RunOrigin, WebhookDeliveryStore;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import '../workflow/workflow_run.dart' show WorkflowExecutionCursor, WorkflowRun, WorkflowWorktreeBinding;
-import '../workflow/workflow_run_repository.dart' show WorkflowRunRepository;
+import '../workflow/workflow_run_repository.dart' show WorkflowRunRepository, WorkflowRunSummary, WorkflowSummaryFields;
+import 'workflow_effects.dart';
 
-const _tokenUsageCompleteKey = '_accounting.tokenUsageComplete';
+const _summaryColumns = 'summary_project,approval_step,step_count,token_usage_complete';
 
 /// Database-backed repository for workflow run persistence.
 ///
@@ -17,22 +18,52 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   /// Creates the repository against a prepared [backend].
   new(this._backend);
 
+  /// The delivery check and run creation must read the same installation.
+  ChannelClaims get webhookAdmissions => ChannelClaims(_backend);
+
+  late final WorkflowEffects effects = WorkflowEffects(_backend);
+
   @override
   Future<void> insert(WorkflowRun run) async {
+    if (run.origin.surface == 'github' && run.origin.requestId != null) {
+      return _backend.transaction((tx) async {
+        await WebhookDeliveryStore.commitRun(ChannelClaims(tx), run.origin.requestId!, run.id);
+        // A distinct delivery can arrive after the host's active-PR check and before admission.
+        final inputs = run.variablesJson;
+        if (inputs['PR_NUMBER'] case final number?) {
+          for (final existing in await list(definitionName: run.definitionName)) {
+            if (!existing.status.terminal &&
+                WebhookDeliveryStore.sameReview(
+                  existing.variablesJson,
+                  number,
+                  projectId: inputs['PROJECT'],
+                  repo: inputs['REPO'] ?? '',
+                )) {
+              throw const RepeatedIngress();
+            }
+          }
+        }
+        await _insert(run);
+      });
+    }
+    await _insert(run);
+  }
+
+  Future<void> _insert(WorkflowRun run) async {
     final stmt = await _backend.prepare('''
       INSERT INTO workflow_runs (
         id, definition_name, status, context_json, variables_json,
         started_at, updated_at, completed_at, error_message,
         total_tokens, current_step_index, definition_json,
-        execution_cursor_json, workflow_worktree_json, origin_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        execution_cursor_json, workflow_worktree_json, origin_json, $_summaryColumns
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''');
     try {
       await stmt.execute([
         run.id,
         run.definitionName,
         run.status.name,
-        _encodeRunContext(run),
+        _encodeJson(run.contextJson),
         _encodeJson(run.variablesJson),
         run.startedAt.toIso8601String(),
         run.updatedAt.toIso8601String(),
@@ -44,6 +75,7 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
         _encodeJsonNullable(run.executionCursor?.toJson()),
         _encodeWorkflowWorktreeBindings(run.workflowWorktrees),
         _encodeJson(run.origin.toJson()),
+        ..._summaryFields(run),
       ]);
     } finally {
       await stmt.close();
@@ -62,7 +94,55 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   }
 
   @override
-  Future<List<WorkflowRun>> list({WorkflowRunStatus? status, String? definitionName}) async {
+  Future<List<WorkflowRun>> list({WorkflowRunStatus? status, String? definitionName}) async => (await _list(
+    '*',
+    status: status,
+    definitionName: definitionName,
+  )).map(_workflowRunFromRow).toList(growable: false);
+
+  /// Returns only display fields. The install's stable tie-breaker also serves the all-runs view.
+  Future<List<WorkflowRunSummary>> summaries({
+    WorkflowRunStatus? status,
+    String? definitionName,
+    int? limit,
+    int offset = 0,
+  }) async {
+    const fields =
+        'id,definition_name,status,started_at,updated_at,completed_at,total_tokens,current_step_index,origin_json,'
+        '$_summaryColumns';
+    final rows = await _list(fields, status: status, definitionName: definitionName, limit: limit, offset: offset);
+    return [
+      for (final row in rows)
+        (
+          id: row['id'] as String,
+          definitionName: row['definition_name'] as String,
+          status: WorkflowRunStatus.values.byName(row['status'] as String),
+          startedAt: DateTime.parse(row['started_at'] as String),
+          updatedAt: DateTime.parse(row['updated_at'] as String),
+          completedAt: _decodeDateTime(row['completed_at']),
+          totalTokens: row['total_tokens'] as int,
+          tokenUsageComplete: row['token_usage_complete'] == 1,
+          currentStepIndex: row['current_step_index'] as int,
+          origin: RunOrigin.fromJson(_decodeJsonNullable(row['origin_json'])),
+          projectId: row['summary_project'] as String?,
+          approvalStepId: row['approval_step'] as String?,
+          stepCount: row['step_count'] as int?,
+        ),
+    ];
+  }
+
+  List<Object?> _summaryFields(WorkflowRun run) {
+    final summary = run.summary;
+    return [summary.projectId, summary.approvalStepId, summary.stepCount, summary.tokenUsageComplete];
+  }
+
+  Future<List<Map<String, Object?>>> _list(
+    String columns, {
+    WorkflowRunStatus? status,
+    String? definitionName,
+    int? limit,
+    int offset = 0,
+  }) async {
     final where = <String>[];
     final params = <Object?>[];
     if (status != null) {
@@ -73,18 +153,17 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
       where.add('definition_name = ?');
       params.add(definitionName);
     }
-    final buffer = StringBuffer('SELECT * FROM workflow_runs');
+    final buffer = StringBuffer('SELECT $columns FROM workflow_runs');
     if (where.isNotEmpty) {
       buffer.write(' WHERE ${where.join(' AND ')}');
     }
     buffer.write(' ORDER BY started_at DESC, id DESC');
-
-    final stmt = await _backend.prepare(buffer.toString());
-    try {
-      return (await stmt.query(params)).map(_workflowRunFromRow).toList(growable: false);
-    } finally {
-      await stmt.close();
+    if (limit != null) {
+      buffer.write(' LIMIT ? OFFSET ?');
+      params.addAll([limit, offset]);
     }
+
+    return _backend.query(buffer.toString(), params);
   }
 
   @override
@@ -101,13 +180,13 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
         total_tokens = ?,
         current_step_index = ?,
         definition_json = ?,
-        execution_cursor_json = ?
+        execution_cursor_json = ?, summary_project = ?, approval_step = ?, step_count = ?, token_usage_complete = ?
       WHERE id = ?${expectedStatus == null ? '' : ' AND status = ?'}${expectedUpdatedAt == null ? '' : ' AND updated_at = ?'}
     ''');
     try {
       final changed = await stmt.execute([
         run.status.name,
-        _encodeRunContext(run),
+        _encodeJson(run.contextJson),
         _encodeJson(run.variablesJson),
         run.updatedAt.toIso8601String(),
         run.completedAt?.toIso8601String(),
@@ -116,6 +195,7 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
         run.currentStepIndex,
         _encodeJson(run.definitionJson),
         _encodeJsonNullable(run.executionCursor?.toJson()),
+        ..._summaryFields(run),
         run.id,
         if (expectedStatus != null) expectedStatus.name,
         if (expectedUpdatedAt != null) expectedUpdatedAt.toIso8601String(),
@@ -196,22 +276,18 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   }
 
   WorkflowRun _workflowRunFromRow(Map<String, Object?> row) {
-    final storedContext = _decodeJson(row['context_json'] as String);
     return WorkflowRun(
       id: row['id'] as String,
       definitionName: row['definition_name'] as String,
       status: WorkflowRunStatus.values.byName(row['status'] as String),
-      contextJson: {
-        for (final entry in storedContext.entries)
-          if (entry.key != _tokenUsageCompleteKey) entry.key: entry.value,
-      },
+      contextJson: _decodeJson(row['context_json'] as String),
       variablesJson: _decodeStringMap(row['variables_json'] as String),
       startedAt: DateTime.parse(row['started_at'] as String),
       updatedAt: DateTime.parse(row['updated_at'] as String),
       completedAt: _decodeDateTime(row['completed_at']),
       errorMessage: row['error_message'] as String?,
       totalTokens: (row['total_tokens'] as int?) ?? 0,
-      tokenUsageComplete: storedContext[_tokenUsageCompleteKey] == true,
+      tokenUsageComplete: row['token_usage_complete'] == 1,
       currentStepIndex: (row['current_step_index'] as int?) ?? 0,
       definitionJson: _decodeJson(row['definition_json'] as String),
       executionCursor: _decodeExecutionCursor(row['execution_cursor_json']),
@@ -223,9 +299,6 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   DateTime? _decodeDateTime(Object? value) => value == null ? null : DateTime.parse(value as String);
 
   String _encodeJson(Map<dynamic, dynamic> value) => jsonEncode(value);
-
-  String _encodeRunContext(WorkflowRun run) =>
-      _encodeJson({...run.contextJson, _tokenUsageCompleteKey: run.tokenUsageComplete});
 
   String? _encodeJsonNullable(Map<dynamic, dynamic>? value) => value == null ? null : jsonEncode(value);
 
@@ -245,13 +318,9 @@ class DatabaseWorkflowRunRepository implements WorkflowRunRepository {
   List<WorkflowWorktreeBinding> _decodeWorkflowWorktreeBindings(Object? value) {
     final json = _decodeJsonNullable(value);
     if (json == null) return const [];
-    final items = json['items'];
-    if (items is List) {
-      return items
-          .map((item) => WorkflowWorktreeBinding.fromJson(Map<String, dynamic>.from(item as Map)))
-          .toList(growable: false);
-    }
-    return [WorkflowWorktreeBinding.fromJson(json)];
+    return (json['items'] as List)
+        .map((item) => WorkflowWorktreeBinding.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList(growable: false);
   }
 
   Map<String, String> _decodeStringMap(String value) => Map<String, String>.from(jsonDecode(value) as Map);

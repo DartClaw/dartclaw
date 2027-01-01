@@ -7,10 +7,10 @@ DartClaw is configured via `dartclaw.yaml`, behavior files, environment variable
 Use `dartclaw init` to create an instance. It runs preflight checks, generates `dartclaw.yaml`, scaffolds the workspace, and seeds `ONBOARDING.md`.
 
 PostgreSQL 14+ is required for server operation. Standalone workflows use local files and need no database settings.
-Server `init` provisions the database through a one-time administrator connection when none is configured, and
-records it as `database.credential: dartclaw-postgres`; otherwise it records one URL or named-credential reference and
-remains usable while the service is unavailable, and after manual provisioning `dartclaw doctor --fix` may bootstrap
-only an empty application schema. See [PostgreSQL](postgresql.md#provision-the-database).
+[Provision a fresh server](postgresql.md#fresh-installation-for-033) with `dartclaw init --provision-database`.
+For a manually prepared database, supply the configuration in a fresh root and use `dartclaw doctor --fix`
+to create the epoch-2 schema and protected identity marker. Then run `dartclaw init` again, before
+starting the server, to scaffold the workspace and seed `ONBOARDING.md`.
 
 ### Quick track (default)
 
@@ -114,13 +114,13 @@ DartClaw uses a single **instance directory** as the canonical home for configur
 ~/.dartclaw/
   dartclaw.yaml      ← configuration
   workspace/         ← behavior files
-  sessions/
+  .dartclaw-installation   ← protected identity matching PostgreSQL
+  attachments/             ← protected file contents and volume marker
   logs/
 ```
 
-Authoritative relational records and derived search rows live in the configured PostgreSQL database. Sessions,
-canonical memory/wiki, configuration, credentials, project metadata, audit/usage logs, and instance-local recovery
-remain files under the instance directory and need a separate backup.
+PostgreSQL holds durable server sessions, messages, operational recovery, usage and search projections.
+Back up the [matching installation files](postgresql.md#what-each-store-holds) alongside it.
 
 Set `DARTCLAW_HOME` to use a different instance directory (points to the directory, not the config file).
 
@@ -214,6 +214,9 @@ configured development environment. The grant belongs to that row. Every partici
 granted group row shares that trust, including when each sender keeps a separate conversation history.
 Any `domains` list, including `[]`, conflicts with `development: true`.
 
+Approving a [pairing request](web-ui-and-api.md#confirm-pairing) asks whether to grant it. That grant applies at once;
+an edit in `dartclaw.yaml` needs a restart.
+
 On upgrade, plain IDs and rows that omit `development` have no grant. Convert a personal DM or trusted team
 entry to a structured row and restart if it should keep using a host agent or workspace-mounted container.
 Tasks, workflows and Google Chat `/new` require a grant. A retry or continuation also requires the stored
@@ -241,7 +244,7 @@ These are the settings most operators need first. The exhaustive reference below
 | `port` | integer | 1–65535 | TCP port the HTTP server binds. Default 3333; excluded from hot reload, so a change needs a restart. (restart required) |
 | `host` | string |  | Interface the HTTP server binds. Default localhost — bind 0.0.0.0 only behind a trusted proxy. (restart required) |
 | `data_dir` | string |  | Instance directory holding sessions, the workspace, databases and credential stores. Default ~/.dartclaw. (restart required) |
-| `base_url` | null or string |  | Public URL used to build absolute links for pairing, webhooks and notifications. Null falls back to the bound interface and port. (restart required) |
+| `base_url` | null or string |  | Public URL of this instance, used for the page links in channel notifications and the source links in cited answers. Null produces no absolute links. (restart required) |
 | `name` | string |  | Display label for this instance, shown in the web UI and in channel replies. (restart required) |
 | `dev_mode` | boolean |  | Serve assets from the checkout instead of the embedded copies and relax caching. Never leave it on in production. (restart required) |
 | `governance.turn_limits.stall_timeout` | integer or string | minimum 0 | Duration such as 300s without provider progress before the stall action fires; zero disables it. (restart required) |
@@ -251,7 +254,7 @@ These are the settings most operators need first. The exhaustive reference below
 | `agent.model` | null or string |  | Model for main chat, cron and heartbeat turns. Accepts provider/model shorthand; null leaves the choice to the harness. (restart required) |
 | `agent.effort` | null or string |  | Reasoning effort handed verbatim to the harness. Null leaves its own default. (restart required) |
 | `agent.execution` | null or string | one of "container", "host", null | Where primary-lane turns run. Selecting container demands container isolation be on — host is never substituted silently. (restart required) |
-| `agent.max_turns` | integer or null | minimum 1 | Ceiling on assistant turns inside one exchange. Null leaves the harness default. (restart required) |
+| `agent.max_turns` | integer or null | minimum 1 | Ceiling on assistant turns inside one exchange. Only Claude enforces it; Codex and ACP agents run without it, and startup warns when one is configured. Null leaves the harness default. (restart required) |
 | `agent.disallowed_tools` | array |  | Tool names withheld from every turn – primary lane, scheduled jobs, tasks and logical agents – in canonical (shell, file_edit, web_fetch, …) or provider-native spelling. Claude is spawned without them; the host guard refuses them on every provider. Empty withholds nothing beyond the harness defaults. (restart required) |
 | `auth.cookie_secure` | boolean |  | Add the Secure attribute to the session cookie. Needed for HTTPS deployments; it breaks sign-in over plain HTTP. (restart required) |
 | `auth.trusted_proxies` | array or null |  | Addresses whose forwarded-for header is believed when resolving a client IP. Empty believes none. (restart required) |
@@ -270,13 +273,12 @@ These are the settings most operators need first. The exhaustive reference below
 | `guards.content.max_bytes` | integer | minimum 1 | Bytes handed to the classifier; longer material is truncated before scoring. (restart required) |
 | `guard_audit.max_retention_days` | integer | 0–365 | Days of dated audit partitions kept before deletion. 0 keeps them indefinitely. (restart required) |
 | `channels.google_chat.enabled` | boolean |  | Run the Google Chat integration. Off leaves its transport unstarted. (restart required) |
-| `channels.google_chat.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
-| `channels.google_chat.group_access` | string | one of "allowlist", "disabled", "open" | Which Google Chat groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
-| `channels.google_chat.max_chunk_size` | integer | minimum 1 | Accepted and discarded — outbound Google Chat chunking is pinned at 4000 characters. A non-positive value is still reported at load. (restart required) |
+| `channels.google_chat.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
+| `channels.google_chat.group_access` | string | one of "allowlist", "disabled", "open" | Which Google Chat groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.signal.enabled` | boolean |  | Run the Signal integration. Off leaves the signal-cli daemon unstarted. (restart required) |
-| `channels.signal.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.signal.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.whatsapp.enabled` | boolean |  | Run the WhatsApp integration. Off leaves the GOWA sidecar unstarted. (restart required) |
-| `channels.whatsapp.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.whatsapp.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `memory.journal.enabled` | boolean |  | Distil each day of turn logs into canonical observations. Opt-in, and it costs one turn per run. (restart required) |
 | `memory.max_bytes` | integer | minimum 1 | Byte budget applied to each prompt memory projection – the index and the errors section – independently. Must be positive; a larger budget spends more of every prompt. (restart required) |
 | `memory.pruning.enabled` | boolean |  | Archive and de-duplicate recognized memory entries on a schedule. Unrecognized content is preserved either way. (restart required) |
@@ -288,19 +290,19 @@ These are the settings most operators need first. The exhaustive reference below
 | `mcp_servers.<name>.enabled` | boolean |  | Whether the server is used. It is forced off at load when its credential does not resolve. (restart required) |
 | `mcp_servers.<name>.network_class` | string | one of "local", "private", "public" | How far the server can reach, which decides what egress mediation applies. Required. (restart required) |
 | `mcp_servers.<name>.surface_tools` | array |  | Tools listed to the harness. Empty exposes none, so the model never sees them. (restart required) |
-| `scheduling.heartbeat.enabled` | boolean |  | Run the periodic unattended turn. Off means nothing fires from the schedule. (live) |
+| `scheduling.heartbeat.enabled` | boolean |  | Run the periodic heartbeat turn. Off pauses only the heartbeat; every other scheduled job keeps firing. (live) |
 | `scheduling.heartbeat.interval_minutes` | integer | 1–1440 | Minutes between heartbeat turns. Each one costs a full turn of tokens. (restart required) |
 | `sessions.idle_timeout_minutes` | integer | minimum 0 | Minutes of silence before an eligible session resets. 0 turns the timeout off. (reload) |
 | `sessions.auto_settle_idle_days` | integer | 0–3650 | Whole idle days before an eligible completed conversation is settled. 0 turns automatic settling off. (restart required) |
 | `sessions.reset_hour` | integer | -1–23 | Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available. (reload) |
-| `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
+| `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per sender ID, or one per sender per channel. per-contact matches the sender ID each app reports, so one person on two apps normally gets two conversations. (live) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
 | `logging.level` | string | one of "FINE", "INFO", "SEVERE", "WARNING" | Lowest severity written out, INFO by default. Standalone workflow commands write warnings to the log file and show SEVERE and above in the terminal. FINE includes per-turn detail. (restart required) |
 | `logging.format` | string | one of "human", "json" | human is readable in a terminal; json emits line-delimited records for a log shipper. (restart required) |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
 | `workspace.git_sync.push_enabled` | boolean |  | Also push those commits to the workspace origin remote, when one exists. On by default; ignored while git sync itself is off. (live) |
 | `context.reserve_tokens` | integer | minimum 1 | Remaining context tokens below which automatic capture is considered for providers without a native hook. (reload) |
-| `context.max_result_bytes` | integer | minimum 1 | Outer cap in bytes on every successful tool result the MCP endpoint returns. An oversized one arrives as head and tail around a truncation marker. (reload) |
+| `context.max_result_bytes` | integer | minimum 1 | Largest successful tool result in bytes that the MCP endpoint returns whole. A larger one is cut to at most its first and last 2 KiB around a truncation marker. (reload) |
 
 ### Full Config Reference
 
@@ -325,7 +327,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `agent.execution` | null or string | one of "container", "host", null | Where primary-lane turns run. Selecting container demands container isolation be on — host is never substituted silently. (restart required) |
 | `agent.history.max_message_chars` | integer | minimum 500 | Characters of one replayed message kept when history is rebuilt. Values under 500 are refused. (restart required) |
 | `agent.history.max_total_chars` | integer | minimum 5000 | Characters of replayed history in total. Values under 5000, or below the per-message cap, are refused. (restart required) |
-| `agent.max_turns` | integer or null | minimum 1 | Ceiling on assistant turns inside one exchange. Null leaves the harness default. (restart required) |
+| `agent.max_turns` | integer or null | minimum 1 | Ceiling on assistant turns inside one exchange. Only Claude enforces it; Codex and ACP agents run without it, and startup warns when one is configured. Null leaves the harness default. (restart required) |
 | `agent.model` | null or string |  | Model for main chat, cron and heartbeat turns. Accepts provider/model shorthand; null leaves the choice to the harness. (restart required) |
 | `agent.provider` | string |  | Harness driving the primary lane: claude, codex, or an ACP agent id. Must not be blank. (restart required) |
 | **alerts** |  |  |  |
@@ -338,33 +340,30 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `auth.cookie_secure` | boolean |  | Add the Secure attribute to the session cookie. Needed for HTTPS deployments; it breaks sign-in over plain HTTP. (restart required) |
 | `auth.trusted_proxies` | array or null |  | Addresses whose forwarded-for header is believed when resolving a client IP. Empty believes none. (restart required) |
 | **base_url** |  |  |  |
-| `base_url` | null or string |  | Public URL used to build absolute links for pairing, webhooks and notifications. Null falls back to the bound interface and port. (restart required) |
+| `base_url` | null or string |  | Public URL of this instance, used for the page links in channel notifications and the source links in cited answers. Null produces no absolute links. (restart required) |
 | **channels** |  |  |  |
-| `channels.<name>` | object |  | Channel integrations keyed by channel name. The built-in channels are declared field by field; any other map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an object-valued field is written wholesale, so a settable container would carry the read-only Google Chat service account and audience claim past their own refusal. The individual channel fields keep their own tiers. (file-only, not settable via API or CLI) |
+| `channels.<name>` | object |  | Channel integrations keyed by channel name. The built-in channels are declared field by field; any other map-valued key is loaded as the definition of a channel registered by a deployer. Read-only: an entry is written whole, so a settable container would carry the read-only Google Chat service account and audience claim past their own refusal. The individual channel fields keep their own tiers. (file-only, not settable via API or CLI) |
 | `channels.debounce_window_ms` | integer | minimum 0 | Milliseconds to wait before dispatching consecutive messages from the same sender and route as one turn. The default is 1000. A value of 0 starts a turn per message. (restart required) |
 | `channels.google_chat.audience.type` | null or string | one of "app-url", "project-number", null | Which audience claim an inbound signed request must carry: the app URL, or the numeric project number. (file-only, not settable via API or CLI) |
 | `channels.google_chat.audience.value` | null or string |  | Expected audience matching the declared form. A request that fails it is rejected before parsing. (file-only, not settable via API or CLI) |
-| `channels.google_chat.bot_user` | null or string |  | Chat user resource name of the bot, used to drop its own messages. Null disables self-filtering. (restart required) |
-| `channels.google_chat.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.google_chat.bot_user` | null or string |  | Chat user resource name of the bot, used to recognize mentions in Space Events and drop its own messages. Without it, a mention is answered from the webhook copy only. (restart required) |
+| `channels.google_chat.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Google Chat conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.google_chat.dm_allowlist` | array or null |  | Approved one-to-one Google Chat senders, used while direct access is allowlist-based. Plain user resource names, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.google_chat.enabled` | boolean |  | Run the Google Chat integration. Off leaves its transport unstarted. (restart required) |
 | `channels.google_chat.feedback.enabled` | boolean |  | Post progress updates while a long turn runs. (restart required) |
 | `channels.google_chat.feedback.min_feedback_delay` | string |  | Duration such as 5s a turn must run before the first progress update appears. (restart required) |
 | `channels.google_chat.feedback.status_interval` | string |  | Duration such as 30s between progress updates once they start. (restart required) |
 | `channels.google_chat.feedback.status_style` | string | one of "creative", "minimal", "silent" | Wording of progress updates: creative, minimal, or silent. (restart required) |
-| `channels.google_chat.group_access` | string | one of "allowlist", "disabled", "open" | Which Google Chat groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
+| `channels.google_chat.group_access` | string | one of "allowlist", "disabled", "open" | Which Google Chat groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.google_chat.group_allowlist` | array or null |  | Approved Google Chat groups, used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
-| `channels.google_chat.max_chunk_size` | integer | minimum 1 | Accepted and discarded — outbound Google Chat chunking is pinned at 4000 characters. A non-positive value is still reported at load. (restart required) |
-| `channels.google_chat.mention_patterns` | array |  | Accepted and discarded — Google Chat recognizes a mention from the platform annotation, not from a regex. (restart required) |
 | `channels.google_chat.oauth_credentials` | null or string |  | Path to the OAuth client credentials JSON needed by user-auth features such as Workspace Events subscriptions. (restart required) |
 | `channels.google_chat.pubsub.max_messages_per_pull` | integer | 1–100 | Messages requested per pull, between 1 and 100. (restart required) |
 | `channels.google_chat.pubsub.poll_interval_seconds` | integer | minimum 1 | Seconds between pulls. A lower value costs more API requests. (restart required) |
 | `channels.google_chat.pubsub.project_id` | null or string |  | GCP project holding the subscription pulled for asynchronous inbound events. (restart required) |
 | `channels.google_chat.pubsub.subscription` | null or string |  | Name of the subscription pulled for inbound events. (restart required) |
-| `channels.google_chat.quote_reply` | string | one of "disabled", "native", "sender" | How a reply attributes the inbound message: none, a text attribution line, or a native quoted bubble that needs user-level auth. (restart required) |
+| `channels.google_chat.quote_reply` | string | one of "disabled", "sender" | Whether a reply in a multi-user space starts by naming the sender it answers. Default disabled. (restart required) |
 | `channels.google_chat.reactions_auth` | string | one of "disabled", "user" | Reactions need user-level OAuth; disabled turns them off entirely. (restart required) |
-| `channels.google_chat.require_mention` | boolean |  | Only act on Google Chat group messages that name the bot. Off answers every message in the group. (restart required) |
-| `channels.google_chat.response_prefix` | string |  | Accepted and discarded — Google Chat applies no outbound prefix. (restart required) |
+| `channels.google_chat.require_mention` | boolean |  | Only act on Google Chat group messages that name the bot or reply in a thread it takes part in. Off answers every message in the group. (restart required) |
 | `channels.google_chat.service_account` | null or string |  | Service-account JSON, or a path to it, used for the Chat REST API. Read-only: secret material is never editable through the API. (file-only, not settable via API or CLI) |
 | `channels.google_chat.space_events.enabled` | boolean |  | Maintain Workspace Events subscriptions. Needs user OAuth plus a topic and subscription. (restart required) |
 | `channels.google_chat.space_events.event_types` | array or null |  | Event types subscribed to, shorthand or fully qualified. Each needs a matching OAuth scope. (restart required) |
@@ -376,11 +375,11 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.retry_policy.base_delay_ms` | integer | minimum 0 | Milliseconds of backoff before the first delivery retry, grown and jittered on later attempts. Default 1000. (restart required) |
 | `channels.retry_policy.jitter_factor` | number | 0–1 | Fraction of the backoff randomly added to each delivery retry, spreading a burst of failures apart. 0 retries on a fixed schedule; default 0.2. (restart required) |
 | `channels.retry_policy.max_attempts` | integer | minimum 1 | Send attempts for each chunk of a reply before the reply is dead-lettered; a failed turn is never re-run. Google Chat reports no send failure, so its replies are sent once. Default 3. (restart required) |
-| `channels.signal.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.signal.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Signal conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.signal.dm_allowlist` | array |  | Approved one-to-one Signal senders in E.164 form, used while direct access is allowlist-based. Plain numbers, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.signal.enabled` | boolean |  | Run the Signal integration. Off leaves the signal-cli daemon unstarted. (restart required) |
 | `channels.signal.executable` | string |  | Binary name or absolute path of signal-cli. (restart required) |
-| `channels.signal.group_access` | string | one of "allowlist", "disabled", "open" | Which Signal groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
+| `channels.signal.group_access` | string | one of "allowlist", "disabled", "open" | Which Signal groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.signal.group_allowlist` | array |  | Approved Signal groups by base64 id, used while group access is allowlist-based. Maps carrying an id plus optional name, project, model, effort, agent and domains are also accepted. (restart required) |
 | `channels.signal.host` | string |  | Address the signal-cli daemon listens on. Default 127.0.0.1. (restart required) |
 | `channels.signal.max_chunk_size` | integer | minimum 1 | Largest outbound Signal chunk in characters, multipart labels included. A longer reply is split. Default 4000. (restart required) |
@@ -388,13 +387,12 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.signal.phone_number` | string |  | Account number registered with signal-cli, in E.164 form such as +1234567890. (restart required) |
 | `channels.signal.port` | integer | 1–65535 | Port the signal-cli daemon listens on. Default 8080. (restart required) |
 | `channels.signal.require_mention` | boolean |  | Only act on Signal group messages that name the bot. Off answers every message in the group. (restart required) |
-| `channels.signal.response_prefix` | string |  | Accepted and discarded — Signal applies no outbound prefix. Registered because the shared channel parser reads the key for every channel, so a config carrying it must still load. (restart required) |
 | `channels.slack.app_token_credential` | null or string |  | Name of the credentials entry holding the app-level token (xapp-) Socket Mode connects with. Required in socket mode. The token itself is never written here. (restart required) |
 | `channels.slack.bot_token_credential` | null or string |  | Name of the credentials entry holding the bot token (xoxb-). The token itself is never written here. (restart required) |
-| `channels.slack.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Slack conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.slack.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one Slack conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.slack.dm_allowlist` | array or null |  | Approved one-to-one Slack senders by user ID (U… or W…), used while direct access is allowlist-based. Plain IDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.slack.enabled` | boolean |  | Run the Slack integration. Off leaves its transport unstarted. (restart required) |
-| `channels.slack.group_access` | string | one of "allowlist", "disabled", "open" | Which Slack channels may reach the agent: allowlist checks the listed channels, open accepts any, disabled ignores them. (restart required) |
+| `channels.slack.group_access` | string | one of "allowlist", "disabled", "open" | Which Slack channels may reach the agent: allowlist checks the listed channels, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.slack.group_allowlist` | array or null |  | Approved Slack channels by channel ID (C… or G…), used while group access is allowlist-based. Plain IDs or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.slack.history_feed.channels` | array |  | Channels to import, as IDs or maps with an id and optional domains. The bot must be a member. (restart required) |
 | `channels.slack.history_feed.enabled` | boolean |  | Import Slack channel history and thread replies into the knowledge inbox. Requires Slack and the inbox to be enabled. (restart required) |
@@ -405,19 +403,19 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `channels.slack.signing_secret_credential` | null or string |  | Name of the credentials entry holding the app signing secret that Events API requests are verified with. Required in events mode. The secret itself is never written here. (restart required) |
 | `channels.slack.streaming` | boolean |  | Stream a reply into its Slack thread or DM as the agent writes it. When false, the reply is posted in chunks once the turn ends. Streaming needs the chat:write scope. (restart required) |
 | `channels.slack.webhook_path` | string |  | HTTP path Slack posts Events API requests to in events mode. Default /integrations/slack. (restart required) |
-| `channels.whatsapp.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open accepts anyone, disabled ignores them. (restart required) |
+| `channels.whatsapp.dm_access` | string | one of "allowlist", "disabled", "open", "pairing" | Who may open a one-to-one WhatsApp conversation: pairing demands an invite, allowlist checks the listed senders, open admits anyone, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.whatsapp.dm_allowlist` | array |  | Approved one-to-one WhatsApp senders, used while direct access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.whatsapp.enabled` | boolean |  | Run the WhatsApp integration. Off leaves the GOWA sidecar unstarted. (restart required) |
 | `channels.whatsapp.gowa_db_uri` | null or string |  | Connection string giving the GOWA sidecar persistent pairing state. Null keeps its own local store. (restart required) |
 | `channels.whatsapp.gowa_executable` | string |  | Binary name or absolute path of the GOWA sidecar that talks to WhatsApp. (restart required) |
 | `channels.whatsapp.gowa_host` | string |  | Address the GOWA sidecar HTTP API listens on. Default 127.0.0.1. (restart required) |
 | `channels.whatsapp.gowa_port` | integer | 1–65535 | Port the GOWA sidecar HTTP API listens on. Default 3000; an instance already listening there is attached to rather than spawned. (restart required) |
-| `channels.whatsapp.group_access` | string | one of "allowlist", "disabled", "open" | Which WhatsApp groups may reach the agent: allowlist checks the listed groups, open accepts any, disabled ignores them. (restart required) |
+| `channels.whatsapp.group_access` | string | one of "allowlist", "disabled", "open" | Which WhatsApp groups may reach the agent: allowlist checks the listed groups, open admits any, disabled ignores them. Chat also needs development: true or a restricted agent on the allowlist row. (restart required) |
 | `channels.whatsapp.group_allowlist` | array |  | Approved WhatsApp groups, used while group access is allowlist-based. Plain JIDs, or maps carrying an id plus optional name, project, model, effort, agent and domains. (restart required) |
 | `channels.whatsapp.max_chunk_size` | integer | minimum 1 | Largest outbound WhatsApp chunk in characters, multipart labels included. A longer reply is split. Default 4000. (restart required) |
 | `channels.whatsapp.mention_patterns` | array |  | Extra regexes counted as naming the bot in a WhatsApp group, on top of the built-in detection. (restart required) |
 | `channels.whatsapp.require_mention` | boolean |  | Only act on WhatsApp group messages that name the bot. Off answers every message in the group. (restart required) |
-| `channels.whatsapp.response_prefix` | string |  | Template prepended to the first outbound WhatsApp chunk. Understands the {model} and {agent.identity.name} placeholders. (restart required) |
+| `channels.whatsapp.response_prefix` | string |  | Line put above each WhatsApp reply, in WhatsApp markup, so readers can tell it from messages the account owner writes. {agent.identity.name} stands for the instance name. Default *{agent.identity.name}*; empty sends no prefix. (restart required) |
 | **concurrency** |  |  |  |
 | `concurrency.max_parallel_turns` | integer | 1–10 | Ceiling on agent turns executing simultaneously across the instance. Raising it multiplies peak token spend. (reload) |
 | **container** |  |  |  |
@@ -431,7 +429,7 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `context.compact_instructions` | null or string |  | Extra guidance handed to the model when it compacts a conversation. Null uses the built-in wording. (restart required) |
 | `context.identifier_instructions` | null or string |  | The custom wording used when identifier preservation is set to custom. (restart required) |
 | `context.identifier_preservation` | string | one of "custom", "off", "strict" | How hard compaction works to keep literal identifiers: strict, off, or custom wording. (restart required) |
-| `context.max_result_bytes` | integer | minimum 1 | Outer cap in bytes on every successful tool result the MCP endpoint returns. An oversized one arrives as head and tail around a truncation marker. (reload) |
+| `context.max_result_bytes` | integer | minimum 1 | Largest successful tool result in bytes that the MCP endpoint returns whole. A larger one is cut to at most its first and last 2 KiB around a truncation marker. (reload) |
 | `context.reserve_tokens` | integer | minimum 1 | Remaining context tokens below which automatic capture is considered for providers without a native hook. (reload) |
 | `context.warning_threshold` | integer | 50–99 | Percentage of the window at which the UI warns about remaining room. Clamped to 50–99. (live) |
 | **credentials** |  |  |  |
@@ -448,15 +446,12 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `database.url` | null or string |  | PostgreSQL connection URL supplied through environment substitution. Read-only: secret material is never editable through the API. (file-only, not settable via API or CLI) |
 | **dev_mode** |  |  |  |
 | `dev_mode` | boolean |  | Serve assets from the checkout instead of the embedded copies and relax caching. Never leave it on in production. (restart required) |
-| **features** |  |  |  |
-| `features.thread_binding.enabled` | boolean |  | Enable task thread bindings through /bind, task_bind and the API. Replies stay in the channel conversation and carry the bound task ID. Applies on every channel that threads (Google Chat, Slack). Task and workflow notices use their own delivery routes regardless of this flag. (restart required) |
-| `features.thread_binding.idle_timeout_minutes` | integer | 1–1440 | Minutes of thread inactivity before the binding is dropped. The sweep runs every five minutes, so removal can lag. (restart required) |
 | **gateway** |  |  |  |
 | `gateway.auth_mode` | string | one of "none", "token" | token demands the bearer credential on every request; none serves the instance unauthenticated. Read-only through the API — change it in YAML. (file-only, not settable via API or CLI) |
 | `gateway.hsts` | boolean |  | Send Strict-Transport-Security on responses. Safe only once the instance is reached over HTTPS everywhere. (restart required) |
 | `gateway.mcp_clients` | array |  | Named MCP clients allowed to reach /mcp with their own bearer token, each limited to the context-engine read tools. Read-only through the API, and each token must be a ${VAR} reference. Empty leaves /mcp accepting the gateway token alone. (file-only, not settable via API or CLI) |
 | `gateway.reload.debounce_ms` | integer | minimum 100 | Milliseconds to wait after a file change before applying it, so an editor writing twice reloads once. Minimum 100. (restart required) |
-| `gateway.reload.mode` | string | one of "auto", "off", "signal" | How a YAML edit reaches the running server: off never, signal on SIGHUP, auto on file change. (restart required) |
+| `gateway.reload.mode` | string | one of "auto", "off", "signal" | How a YAML edit reaches the running server: off never, signal on SIGUSR1 (POSIX only), auto on a file change as well as on SIGUSR1. (restart required) |
 | `gateway.token` | string |  | Bearer credential accepted by the API and web UI. Generated when omitted, and never editable through the API. (file-only, not settable via API or CLI) |
 | **github** |  |  |  |
 | `github.enabled` | boolean |  | Accept inbound webhook deliveries and map them onto workflow runs. (restart required) |
@@ -505,14 +500,8 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **harness** |  |  |  |
 | `harness.acp.agents.<name>.args` | array |  | Arguments passed to the executable, e.g. the ACP subcommand and its builtins. (restart required) |
 | `harness.acp.agents.<name>.binary` | string |  | Executable spawned for this ACP client. Required — a registration without it is skipped. (restart required) |
-| `harness.acp.agents.<name>.container_isolation_required` | boolean |  | Demands a container, which ACP has no runnable execution for — a true here is refused at startup. (restart required) |
-| `harness.acp.agents.<name>.container_profile` | null or string | one of "restricted", "workspace", null | Container posture the execution policy would resolve to. Leaving it set on a container-enabled deployment pins the agent to a refused policy. (restart required) |
 | `harness.acp.agents.<name>.credential` | null or string |  | Names a credentials entry whose API key is injected under the environment variable it declares. The only credential an ACP spawn ever carries. (restart required) |
-| `harness.acp.agents.<name>.model_provider` | null or string |  | Vendor whose model the client talks to. It selects validation and routing, never a credential. (restart required) |
-| `harness.acp.agents.<name>.required_builtins` | array |  | Builtins the client must load, e.g. developer for a guarded Goose registration. (restart required) |
-| `harness.acp.agents.<name>.requires_guard_mediation` | boolean |  | Operator declaration that the guard chain sees this client tool calls. It demands a direct topology plus evidence. (restart required) |
-| `harness.acp.agents.<name>.topology` | null or string | one of "direct", "relay", "unverified", null | How the client reaches its model. Omitted means unverified, which claims no guard mediation. (restart required) |
-| `harness.acp.agents.<name>.verification` | null or string |  | Evidence backing a guard-mediation claim, e.g. startup_probe. Required once mediation is claimed. (restart required) |
+| `harness.acp.agents.<name>.runs_unguarded_on_host` | boolean |  | Accepts that this agent runs directly on the host, where it can read or write any file, run any command and use the network outside DartClaw guards and containers. Required: startup is refused unless it is true. (restart required) |
 | **host** |  |  |  |
 | `host` | string |  | Interface the HTTP server binds. Default localhost — bind 0.0.0.0 only behind a trusted proxy. (restart required) |
 | **knowledge** |  |  |  |
@@ -557,15 +546,15 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **name** |  |  |  |
 | `name` | string |  | Display label for this instance, shown in the web UI and in channel replies. (restart required) |
 | **onboarding** |  |  |  |
-| `onboarding.expiry_days` | integer | minimum 1 | Days a pairing invitation stays valid. Minimum 1; an expired invite must be re-issued. (restart required) |
+| `onboarding.expiry_days` | integer | minimum 1 | Days ONBOARDING.md stays in conversation prompts, counted from its last change. Default 14. After that, dartclaw init --personalize restarts onboarding. (restart required) |
 | **port** |  |  |  |
 | `port` | integer | 1–65535 | TCP port the HTTP server binds. Default 3333; excluded from hot reload, so a change needs a restart. (restart required) |
 | **projects** |  |  |  |
 | `projects.<name>.branch` | string |  | Ref tracked and branched from. Defaults to main for a remote, and to the current checkout branch for a local path. (restart required) |
-| `projects.<name>.clone.strategy` | string | one of "full", "shallow", "sparse" | How much history is fetched. shallow is cheapest; full is needed for history-dependent work. (restart required) |
+| `projects.<name>.clone.strategy` | string | one of "full", "shallow" | How much history is fetched. shallow is cheapest; full is needed for history-dependent work. (restart required) |
 | `projects.<name>.credentials` | null or string |  | Names a github-token credentials entry used for pushes and pull requests. (restart required) |
 | `projects.<name>.default` | boolean |  | Pick this project when a new task names none. (restart required) |
-| `projects.<name>.localPath` | null or string |  | Existing checkout used directly. Must be absolute, free of traversal, inside the allowlist, and outside `<data_dir>/workspace/` and every `<data_dir>/agents/<id>/workspace/`, which agents can write (a path there is skipped with a warning). (restart required) |
+| `projects.<name>.localPath` | null or string |  | Existing checkout used directly. A relative path resolves against the config file directory; an absolute one must be free of traversal. The result must be inside the allowlist, when one is set, and outside `<data_dir>/workspace/` and every `<data_dir>/agents/<id>/workspace/`, which agents can write (a path there is skipped with a warning). (restart required) |
 | `projects.<name>.name` | null or string |  | Optional display name. Surfaces fall back to the project ID when absent. (restart required) |
 | `projects.<name>.pr.draft` | boolean |  | Open the pull request as a draft so review is opt-in. (restart required) |
 | `projects.<name>.pr.labels` | array |  | Labels applied to every pull request this project opens. (restart required) |
@@ -582,13 +571,12 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `providers.<name>.pool_size` | integer | minimum 0 | Hard ceiling on concurrent worker leases for this provider. 0 means the default of two, so a scheduled or task turn can spawn a logical agent while still holding its own lease. (restart required) |
 | `providers.<name>.sandbox` | null or string |  | OS-isolation axis: read-only, workspace-write or danger-full-access. A map value is forwarded verbatim as a raw native settings block. (restart required) |
 | **scheduling** |  |  |  |
-| `scheduling.heartbeat.enabled` | boolean |  | Run the periodic unattended turn. Off means nothing fires from the schedule. (live) |
+| `scheduling.heartbeat.enabled` | boolean |  | Run the periodic heartbeat turn. Off pauses only the heartbeat; every other scheduled job keeps firing. (live) |
 | `scheduling.heartbeat.interval_minutes` | integer | 1–1440 | Minutes between heartbeat turns. Each one costs a full turn of tokens. (restart required) |
 | `scheduling.jobs` | array |  | Unattended jobs, each firing a prompt turn, creating a task, or running a shell command. Their prompt bodies are never validated here — an empty one only fails when the job runs. (restart required) |
 | `scheduling.mutation.approval` | string | one of "none", "operator" | Who commits a job the agent writes through schedule_upsert. none commits and loads it at once; operator parks it until it is approved or rejected on the Scheduling page. The jobs API and the page always commit. (restart required) |
 | **search** |  |  |  |
 | `search.backend` | string | one of "hybrid", "lexical" | PostgreSQL lexical search, optionally extended with embeddings. (restart required) |
-| `search.default_depth` | string |  | Effort a query spends when the caller names none: fast, standard or deep. (restart required) |
 | `search.embedding.credential` | null or string |  | Named generic API-key credential for the HTTP embedding provider. (file-only, not settable via API or CLI) |
 | `search.embedding.endpoint` | null or string |  | Absolute HTTP(S) endpoint used only by the HTTP embedding provider. (restart required) |
 | `search.embedding.model` | string |  | Managed model selector for local embeddings, or the explicitly selected remote model for HTTP embeddings. (restart required) |
@@ -598,23 +586,21 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `search.providers.<name>.enabled` | boolean |  | Whether this vendor may be queried. Required — an entry without it is skipped at load. (file-only, not settable via API or CLI) |
 | **security** |  |  |  |
 | `security.bash_step.env_allowlist` | array |  | Environment variable names a workflow bash step may read, added to the built-in set. Everything else is stripped from its environment. (restart required) |
-| `security.bash_step.extra_strip_patterns` | array |  | Extra regexes whose matches are removed from bash-step output before the model sees it. (restart required) |
 | **sessions** |  |  |  |
 | `sessions.auto_settle_idle_days` | integer | 0–3650 | Whole idle days before an eligible completed conversation is settled. 0 turns automatic settling off. (restart required) |
 | `sessions.channels.<name>.dm_scope` | null or string | one of "per-channel-contact", "per-contact", "shared", null | Overrides how this channel one-to-one messages map onto sessions. (restart required) |
 | `sessions.channels.<name>.effort` | null or string |  | Reasoning-effort override for turns arriving on this channel. (restart required) |
 | `sessions.channels.<name>.group_scope` | null or string | one of "per-member", "shared", null | Overrides how this channel group messages map onto sessions. (restart required) |
 | `sessions.channels.<name>.model` | null or string |  | Model override for turns arriving on this channel. (restart required) |
-| `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per contact, or one per contact per channel. (live) |
+| `sessions.dm_scope` | string | one of "per-channel-contact", "per-contact", "shared" | How direct messages map onto sessions: one shared, one per sender ID, or one per sender per channel. per-contact matches the sender ID each app reports, so one person on two apps normally gets two conversations. (live) |
 | `sessions.effort` | null or string |  | Reasoning effort for scoped conversational turns. Null inherits the primary lane setting. (restart required) |
 | `sessions.group_scope` | string | one of "per-member", "shared" | How group messages map onto sessions: one shared per group, or one per member. (live) |
 | `sessions.idle_timeout_minutes` | integer | minimum 0 | Minutes of silence before an eligible session resets. 0 turns the timeout off. (reload) |
 | `sessions.maintenance.cron_retention_hours` | integer | minimum 0 | Hours an orphaned cron session survives before deletion. 0 deletes none. (restart required) |
-| `sessions.maintenance.max_disk_mb` | integer | minimum 0 | Disk budget in megabytes for stored sessions. 0 means unbudgeted. (restart required) |
 | `sessions.maintenance.max_sessions` | integer | minimum 0 | Cap on retained sessions, oldest pruned first. 0 means uncapped. (restart required) |
 | `sessions.maintenance.mode` | string | one of "enforce", "warn" | warn reports what maintenance would remove; enforce removes it. (restart required) |
 | `sessions.maintenance.prune_after_days` | integer | minimum 0 | Days of inactivity after which a session is archived. 0 archives nothing. (restart required) |
-| `sessions.maintenance.schedule` | string |  | Cron expression driving the automatic maintenance run. An empty string disables it. (restart required) |
+| `sessions.maintenance.schedule` | string |  | Cron expression driving the automatic maintenance run, which also removes old guard audit files and task artifacts. disabled turns it off, as does an empty string in the YAML file. (restart required) |
 | `sessions.model` | null or string |  | Model used for scoped conversational turns. Null inherits the primary lane setting. (restart required) |
 | `sessions.reset_hour` | integer | -1–23 | Local hour for daily rollover of eligible keyed sessions. Omission uses 04:00 and keeps shared team threads. An explicit hour includes those threads. -1 disables daily rollover. Idle and explicit reset remain available. (reload) |
 | **source_dir** |  |  |  |
@@ -622,19 +608,16 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | **static_dir** |  |  |  |
 | `static_dir` | null or string |  | Directory served at /static. Null resolves under the checkout root, then the embedded copies. (restart required) |
 | **tasks** |  |  |  |
-| `tasks.artifact_retention_days` | integer | 0–3650 | Days a finished task keeps its artifacts before maintenance deletes them. 0 keeps them indefinitely. (restart required) |
+| `tasks.artifact_retention_days` | integer | 0–3650 | Days a finished task keeps its artifacts before session maintenance deletes them. Deletion needs sessions.maintenance.mode: enforce (the default, warn, only reports), and failed tasks are skipped. 0 keeps them indefinitely. (restart required) |
 | `tasks.budget.default_max_tokens` | integer |  | Token ceiling applied to a task that names none. Any value at or below zero means unbudgeted, which is also the default. (restart required) |
 | `tasks.budget.warning_threshold` | number | 0–1 | Fraction of a task token budget at which it warns once, between 0 and 1. Defaults to 0.8; the task still fails at the full budget regardless. (restart required) |
 | `tasks.completion_action` | string | one of "accept", "review" | What a finished task does next: review parks it for a human, accept lands it without one. (restart required) |
 | `tasks.execution` | string | one of "container", "host" | Execution mode for background tasks. container demands container isolation be on; task security profiles are declared separately through the authenticated task API. (file-only, not settable via API or CLI) |
-| `tasks.worktree.base_ref` | string |  | Git ref a task worktree branches from. (restart required) |
+| `tasks.worktree.base_ref` | string |  | Git ref a task worktree of the _local project branches from. A configured project uses its own branch. (restart required) |
 | `tasks.worktree.merge_strategy` | string | one of "merge", "squash" | How an accepted task lands: squash collapses its commits into one, merge keeps them. (restart required) |
-| `tasks.worktree.stale_timeout_hours` | integer | 1–168 | Age in hours past which startup removes a task worktree whose task is missing or finished. Worktrees of active tasks are kept. (restart required) |
+| `tasks.worktree.stale_timeout_hours` | integer | 1–168 | Age in hours past which startup removes the worktree of a finished task. Worktrees of active tasks and workflow runs, and those that match no task, are kept with a warning. (restart required) |
 | **templates_dir** |  |  |  |
 | `templates_dir` | null or string |  | Directory the Trellis page templates load from. Null resolves under the checkout root, then the embedded copies. (restart required) |
-| **usage** |  |  |  |
-| `usage.budget_warning_tokens` | integer or null | minimum 1 | Daily token count that raises a warning banner. Null shows no warning. (restart required) |
-| `usage.max_file_size_bytes` | integer | minimum 1 | Largest upload accepted through the web UI and channels, in bytes. (restart required) |
 | **workflow** |  |  |  |
 | `workflow.approvals` | string | one of "auto", "auto-on-stall", "manual" | How far a run advances unattended: manual pauses on stalls and approval steps, auto-on-stall passes stalls only, auto passes both. (restart required) |
 | `workflow.chat_notifications.channel` | null or string | one of "googlechat", "signal", "slack", "whatsapp", null | Channel that receives the lifecycle of workflow runs started without a chat origin. Read at startup. A run started from a chat thread posts into that thread instead and never also here. Needs recipient; with neither set, such runs post nothing. (restart required) |
@@ -653,8 +636,8 @@ This table is generated from `schemas/dartclaw.schema.json`. Named map entries u
 | `workflow.defaults.workflow.effort` | null or string |  | Reasoning effort for steps whose provider names the workflow role, and for roles without an effort of their own. Null inherits agent.effort. (restart required) |
 | `workflow.defaults.workflow.model` | null or string |  | Model for steps that name the workflow role, and for roles on its provider without a model of their own. Accepts provider/model shorthand. Null inherits agent.model on agent.provider, and leaves the choice to the harness on another provider. (restart required) |
 | `workflow.defaults.workflow.provider` | null or string |  | Harness driving steps that name the workflow role, and roles without a provider of their own. Null inherits agent.provider. (restart required) |
-| `workflow.runtime_artifacts_retention.mode` | string | one of "enforce", "warn" | Whether stale run artifacts are only reported (warn) or actually deleted (enforce) during maintenance. (restart required) |
-| `workflow.runtime_artifacts_retention.prune_after_days` | integer | minimum 0 | Age in days past which run artifacts are pruned. 0 keeps them indefinitely. (restart required) |
+| `workflow.runtime_artifacts_retention.mode` | string | one of "enforce", "warn" | Whether dartclaw sessions cleanup only reports stale run artifacts (warn) or deletes them (enforce). Scheduled maintenance never touches them, and deleting needs the server stopped. (restart required) |
+| `workflow.runtime_artifacts_retention.prune_after_days` | integer | minimum 0 | Age in days past which dartclaw sessions cleanup prunes run artifacts. 0 keeps them indefinitely. (restart required) |
 | `workflow.workspace_dir` | null or string |  | Operator-owned checkout the workflow steps run in. Null lets DartClaw manage one under the instance directory and refresh its AGENTS.md on upgrade. (restart required) |
 | **workspace** |  |  |  |
 | `workspace.git_sync.enabled` | boolean |  | Commit workspace changes to the local repository on the git-sync schedule. On by default; not available under container isolation, where agents can write the workspace repository. (live) |
@@ -699,8 +682,6 @@ incomplete or revoked, DartClaw drops the post and logs the delivery outcome. Me
 
 A run started outside chat uses `workflow.chat_notifications` when configured. A threaded notification destination
 opens one thread per run. That thread ends with the run's last post. An unthreaded destination gets plain messages.
-`features.thread_binding.enabled` enables `/bind` and `task_bind` for task context in replies. It applies independently
-of task and run notification delivery.
 
 An invalid block (a missing or unknown channel, a missing recipient, an empty or unknown `events` entry) is ignored whole with a warning that names the key. At startup, a channel that is not enabled, or a recipient that channel does not own, logs a warning and leaves runs started outside chat with nowhere to post. A post that cannot be delivered is logged and dropped, and never blocks or fails the run.
 
@@ -800,12 +781,22 @@ from an acknowledgement or recommended option. Existing threads keep their saved
 
 **Note on `harness.acp.agents`:** Each `harness.acp.agents.<id>` entry registers one ACP provider identity.
 
-- Required keys: `binary`, `args`, `topology`, `model_provider`, `verification`, `requires_guard_mediation`, and `required_builtins`. `container_isolation_required` defaults to `false`. `container_profile` still selects the profile the execution policy resolves to, so on a container-enabled deployment leaving it set pins the agent to a container policy that is then refused — omit it, or pair it with an explicit `execution: host`.
-- Missing `topology` defaults to `unverified`; unverified and relay ACP agents claim no guard mediation, so a container is the only boundary they could have. `topology: direct` is an operator declaration — DartClaw validates it (verification evidence, a non-relay `model_provider`, required builtins) only when the registration also sets `requires_guard_mediation: true`. Declaring `direct` without that moves the agent onto the host with no boundary and no verified claim; do it only for an agent you have established is safe to run there.
-- **ACP runs on the host only.** DartClaw mediates no provider credential or host capability for an ACP client inside a container, so every ACP container combination is unavailable. `container_isolation_required: true` – which relay and unverified topologies must set – is rejected at startup with its exact configuration path. Every other ACP registration runs only where the resolved execution policy selects host execution: on a container-enabled deployment, set `execution: host` for the agent or task lane that uses it, or the turn is refused before it starts.
-- **A guard-mediated Goose registration is refused at startup.** Goose's verified profile requires DartClaw to advertise the `terminal` reverse-call capability, and DartClaw does not — `AcpReverseCallHandlers` reports `terminal: false` and owns no terminals — so validation fails and a registration setting `requires_guard_mediation: true` throws with `Invalid harness.acp.agents.goose: guarded goose requires advertised terminal capability`. Until 0.25 that check passed against a hardcoded capability set, so a guarded Goose was admitted on a claim the host could not honour. What remains registerable is a Goose entry that does **not** set `requires_guard_mediation` — it is admitted and runs host-only with no guard-mediation claim and no verification of its topology, per the paragraph above. Vibe is unaffected: its profile requires `fs`, which DartClaw does advertise. The `developer` builtin is still required for a Goose profile match.
-- **ACP agents are credential-isolated.** `model_provider` selects validation and routing, never a credential: no DartClaw-managed provider credential reaches an ACP spawn, and a subscription token is never presented to a third-party client. The optional `credential` key is the one injection path — it names a `credentials.<name>` **API-key** entry, whose secret is injected under the environment variable name(s) that entry declares (e.g. an entry sourced from `${ANTHROPIC_API_KEY}` injects `ANTHROPIC_API_KEY`). A reference to an unknown name, to a `github-token` entry, to an entry that resolves empty, or to a literal key declaring no variable name warns at load and presents nothing. Without it, the agent authenticates itself from its own configuration, keyring, or login — as with other ACP hosts. See [Security § Authentication Modes](security.md#authentication-modes).
-- Registration defines spawn and classification only. Capacity stays under `providers.<id>.pool_size`, with default worker-lease capacity `2`.
+- Supported ids are `goose` and `vibe`. `binary` and `runs_unguarded_on_host` are required; `args` and `credential` are optional.
+- **`runs_unguarded_on_host: true` accepts that the agent runs outside DartClaw's protection.** It runs on the host as the user running DartClaw, and can read or write any file that user can, run any command and use the network. DartClaw checks only the requests the agent chooses to send it: file reads and writes, which stay inside the turn's workspace, and permission requests. If the key is missing or not `true`, startup is refused with a message naming the agent and the key.
+- **ACP runs on the host only.** On a container-enabled deployment, set `execution: host` for the agent or task lane that uses it, or the turn is refused before it starts.
+
+```yaml
+harness:
+  acp:
+    agents:
+      goose:
+        binary: goose
+        args: ["acp", "--with-builtin", "developer"]
+        runs_unguarded_on_host: true
+```
+
+- **ACP agents are credential-isolated.** No DartClaw-managed provider credential reaches an ACP spawn, and a subscription token is never presented to a third-party client. The optional `credential` key is the one injection path — it names a `credentials.<name>` **API-key** entry, whose secret is injected under the environment variable name(s) that entry declares (e.g. an entry sourced from `${ANTHROPIC_API_KEY}` injects `ANTHROPIC_API_KEY`). A reference to an unknown name, to a `github-token` entry, to an entry that resolves empty, or to a literal key declaring no variable name warns at load and presents nothing. Without it, the agent authenticates itself from its own configuration, keyring, or login — as with other ACP hosts. See [Security § Authentication Modes](security.md#authentication-modes).
+- Registration defines the spawn only. Capacity stays under `providers.<id>.pool_size`, with default worker-lease capacity `2`.
 
 **Note on `mcp_servers`:** Each entry configures one external MCP server for hosts that instantiate the outbound MCP
 client. Use `command` for stdio servers or `url` for HTTP servers; exactly one transport is required. The default
@@ -930,10 +921,10 @@ relative to cwd unless you override them explicitly. See [Deployment § Running 
 
 | Command | Description |
 |---------|-------------|
-| `dartclaw status` | Show the data directory, local session count, and configured harness executable without starting the server |
+| `dartclaw status` | Check the installation and report its durable session count and server health |
 | `dartclaw token show` | Print the current gateway auth token from config or the generated token file |
 | `dartclaw token rotate` | Generate and persist a new file-backed gateway token; restart running servers to use it |
-| `dartclaw rebuild-index` | Rebuild PostgreSQL lexical projections from canonical memory and session NDJSON, then reconcile vectors when hybrid is explicit |
+| `dartclaw rebuild-index` | Rebuild PostgreSQL lexical projections from workspace memory, eligible conversation originals and evidence, then reconcile vectors when hybrid is explicit |
 
 `dartclaw token show` prints a warning instead of a token until one is configured or generated by `dartclaw serve`.
 When `gateway.token` is set in YAML, rotate that config value instead of relying on the generated token file. A running
@@ -989,7 +980,7 @@ By default, each channel contact gets their own session (`per-channel-contact`).
 | Value | Behavior |
 |-------|----------|
 | `shared` | All DM contacts share one session |
-| `per-contact` | One session per contact (across all channels) |
+| `per-contact` | One session per sender ID, whichever channel it arrives on. Each app reports its own ID, so one person on two apps normally gets two conversations |
 | `per-channel-contact` | One session per contact per channel type **(default)** |
 
 ### Group Scope Options
@@ -1012,7 +1003,29 @@ Compaction leaves retention in place.
 1. **Prune stale** — archive sessions inactive longer than `prune_after_days`
 2. **Count cap** — archive oldest sessions exceeding `max_sessions`
 3. **Cron retention** — delete orphaned cron sessions older than `cron_retention_hours`
-4. **Disk budget**. When session usage exceeds 80% of `max_disk_mb`, delete the oldest eligible archives until usage reaches that threshold. A value of `0` disables the stage.
+
+Archive size cannot trigger deletion. Age and count policies leave archived history readable. Clearing or
+deleting a conversation retires its originals, search copies and private receipts. Reverse a memory approval
+before retiring its source. Approved memory and published decisions follow their own policy.
+
+### Retention inventory
+
+Both scheduled and offline cleanup report PostgreSQL allocation, history, usage, lexical and enabled vector
+copies, review holds, audit partitions and attachment files. A retired file is eligible only after its last
+live or pending use ends. Enforcement checks the installation and file digest before unlinking it. Replace
+a missing volume with the matching protected copy. Investigate pending removals before any retry.
+
+Set `tasks.artifact_retention_days` to a positive age, with `sessions.maintenance.mode: enforce`, to remove managed
+artifact sets of finished tasks, including proven terminal deletions. A retryable failure, an uncertain effect,
+a resumable parent or an unverified directory stays held. Workflow pruning is separately opt-in through
+`workflow.runtime_artifacts_retention.prune_after_days` and touches only an eligible run's `runtime-artifacts/`
+subtree. Context, review history, Git state and independent files remain.
+
+A preview lists intended actions. Applied file sizes measure unlinked data. PostgreSQL may reuse freed pages.
+Verify unavailable readings before claiming removal. Record expiry for each workspace, processed drop,
+published fact, snapshot, backup and WAL copy with its owner. Reapply later deletions and revocations before
+restoring access. See the [retention inventory](../../dev/architecture/data-model.md#8-retention--maintenance)
+and [Slack evidence procedure](slack.md#correct-or-withdraw-slack-evidence).
 
 ### Protected Sessions
 
@@ -1050,6 +1063,10 @@ Delete or correct these keys, or register a custom top-level section with
 DartclawConfig.registerExtensionParser before loading.
 ```
 
+The check reaches inside named entries, so `mcp_servers.docs.allow_tolls` and `scheduling.jobs[0].promt` are refused
+too. Three places take any key: `providers.<id>`, whose extra keys are passed to the provider; maps whose keys you
+choose, such as a job's `env` or `alerts.routes`; and an agent's `output_schema`.
+
 Fix the file **by hand** and start again. `dartclaw config set`, `PATCH /api/config` and the Settings UI all read the
 file before they write it, so they report the same refusal rather than repairing it — an unrecognized key is removed
 with an editor, not through the API.
@@ -1077,15 +1094,22 @@ version. Delete them from `dartclaw.yaml` at your convenience.
 These two tables are the live inventory of what the loader still tolerates: every entry in
 `ConfigMeta.toleratedLegacyKeys` appears here by its exact key path, and a fitness gate fails the build if one does
 not. A key's *removal* is recorded once in `CHANGELOG.md` under the version that removed it; what still loads is
-recorded here.
+recorded here. A `*` in a key stands for any entry name, or any item of a list.
 
 | Deprecated Key | Use Instead | Notes |
 |---|---|---|
 | `memory_max_bytes` | `memory.max_bytes` | Top-level alias, still applied |
+| `sessions.maintenance.max_disk_mb` | – | Remove this setting. Size cannot authorize archive deletion. |
 | `database.backend` | – | `postgres` is accepted only to advise removal; `sqlite` and any other value block startup |
 | `search.qmd` (whole subtree) | – | Ignored with one removal advisory; search supports lexical and explicit hybrid modes |
+| `search.default_depth` | – | Never changed a search |
+| `usage` (whole subtree) | `governance.budget.daily_tokens` limits daily tokens | The usage log file and its warning are gone |
 | `workflow.execution_mode` | – | Removed in 0.16.4; steps are always one-shot |
 | `channels.google_chat.space_events.auth_mode` | – | The Pub/Sub subscription decides authentication |
+| `channels.google_chat.max_chunk_size` | – | Google Chat replies always split at 4000 characters |
+| `channels.google_chat.mention_patterns` | – | Google Chat itself marks a message that names the bot |
+| `channels.google_chat.response_prefix`, `channels.signal.response_prefix` | – | These channels send no prefix |
+| `security.bash_step.extra_strip_patterns` | – | Never filtered step output; it matched environment variable names, which `security.bash_step.env_allowlist` already limits |
 | `context.exploration_summary_threshold` | – | Configured the removed exploration summarizer |
 | `budget` (task `configJson`) | `tokenBudget` | Task `configJson` field |
 
@@ -1104,9 +1128,21 @@ recorded here.
 | `guards.input_sanitizer` (whole subtree) | `guards.content` – the classifier is the only injection judge |
 | `guards.content.classifier` | `guards.content.provider` – the classifier runs on a provider entry with its credential; an API-key deployment sets `providers.<id>.auth: api_key` |
 | `canvas` (whole subtree) | – Removed in 0.18.0 |
-| `crowd_coding` (whole subtree) | `features.thread_binding` plus `governance.crowd_coding` |
+| `crowd_coding` (whole subtree) | `governance.crowd_coding` |
+| `features.thread_binding` (whole subtree) | – a chat thread no longer binds to a task; task notices still reach the conversation the task came from |
 | `delegation` (whole subtree) | Define logical agents under `agent.agents`; start them with `sessions_spawn` and continue them with `sessions_send` |
 | `tasks.max_concurrent` | `providers.<id>.pool_size` – per-provider worker-lease capacity for background execution |
+| `agent.agents.*.max_concurrent` | `providers.<id>.pool_size` |
+| `agent.agents.*.max_spawn_depth`, `agent.agents.*.max_children_per_agent` | – shared worker capacity bounds nested agent runs |
+| `agent.agents.*.session_store_path` | – DartClaw owns session storage |
+| `agent.agents.*.workspace` | – the workspace is always `data_dir/agents/<id>/workspace`; the agent stays unavailable until you delete the key |
+| `projects.*.clone.depth` | `projects.<id>.clone.strategy` – `depth` was documented but never read |
+| `projects.*.remoteUrl` | `projects.<id>.remote` – `remoteUrl` was documented but never read |
+| `scheduling.jobs.*.schedule.every` | `schedule: {type: interval, minutes: 5}` – `every` was documented but never read |
+| `harness.acp.agents.*.topology`, `harness.acp.agents.*.verification`, `harness.acp.agents.*.requires_guard_mediation` | `harness.acp.agents.<id>.runs_unguarded_on_host: true` – guards never confined an ACP agent |
+| `harness.acp.agents.*.container_isolation_required`, `harness.acp.agents.*.container_profile` | `harness.acp.agents.<id>.runs_unguarded_on_host: true` – no ACP agent can run in a container |
+| `harness.acp.agents.*.model_provider` | – set the model in the agent's own configuration |
+| `harness.acp.agents.*.required_builtins` | `harness.acp.agents.<id>.args` – for example `--with-builtin developer` |
 
 ## Network Exposure Warning
 

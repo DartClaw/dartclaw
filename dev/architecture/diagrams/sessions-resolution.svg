@@ -114,7 +114,7 @@
     <g class="e main f-c5 t-c6"><path d="M251,438 V448"/></g>
     <g class="e main f-c6 t-ss"><path d="M251,496 V554"/><text class="el" x="259" y="542" text-anchor="start">getOrCreateByKey(type: channel)</text></g>
     <g class="e  f-main f-cron f-task f-spawn f-web t-ss"><path d="M496,157 V554"/><text class="el" x="506" y="490" text-anchor="start">getOrCreateByKey(key)</text></g>
-    <g class="e  f-ss t-store"><path d="M500,624 V644"/><text class="el" x="508" y="639" text-anchor="start">meta.json, key index, transcript</text></g>
+    <g class="e  f-ss t-store"><path d="M500,624 V644"/><text class="el" x="508" y="639" text-anchor="start">route, session and history</text></g>
   </g>
 
   <a href="../session-state-architecture.md#4-session-resolution"><g class="n tint k-chan" id="c1">
@@ -196,21 +196,21 @@
     <rect class="box" x="24" y="556" width="952" height="68" rx="9"/>
     <text class="name mono-name" x="36" y="579">SessionService</text>
     <text class="sub" x="36" y="597">getOrCreateByKey (keyed) or createSession (web chat)</text>
-    <text class="sub" x="36" y="613">RepoLock on .session_keys.json; drops a stale or archived mapping and creates a new session</text>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">SessionService</tspan> · getOrCreateByKey is serialized by RepoLock on .session_keys.json</text><text class="p2" x="36" y="816">A live session is lazy-migrated (type, channelKey, provider, securityProfile, executionMode) and checked against its pinned AgentWorkspace.</text></g>
+    <text class="sub" x="36" y="613">Check the stored workspace and execution binding before reusing a route</text>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">SessionService</tspan> · getOrCreateByKey serializes creators and checks the current mapping</text><text class="p2" x="36" y="816">A collapsed DM retains a single allowlist row and recipient until the first collision retires the evidence.</text></g>
   </g></a>
   <a href="../session-state-architecture.md#sessionservice"><g class="n tint k-store" id="store">
     <rect class="box" x="24" y="646" width="952" height="54" rx="9"/>
-    <text class="name mono-name" x="36" y="665">sessions/</text>
-    <text class="sub" x="36" y="681">.session_keys.json maps key to UUID; &lt;uuid&gt;/meta.json holds the Session and conversationState; messages.ndjson is the transcript</text>
-    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">sessions/</tspan> · the key index, one directory per session, and the append-only transcript</text><text class="p2" x="36" y="816">meta.json nests ConversationState; messages.ndjson is never truncated in normal operation.</text></g>
+    <text class="name mono-name" x="36" y="665">Active key and session</text>
+    <text class="sub" x="36" y="681">PostgreSQL · unique sessions.route_key commits with the session ID and its initial routing evidence</text>
+    <g class="d"><text class="p1" x="36" y="796"><tspan class="b">sessions</tspan> · the insert commits the UUID, route and metadata together</text><text class="p2" x="36" y="816">Retiring a route frees the key. Its original session keeps the historical key and origin.</text></g>
   </g></a>
   <g transform="translate(24,722)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">SessionService</text>
     <g class="tint k-chan"><rect class="box" x="130.8" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="152.8" y="10">channel step</text>
     <g class="tint k-host"><rect class="box" x="249.20000000000002" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="271.20000000000005" y="10">session-side step</text>
     <g class="tint k-sec"><rect class="box" x="398.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="420.6" y="10">pause gate</text>
-    <g class="tint k-store"><rect class="box" x="504.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="526.6" y="10">file store</text>
+    <g class="tint k-store"><rect class="box" x="504.6" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="526.6" y="10">storage</text>
     <g class="e main"><path d="M610.6,6 H642.6"/></g><text class="lg" x="650.6" y="10">channel path</text>
     <g class="e "><path d="M747.0,6 H779.0"/></g><text class="lg" x="787.0" y="10">key handed over</text>
   </g>

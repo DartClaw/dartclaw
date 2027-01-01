@@ -356,7 +356,7 @@ class TurnRunner implements core.TurnRunner {
   }) async {
     await admitTurn(sessionId, isHumanInput: isHumanInput, provenance: provenance, taskId: taskId);
     try {
-      return _reserveTurnState(
+      return await _reserveTurnState(
         sessionId,
         agentName: agentName,
         directory: directory,
@@ -485,7 +485,7 @@ class TurnRunner implements core.TurnRunner {
     return _worker.supportsOutputSchemaConstraint ? outputSchema : null;
   }
 
-  String _reserveTurnState(
+  Future<String> _reserveTurnState(
     String sessionId, {
     required String agentName,
     required String? directory,
@@ -507,7 +507,7 @@ class TurnRunner implements core.TurnRunner {
     required TurnOrigin? origin,
     required TurnProvenance? provenance,
     required bool externallyAdmitted,
-  }) {
+  }) async {
     // One turn per worker at a time. A provider process — Claude Code's
     // stream-json session, Codex's app-server — drives one turn, and a
     // `DeltaEvent` carries no turn identity, so a second concurrent turn on
@@ -552,24 +552,40 @@ class TurnRunner implements core.TurnRunner {
       origin: origin,
       provenance: provenance,
     );
+    if (_turnState case final store?) {
+      try {
+        if (!store.requiresReservation || await _sessions?.retentionFor(sessionId) != ConversationRetention.process) {
+          await store.set(sessionId, turnId, startedAt);
+        }
+      } on Object catch (e, st) {
+        if (store.requiresReservation) {
+          _activeTurns.remove(sessionId);
+          rethrow;
+        }
+        _log.warning('Failed to persist turn state for crash recovery', e, st);
+      }
+    }
     if (externallyAdmitted) _externallyAdmittedTurns.add(turnId);
-    _outcomePending[turnId] = Completer<TurnOutcome>();
+    // A reservation released without execution has no waiter to receive its error.
+    _outcomePending[turnId] = Completer<TurnOutcome>()..future.ignore();
     final settled = Completer<void>();
     settled.future.ignore();
     _executionSettledPending[turnId] = (sessionId: sessionId, completer: settled);
     _resetService?.touchActivity(sessionId);
     _emitWaitState(sessionId, TurnWaitState.running);
 
-    final turnState = _turnState;
-    if (turnState != null) {
-      unawaited(
-        turnState.set(sessionId, turnId, startedAt).catchError((Object e, StackTrace st) {
-          _log.warning('Failed to persist turn state for crash recovery', e, st);
-        }),
-      );
-    }
-
     return turnId;
+  }
+
+  void _forgetReservation(TurnContext active, {String? during}) {
+    unawaited(
+      _turnState?.delete(active.sessionId, turnId: active.turnId, startedAt: active.startedAt).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        _log.warning('Failed to clean up turn state${during == null ? '' : ' during $during'}', error, stack);
+      }),
+    );
   }
 
   void releaseAdmission(String sessionId) => _lockManager.release(sessionId);
@@ -600,14 +616,9 @@ class TurnRunner implements core.TurnRunner {
   /// Rolls back a [reserveTurn] reservation without executing.
   @override
   void releaseTurn(String sessionId, String turnId) {
-    final turnState = _turnState;
-    if (turnState != null) {
-      unawaited(
-        turnState.delete(sessionId).catchError((Object e, StackTrace st) {
-          _log.warning('Failed to clean up turn state during release', e, st);
-        }),
-      );
-    }
+    final active = _activeTurns[sessionId];
+    if (active == null || active.turnId != turnId) return;
+    _forgetReservation(active, during: 'release');
     _activeTurns.remove(sessionId);
     if (!_externallyAdmittedTurns.contains(turnId)) _lockManager.release(sessionId);
     _outcomePending.remove(turnId)?.completeError(StateError('Turn released without execution'));

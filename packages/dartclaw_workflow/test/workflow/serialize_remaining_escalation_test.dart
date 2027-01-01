@@ -34,7 +34,6 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowGitStrategy,
         WorkflowGitWorktreeStrategy,
         WorkflowRun,
-        WorkflowSerializationEnactedEvent,
         WorkflowStep,
         WorkflowTurnAdapter;
 import 'package:path/path.dart' as p;
@@ -43,8 +42,6 @@ import 'package:test/test.dart';
 import 'workflow_executor_test_support.dart' show WorkflowExecutorHarness, standardTurnAdapter;
 
 void main() {
-  // Unit tests for event class shape are in serialization_enacted_event_test.dart.
-
   final h = WorkflowExecutorHarness();
   setUp(h.setUp);
   tearDown(h.tearDown);
@@ -151,7 +148,7 @@ void main() {
   }
 
   group('S1 — happy: last-unfinished-iteration (two-story motivating case)', () {
-    test('serialize-remaining fires once, story 2 re-queued at head, workflow completes', () async {
+    test('serialize-remaining re-queues story 2 for one serial retry, workflow completes', () async {
       final definition = makeMergeResolveDefinition(escalation: 'serialize-remaining', maxAttempts: 1, maxParallel: 2);
       final run = makeRun(definition);
       await h.repository.insert(run);
@@ -164,9 +161,6 @@ void main() {
         },
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
-
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
       // S01 succeeds on promote. S02 conflicts, merge-resolve fails, then
       // serialize-remaining requeues S02 at the head for a serial retry.
@@ -209,15 +203,17 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      // Exactly one serialization event (BPC-11).
-      expect(serializationEvents, hasLength(1));
-      final evt = serializationEvents.first;
-      expect(evt.runId, run.id);
-      expect(evt.foreachStepId, 'pipeline');
-      expect(evt.failingIterationIndex, 1); // S02 is index 1
-      expect(evt.failedAttemptNumber, 1);
+      expect(s02PromoteCount.single, 2);
+      expect(
+        await h.serializeState(run.id),
+        allOf(
+          containsPair('stepId', 'pipeline'),
+          containsPair('phase', 'drained'),
+          containsPair('iterIndex', 1), // S02 is index 1
+          containsPair('failedAttemptNumber', 1),
+        ),
+      );
 
       // Workflow must complete (S02 re-run succeeded serially).
       final finalRun = await h.repository.getById(run.id);
@@ -302,12 +298,8 @@ void main() {
     });
   });
 
-  group('S3 — idempotent re-firing', () {
-    test('second call to _handleMergeResolveEscalation with flag=true emits no second event', () async {
-      // We simulate idempotency by running a workflow where serialize-remaining
-      // fires and then a serial-mode iteration also exhausts merge-resolve.
-      // In serial mode the second escalation call finds the flag already set
-      // and must NOT emit a second event.
+  group('S3 — one serialize transition per foreach step', () {
+    test('a serial retry that conflicts again fails instead of serializing twice', () async {
       final definition = makeMergeResolveDefinition(escalation: 'serialize-remaining', maxAttempts: 1, maxParallel: 2);
       final run = makeRun(definition, id: 'run-idempotent');
       await h.repository.insert(run);
@@ -321,11 +313,8 @@ void main() {
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
 
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
-
-      // Both stories always conflict → serialize-remaining on S02 → S02 re-queued →
-      // serial retry also conflicts → second escalation call finds flag=true → no second event.
+      // S02 conflicts, is re-queued by serialize-remaining, and its serial retry conflicts too.
+      var s02PromoteCount = 0;
       final adapter = standardTurnAdapter(
         promoteWorkflowBranch:
             ({
@@ -339,7 +328,7 @@ void main() {
               if (storyId == 'S01') {
                 return const WorkflowGitPromotionSuccess(commitSha: 'sha-s01');
               }
-              // S02 always conflicts.
+              s02PromoteCount++;
               return const WorkflowGitPromotionConflict(conflictingFiles: ['lib/story.dart'], details: 'conflict');
             },
         cleanupWorktreeForRetry: ({required projectId, required branch, required preAttemptSha}) async => null,
@@ -359,10 +348,8 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      // Only ONE serialization event even though S02 exhausted attempts twice (BPC-11).
-      expect(serializationEvents, hasLength(1));
+      expect(s02PromoteCount, 2, reason: 'one parallel promotion and one serial retry');
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
       final results = finalRun?.contextJson['data']?['results'] as List<Object?>?;
@@ -375,7 +362,7 @@ void main() {
   });
 
   group('S7 — non-merge failure does not trigger serialize-remaining', () {
-    test('generic step failure in serial mode does not emit WorkflowSerializationEnactedEvent', () async {
+    test('generic step failure in serial mode does not serialize the remaining iterations', () async {
       // A plain step failure (not a promotion conflict) must not trigger
       // serialize-remaining at any point.
       final definition = makeMergeResolveDefinition(escalation: 'serialize-remaining', maxAttempts: 1, maxParallel: 1);
@@ -389,9 +376,6 @@ void main() {
         },
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
-
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
       // No promotion callback — step itself just fails normally.
       final adapter = standardTurnAdapter(
@@ -421,16 +405,15 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      expect(serializationEvents, isEmpty);
+      expect(await h.serializeState(run.id), isNull);
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
     });
   });
 
-  group('enabled:false — no serialization event emitted', () {
-    test('merge_resolve.enabled=false yields normal promotion-conflict failure (no event)', () async {
+  group('enabled:false — no serialize transition', () {
+    test('merge_resolve.enabled=false yields normal promotion-conflict failure', () async {
       final definition = WorkflowDefinition(
         name: 'mr-disabled',
         description: 'merge-resolve disabled',
@@ -466,9 +449,6 @@ void main() {
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
 
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
-
       final adapter = makeAdapter(conflictIds: {'S01'});
       final executor = makeExecutor(dir: h.tempDir, turnAdapter: adapter);
 
@@ -482,17 +462,15 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      // No event when merge_resolve is disabled.
-      expect(serializationEvents, isEmpty);
+      expect(await h.serializeState(run.id), isNull);
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
     });
   });
 
   group('S2 — edge: mid-flight siblings settle', () {
-    test('serialize event fires while sibling settles without cancellation', () async {
+    test('serialize transition lets an in-flight sibling settle without cancellation', () async {
       final definition = makeMergeResolveDefinition(escalation: 'serialize-remaining', maxAttempts: 1, maxParallel: 3);
       final run = makeRun(definition, id: 'run-s2');
       await h.repository.insert(run);
@@ -507,14 +485,9 @@ void main() {
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
 
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
-
       final queuedTaskIds = <String>[];
       final releaseS03 = Completer<void>();
-      final releaseOnEvent = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen((_) {
-        if (!releaseS03.isCompleted) releaseS03.complete();
-      });
+      unawaited(h.untilSerializing(run.id).then((_) => releaseS03.complete()));
 
       // S02 conflicts on first promote; succeeds on serial retry.
       final s02PromoteCount = <int>[0];
@@ -560,12 +533,8 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
-      await releaseOnEvent.cancel();
 
-      expect(serializationEvents, hasLength(1));
-      final evt = serializationEvents.first;
-      expect(evt.failingIterationIndex, 1); // S02 is index 1
+      expect(await h.serializeState(run.id), containsPair('iterIndex', 1)); // S02 is index 1
       expect((await h.taskService.get(queuedTaskIds[2]))?.status, equals(TaskStatus.accepted));
 
       // Workflow completes (serial re-runs all succeed).
@@ -619,12 +588,12 @@ void main() {
 
       final s03TaskIds = <String>[];
       final releaseS03 = Completer<void>();
-      final cancelS03OnEvent = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen((_) async {
+      final cancelS03 = h.untilSerializing(run.id).then((_) async {
         while (s03TaskIds.isEmpty) {
           await Future<void>.delayed(Duration.zero);
         }
         await h.taskService.transition(s03TaskIds.first, TaskStatus.cancelled, trigger: 'operator-cancel');
-        if (!releaseS03.isCompleted) releaseS03.complete();
+        releaseS03.complete();
       });
       final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
         e,
@@ -646,7 +615,7 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await cancelS03OnEvent.cancel();
+      await cancelS03;
 
       final finalRun = await h.repository.getById(run.id);
       expect(
@@ -873,12 +842,12 @@ void main() {
 
       final serializationStarted = Completer<void>();
       final settleStopwatch = Stopwatch();
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen((_) {
-        if (!serializationStarted.isCompleted) {
+      unawaited(
+        h.untilSerializing(run.id).then((_) {
           settleStopwatch.start();
           serializationStarted.complete();
-        }
-      });
+        }),
+      );
       final s03TaskIds = <String>[];
       final s04TaskIds = <String>[];
 
@@ -940,7 +909,6 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
@@ -971,7 +939,6 @@ void main() {
             'phase': 'enacting',
             'iterIndex': 1,
             'failedAttemptNumber': 1,
-            'eventEmitted': true,
           },
         },
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
@@ -1030,9 +997,6 @@ void main() {
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
 
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
-
       final executor = makeExecutor(
         dir: h.tempDir,
         turnAdapter: makeAdapter(conflictIds: {'S01'}),
@@ -1049,24 +1013,19 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.failed));
       expect(finalRun?.errorMessage, contains('budget exhausted'));
-      expect(serializationEvents, hasLength(1));
       expect(
         finalRun?.contextJson['data']?['_merge_resolve.serializeRemaining'],
-        isA<Map<Object?, Object?>>()
-            .having((state) => state['phase'], 'phase', 'drained')
-            .having((state) => state['eventEmitted'], 'eventEmitted', isTrue),
+        isA<Map<Object?, Object?>>().having((state) => state['phase'], 'phase', 'drained'),
       );
     });
 
-    test('resume with serialize state enacting resumes in serial mode, no second event', () async {
+    test('resume with serialize state enacting resumes in serial mode', () async {
       // Simulate server crash mid-settle: pre-seed typed serialize state in `enacting`.
-      // On resume, the foreach controller enters serial mode and must not fire a
-      // second WorkflowSerializationEnactedEvent when eventEmitted is already true.
+      // On resume, the foreach controller enters serial mode.
       final definition = makeMergeResolveDefinition(escalation: 'serialize-remaining', maxAttempts: 1, maxParallel: 2);
       final run = makeRun(definition, id: 'run-s5');
       await h.repository.insert(run);
@@ -1083,14 +1042,10 @@ void main() {
             'phase': 'enacting',
             'iterIndex': 1,
             'failedAttemptNumber': 1,
-            'eventEmitted': true,
           },
         },
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
-
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
       // S02 succeeds on its serial retry (crash recovery resumes at head).
       final adapter = standardTurnAdapter(
@@ -1119,9 +1074,8 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      expect(serializationEvents, isEmpty);
+      expect(await h.serializeState(run.id), containsPair('phase', 'drained'));
 
       // Workflow must complete (serial re-run succeeds).
       final finalRun = await h.repository.getById(run.id);
@@ -1155,9 +1109,6 @@ void main() {
         },
         variables: const {'PROJECT': 'test-project', 'BRANCH': 'main'},
       );
-
-      final serializationEvents = <WorkflowSerializationEnactedEvent>[];
-      final eventSub = h.eventBus.on<WorkflowSerializationEnactedEvent>().listen(serializationEvents.add);
 
       // S03 conflicts on first attempt (serialize-remaining); succeeds on serial retry.
       final s03PromoteCount = <int>[0];
@@ -1196,12 +1147,8 @@ void main() {
 
       await executor.execute(run, definition, context);
       await sub.cancel();
-      await eventSub.cancel();
 
-      // Exactly one event; failing iter is S03 (index 2).
-      expect(serializationEvents, hasLength(1));
-      final evt = serializationEvents.first;
-      expect(evt.failingIterationIndex, 2); // S03 is index 2
+      expect(await h.serializeState(run.id), containsPair('iterIndex', 2)); // S03 is index 2
       // Workflow must complete.
       final finalRun = await h.repository.getById(run.id);
       expect(finalRun?.status, equals(WorkflowRunStatus.completed));

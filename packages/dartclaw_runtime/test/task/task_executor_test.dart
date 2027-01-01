@@ -64,6 +64,8 @@ void main() {
   TaskExecutor buildWorkflowCapacityExecutor({
     FakeTaskWorker? workflowWorker,
     Future<void> Function(String taskId)? onAutoAccept,
+    bool acceptOnCompletion = true,
+    WorktreeManager? worktreeManager,
     TaskEventRecorder? eventRecorder,
   }) {
     final primary = ctx.turns.executions.primary!;
@@ -95,6 +97,8 @@ void main() {
       workflowStepExecutionRepository: workflowStepExecutions,
       kvService: ctx.kvService,
       onAutoAccept: onAutoAccept,
+      acceptOnCompletion: acceptOnCompletion,
+      worktreeManager: worktreeManager,
       eventRecorder: eventRecorder,
     );
   }
@@ -418,67 +422,91 @@ void main() {
     expect((await tasks.get('task-auto-accept-error'))!.status, TaskStatus.review);
   });
 
-  test('fails workflow-owned tasks when auto-accept callback errors', () async {
-    final autoAcceptExecutor = buildWorkflowCapacityExecutor(
-      onAutoAccept: (taskId) async {
-        throw StateError('auto-accept failed for $taskId');
-      },
-    );
-    addTearDown(autoAcceptExecutor.stop);
+  for (final (kind, needsWorktree, git) in [
+    ('without git', false, null),
+    ('git', true, const {'worktree': 'per-map-item', 'promotion': 'merge'}),
+  ]) {
+    test('skips auto-accept for workflow $kind tasks so the workflow owns publish', () async {
+      final calls = <String>[];
+      final autoAcceptExecutor = buildWorkflowCapacityExecutor(
+        onAutoAccept: (taskId) async {
+          calls.add(taskId);
+        },
+      );
+      addTearDown(autoAcceptExecutor.stop);
 
-    worker.responseText = 'Done.';
-    await tasks.create(
-      id: 'task-auto-accept-workflow-error',
-      title: 'Workflow auto accept error task',
-      description: 'Should fail instead of hanging the workflow.',
-      autoStart: true,
-      agentExecutionId: 'ae-task-auto-accept-workflow-error',
-      workflowRunId: 'run-123',
-    );
-    await seedWorkflowExecution(
-      'task-auto-accept-workflow-error',
-      agentExecutionId: 'ae-task-auto-accept-workflow-error',
-      workflowRunId: 'run-123',
-      stepType: 'research',
-    );
+      worker.responseText = 'Done.';
+      await tasks.create(
+        id: 'task-auto-accept-workflow',
+        title: 'Workflow task',
+        description: 'Workflow-owned tasks should stay in review for the workflow to settle.',
+        configJson: {'needsWorktree': needsWorktree},
+        autoStart: true,
+        agentExecutionId: 'ae-task-auto-accept-workflow',
+        workflowRunId: 'run-123',
+      );
+      await seedWorkflowExecution(
+        'task-auto-accept-workflow',
+        agentExecutionId: 'ae-task-auto-accept-workflow',
+        workflowRunId: 'run-123',
+        git: git,
+      );
 
-    await autoAcceptExecutor.pollOnce();
-    await autoAcceptExecutor.drain();
+      await autoAcceptExecutor.pollOnce();
+      await autoAcceptExecutor.drain();
 
-    expect((await tasks.get('task-auto-accept-workflow-error'))!.status, TaskStatus.review);
-  });
+      expect(calls, isEmpty);
+      expect((await tasks.get('task-auto-accept-workflow'))!.status, TaskStatus.review);
+    });
+  }
 
-  test('skips auto-accept for workflow git tasks so workflow promotion owns publish', () async {
+  test('auto-accept review mode takes the accept path only for a worktree no workflow owns', () async {
     final calls = <String>[];
-    final autoAcceptExecutor = buildWorkflowCapacityExecutor(
+    final reviewingExecutor = buildWorkflowCapacityExecutor(
+      worktreeManager: CapturingWorktreeManager(),
+      acceptOnCompletion: false,
       onAutoAccept: (taskId) async {
-        calls.add(taskId);
+        calls.add('$taskId ${(await tasks.get(taskId))!.status.name}');
       },
     );
-    addTearDown(autoAcceptExecutor.stop);
+    addTearDown(reviewingExecutor.stop);
 
     worker.responseText = 'Done.';
+    for (final (id, config) in [
+      ('worktree', const {'reviewMode': 'auto-accept', 'needsWorktree': true}),
+      ('no-worktree', const {'reviewMode': 'auto-accept'}),
+      ('worktree-only', const {'reviewMode': 'worktree-only', 'needsWorktree': true}),
+      ('default', const <String, dynamic>{}),
+    ]) {
+      await tasks.create(id: id, title: id, description: 'Complete $id.', autoStart: true, configJson: config);
+    }
     await tasks.create(
-      id: 'task-auto-accept-workflow-git',
-      title: 'Workflow git task',
-      description: 'Workflow-owned git tasks should stay in review for promotion.',
-      configJson: const {'needsWorktree': true},
+      id: 'workflow-child',
+      title: 'Workflow child',
+      description: 'A workflow step task.',
       autoStart: true,
-      agentExecutionId: 'ae-task-auto-accept-workflow-git',
-      workflowRunId: 'run-123',
+      agentExecutionId: 'ae-workflow-child',
+      workflowRunId: 'run-7',
+      configJson: const {'reviewMode': 'auto-accept', 'needsWorktree': true},
     );
-    await seedWorkflowExecution(
-      'task-auto-accept-workflow-git',
-      agentExecutionId: 'ae-task-auto-accept-workflow-git',
-      workflowRunId: 'run-123',
-      git: const {'worktree': 'per-map-item', 'promotion': 'merge'},
+    await seedWorkflowExecution('workflow-child', agentExecutionId: 'ae-workflow-child', workflowRunId: 'run-7');
+
+    for (var round = 0; round < 5; round++) {
+      await reviewingExecutor.pollOnce();
+      await reviewingExecutor.drain();
+    }
+
+    expect(calls, ['worktree review']);
+    expect(
+      {for (final task in await tasks.list()) task.id: task.status},
+      {
+        'worktree': TaskStatus.review,
+        'no-worktree': TaskStatus.accepted,
+        'worktree-only': TaskStatus.review,
+        'default': TaskStatus.review,
+        'workflow-child': TaskStatus.accepted,
+      },
     );
-
-    await autoAcceptExecutor.pollOnce();
-    await autoAcceptExecutor.drain();
-
-    expect(calls, isEmpty);
-    expect((await tasks.get('task-auto-accept-workflow-git'))!.status, TaskStatus.review);
   });
 
   test('fails completed tasks that exceed token budget and preserves artifacts', () async {

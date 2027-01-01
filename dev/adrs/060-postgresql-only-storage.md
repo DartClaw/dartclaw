@@ -2,7 +2,7 @@
 
 ## Status
 
-Amended 2026-12-18 by [ADR-073](073-server-storage-and-recovery.md) for 0.32. Its server storage
+Amended 2026-12-18 by [ADR-073](073-server-storage-and-recovery.md) for 0.33. Its server storage
 boundaries replace the affected parts of decision 4 below. Decision 7 still governs standalone workflows.
 
 Accepted – 2026-09-20, for implementation in 0.27. The owner approved PostgreSQL-only storage, native local setup,

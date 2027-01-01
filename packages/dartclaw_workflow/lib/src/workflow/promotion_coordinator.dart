@@ -4,6 +4,8 @@ import 'package:dartclaw_core/dartclaw_core.dart' show EventBus, MapIterationCom
 
 import 'workflow_definition.dart' show WorkflowStep;
 import 'workflow_run.dart' show WorkflowRun;
+import 'workflow_run_repository.dart';
+import 'workflow_git_effects.dart';
 
 import 'map_step_context.dart';
 import 'workflow_failure.dart';
@@ -133,6 +135,9 @@ Future<T> runPromotionSpan<T>({
 ///
 /// Does NOT mutate [mapCtx] or call [persistProgress] — callers handle outcomes.
 Future<PromotionOutcome> callPromote({
+  WorkflowRunRepository? repository,
+  WorkflowRun? run,
+  String? slot,
   required Future<WorkflowGitPromotionResult> Function({
     required String runId,
     required String projectId,
@@ -152,7 +157,7 @@ Future<PromotionOutcome> callPromote({
   required String conflictDetails,
   required bool mergeResolveEnabled,
 }) async {
-  final result = await promote(
+  Future<WorkflowGitPromotionResult> send() => promote(
     runId: runId,
     projectId: projectId,
     branch: branch,
@@ -160,6 +165,9 @@ Future<PromotionOutcome> callPromote({
     strategy: strategy,
     storyId: storyId,
   );
+  final result = repository == null
+      ? await send()
+      : await repository.promoteGit(run!, slot!, projectId, branch, integrationBranch, strategy, send);
   return switch (result) {
     WorkflowGitPromotionSuccess(:final commitSha) => PromotionSuccess(commitSha),
     final WorkflowGitPromotionHeld hold => PromotionHeld(hold),

@@ -47,17 +47,6 @@ class TurnTraceSummary {
     'traceCount': traceCount,
   };
 
-  /// Reconstructs a [TurnTraceSummary] from its JSON representation.
-  factory fromJson(Map<String, dynamic> json) => TurnTraceSummary(
-    totalInputTokens: json['totalInputTokens'] as int? ?? 0,
-    totalOutputTokens: json['totalOutputTokens'] as int? ?? 0,
-    totalCacheReadTokens: json['totalCacheReadTokens'] as int? ?? 0,
-    totalCacheWriteTokens: json['totalCacheWriteTokens'] as int? ?? 0,
-    totalDurationMs: json['totalDurationMs'] as int? ?? 0,
-    totalToolCalls: json['totalToolCalls'] as int? ?? 0,
-    traceCount: json['traceCount'] as int? ?? 0,
-  );
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

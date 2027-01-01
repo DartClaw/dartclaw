@@ -53,10 +53,12 @@ class WorkflowListCommand extends CliCommand {
   @override
   Future<void> run() async {
     final globalConfigPath = globalOptionString(globalResults, 'config');
-    final configPath = (standaloneOnly || argResults!['standalone'] as bool)
-        ? resolveStandaloneWorkflowConfigPath(configPath: globalConfigPath)
-        : resolveCliConfigPath(configPath: globalConfigPath);
-    final config = injectedConfig ?? loadCliConfig(configPath: configPath);
+    final config =
+        injectedConfig ??
+        loadWorkflowCliConfig(
+          standaloneOnly: standaloneOnly || argResults!['standalone'] as bool,
+          configPath: globalConfigPath,
+        );
     final registry = await buildWorkflowRegistry(
       config,
       stderrLine: stderrLine,

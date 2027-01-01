@@ -5,6 +5,9 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import '../audit/audit_log_reader.dart';
+import '../scheduling/schedule_service.dart';
+import '../templates/helpers.dart' show formatByteSize;
 import '../task/task_service.dart';
 import '../conversation/inbox_service.dart';
 
@@ -17,7 +20,7 @@ class MaintenanceAction {
   /// 'archive' or 'delete'.
   final String actionType;
 
-  /// 'stale', 'count_cap', 'cron_retention', 'disk_budget', or 'artifact_retention'.
+  /// 'stale', 'count_cap', 'cron_retention', or 'artifact_retention'.
   final String reason;
 
   /// True if the action was applied (enforce mode), false if only planned (warn mode).
@@ -31,11 +34,10 @@ class MaintenanceReport {
   final MaintenanceMode mode;
   final int sessionsArchived;
   final int sessionsDeleted;
-  final int diskReclaimedBytes;
   final int artifactsDeleted;
   final int artifactDiskReclaimedBytes;
   final int totalSessions;
-  final int totalDiskBytes;
+  final List<String> inventory;
   final List<String> warnings;
   final List<MaintenanceAction> actions;
 
@@ -43,11 +45,10 @@ class MaintenanceReport {
     required this.mode,
     this.sessionsArchived = 0,
     this.sessionsDeleted = 0,
-    this.diskReclaimedBytes = 0,
     this.artifactsDeleted = 0,
     this.artifactDiskReclaimedBytes = 0,
     this.totalSessions = 0,
-    this.totalDiskBytes = 0,
+    this.inventory = const [],
     this.warnings = const [],
     this.actions = const [],
   });
@@ -56,18 +57,17 @@ class MaintenanceReport {
   new empty(this.mode)
     : sessionsArchived = 0,
       sessionsDeleted = 0,
-      diskReclaimedBytes = 0,
       artifactsDeleted = 0,
       artifactDiskReclaimedBytes = 0,
       totalSessions = 0,
-      totalDiskBytes = 0,
+      inventory = const [],
       warnings = const [],
       actions = const [];
 }
 
 /// Executes the session maintenance pipeline.
 ///
-/// Pipeline order: prune stale -> count cap -> cron retention -> disk budget ->
+/// Pipeline order: prune stale -> count cap -> cron retention ->
 /// artifact retention. Protected sessions (main, active turn, active channel,
 /// active cron) are never pruned.
 class SessionMaintenanceService {
@@ -75,8 +75,13 @@ class SessionMaintenanceService {
   final SessionMaintenanceConfig config;
   final Set<String> activeChannelKeys;
   final Set<String> activeJobIds;
+  final ScheduleService? scheduler;
+  final ScheduleFires? fires;
+  Set<String> _openKeys = {};
+  Set<String> _busy = {};
   final bool Function(String sessionId)? isSessionActive;
-  final String sessionsDir;
+
+  final DatabaseBackend? backend;
   final TaskService? taskService;
   final int artifactRetentionDays;
   final String? dataDir;
@@ -87,8 +92,10 @@ class SessionMaintenanceService {
     required this.config,
     required this.activeChannelKeys,
     required this.activeJobIds,
+    this.scheduler,
+    this.fires,
     this.isSessionActive,
-    required this.sessionsDir,
+    this.backend,
     this.taskService,
     this.artifactRetentionDays = 0,
     this.dataDir,
@@ -98,13 +105,21 @@ class SessionMaintenanceService {
   /// Runs the full maintenance pipeline.
   ///
   /// [modeOverride] allows CLI to force warn/enforce regardless of config.
-  Future<MaintenanceReport> run({MaintenanceMode? modeOverride}) async {
+  Future<MaintenanceReport> run({MaintenanceMode? modeOverride}) {
+    if (backend case PostgresBackend(writer: final owner?)) {
+      return owner.admit(() => _maintain(modeOverride));
+    }
+    return _maintain(modeOverride);
+  }
+
+  Future<MaintenanceReport> _maintain(MaintenanceMode? modeOverride) async {
+    _openKeys = await (scheduler?.fires ?? fires)?.protectedKeys() ?? {};
+    if (backend case final db?) _busy = (await TurnStateStore.postgres(db).getAll()).keys.toSet();
     final mode = modeOverride ?? config.mode;
     final isEnforce = mode == MaintenanceMode.enforce;
 
     var archived = 0;
     var deleted = 0;
-    var diskReclaimed = 0;
     var artifactsDeleted = 0;
     var artifactDiskReclaimed = 0;
     final warnings = <String>[];
@@ -130,14 +145,7 @@ class SessionMaintenanceService {
     warnings.addAll(cronResult.warnings);
     actions.addAll(cronResult.actions);
 
-    // Stage 4: Disk budget
-    final diskResult = await _enforceDiskBudget(isEnforce, actions);
-    deleted += diskResult.deleted;
-    diskReclaimed += diskResult.reclaimedBytes;
-    warnings.addAll(diskResult.warnings);
-    actions.addAll(diskResult.actions);
-
-    // Stage 5: Artifact retention
+    // Stage 4: Artifact retention
     final artifactResult = await _cleanTaskArtifacts(isEnforce);
     artifactsDeleted += artifactResult.deletedArtifacts;
     artifactDiskReclaimed += artifactResult.reclaimedBytes;
@@ -146,32 +154,127 @@ class SessionMaintenanceService {
 
     // Final counts
     final allSessions = await sessions.listSessions(types: SessionType.values);
-    final totalDisk = _calculateDiskUsage(sessionsDir);
 
+    final stores = <String>[
+      'Sessions: archived=$archived, expired=$deleted, retained archives=${allSessions.where((s) => s.type == SessionType.archive).length}',
+      'Task artifacts: removed=${actions.where((a) => a.reason == 'artifact_retention' && a.applied).length} metadata rows=$artifactsDeleted; ${isEnforce ? 'unlinked' : 'planned'}=${formatByteSize(artifactDiskReclaimed)}',
+    ];
+    if (backend case final db?) {
+      await _inventory(db, isEnforce, stores, warnings);
+    }
     return MaintenanceReport(
+      inventory: stores,
       mode: mode,
       sessionsArchived: archived,
       sessionsDeleted: deleted,
-      diskReclaimedBytes: diskReclaimed,
       artifactsDeleted: artifactsDeleted,
       artifactDiskReclaimedBytes: artifactDiskReclaimed,
       totalSessions: allSessions.length,
-      totalDiskBytes: totalDisk,
       warnings: warnings,
       actions: actions,
     );
   }
 
+  Future<void> _inventory(DatabaseBackend db, bool enforce, List<String> stores, List<String> warnings) async {
+    final sizes = {
+      for (final row in await db.query("""SELECT relname,pg_total_relation_size(oid) AS bytes
+        FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r'"""))
+        row['relname'] as String: row['bytes'] as int,
+    };
+    String footprint(List<String> tables) {
+      if (!tables.every(sizes.containsKey)) {
+        warnings.add('PostgreSQL: incomplete size inventory');
+        return 'unavailable';
+      }
+      return formatByteSize(tables.fold<int>(0, (n, t) => n + sizes[t]!));
+    }
+
+    final payloads = await EvidenceStore(db).retentionCounts();
+    stores.addAll([
+      'PostgreSQL: ${footprint(sizes.keys.toList())} allocated (tables and indexes including reusable pages)',
+      'Originals: ${footprint(['sessions', 'messages', 'conversation_work', 'conversation_records', 'conversation_artifacts', 'conversation_findings'])} retained including archives',
+      'Evidence: ${footprint(['evidence_records'])} retained, withdrawn bodies=${payloads.withdrawn}, purged=${payloads.purged}',
+      'Lexical: ${footprint(['conversation_chunks', 'memory_chunks', 'evidence_chunks'])} derived',
+      if (sizes.containsKey('conversation_vectors'))
+        'Vectors: ${footprint(['conversation_vectors', 'memory_vectors', 'evidence_vectors'])} derived'
+      else
+        'Vectors: disabled',
+      'SQL history: ${footprint(['task_events', 'workflow_runs', 'turns', 'review_feedback'])} retained; Usage: ${footprint(['usage_events'])} retained',
+      'Protected approvals: ${(await db.query("SELECT count(*) AS n FROM review_operations WHERE status='pending'")).single['n']} pending',
+      'Workspace, published decisions, external sources: independently retained, verify separately',
+      'Backups, snapshots and WAL: external, confirm expiry separately',
+    ]);
+    if (dataDir == null) return;
+    final root = Directory(dataDir!);
+    try {
+      final audit = await AuditLogReader(dataDir: root.path).partitions();
+      var bytes = 0;
+      for (final file in audit) {
+        bytes += await file.length();
+      }
+      stores.add('Audit: ${audit.length} partitions, ${formatByteSize(bytes)}, scheduled age policy');
+    } on FileSystemException {
+      warnings.add('Audit: unavailable');
+    }
+    final volume = PostgresInstallation(root).attachments;
+    final installation = (await db.query('SELECT installation_id FROM dartclaw_schema')).single['installation_id'];
+    if (await FileSystemEntity.type(volume.path, followLinks: false) != FileSystemEntityType.directory ||
+        await PostgresInstallation(volume).readIdentity() != installation ||
+        !Platform.isWindows && (await volume.stat()).mode & 0x1ff != 0x1c0) {
+      warnings.add('Attachments: unavailable, removal incomplete');
+      return;
+    }
+    var remaining = 0, protected = 0, pending = 0, removed = 0;
+    try {
+      final files = await db.query("SELECT id,stage FROM attachment_files WHERE stage<>'removed'");
+      final owner = enforce && db is PostgresBackend ? PostgresAttachments(db) : null;
+      var planned = 0;
+      for (final row in files) {
+        final id = row['id'] as String;
+        final stage = row['stage'];
+        if (stage == 'retired') planned++;
+        if (stage == 'retired' && owner != null) {
+          try {
+            if (await owner.collect(id)) {
+              removed++;
+              continue;
+            }
+          } on FileSystemException {
+            /* The owner keeps the dispatched operation pending. */
+          } on StateError {
+            /* An unverifiable copy stays held. */
+          }
+        }
+        if (stage == 'ready') {
+          protected++;
+        } else if (stage != 'retired' || enforce) {
+          pending++;
+        }
+      }
+      final marker = PostgresInstallation(volume).marker.path;
+      await for (final file in volume.list(followLinks: false)) {
+        if (file is File && file.path != marker) remaining += await file.length();
+      }
+      stores.add(
+        'Attachments: ${formatByteSize(remaining)} remaining, eligible=$planned, protected=$protected, pending=$pending, removed=$removed',
+      );
+      if (pending > 0) warnings.add('Attachment removal incomplete. Inspect unresolved operations before retry.');
+    } on FileSystemException {
+      warnings.add('Attachments: unavailable, removal incomplete');
+    }
+  }
+
   bool _isProtected(Session s) {
-    if (isSessionActive?.call(s.id) ?? false) return true;
+    if (_busy.contains(s.id) || (isSessionActive?.call(s.id) ?? false)) return true;
     if (s.type == SessionType.main) return true;
     if (s.type == SessionType.channel) {
       return s.channelKey != null && activeChannelKeys.contains(s.channelKey);
     }
+    if (_openKeys.contains(s.channelKey)) return true;
     if (s.type == SessionType.cron) {
       if (s.channelKey == null) return false;
       final jobId = _extractJobId(s.channelKey!);
-      return jobId != null && activeJobIds.contains(jobId);
+      return jobId != null && (scheduler?.activeJobIds ?? activeJobIds).contains(jobId);
     }
     if (s.type == SessionType.task) return true;
     return false;
@@ -200,7 +303,7 @@ class SessionMaintenanceService {
 
     for (final s in allSessions) {
       if (s.type == SessionType.archive || !s.retention.isDurable) continue;
-      if (s.type == SessionType.task) continue;
+      if (s.type == SessionType.task || (s.type == SessionType.cron && config.cronRetentionHours > 0)) continue;
       if (_isProtected(s)) continue;
       if (s.updatedAt.isAfter(cutoff)) continue;
 
@@ -211,7 +314,7 @@ class SessionMaintenanceService {
           archived++;
           applied = true;
         } catch (e) {
-          warnings.add('Failed to archive session ${s.id}: $e');
+          warnings.add('Failed to archive session ${s.id}');
         }
       }
       actions.add(MaintenanceAction(sessionId: s.id, actionType: 'archive', reason: 'stale', applied: applied));
@@ -223,25 +326,8 @@ class SessionMaintenanceService {
   Future<List<Session>> _sessionView(bool isEnforce, List<MaintenanceAction> previous) async {
     final stored = await sessions.listSessions(types: SessionType.values);
     if (isEnforce || previous.isEmpty) return stored;
-    final start = DateTime.now();
-    final planned = {
-      for (final (order, action) in previous.indexed) action.sessionId: (type: action.actionType, order: order),
-    };
-    final preview = <Session>[];
-    for (final session in stored) {
-      final action = planned[session.id];
-      if (action == null) {
-        preview.add(session);
-      } else if (action.type == 'archive') {
-        preview.add(
-          session.copyWith(
-            type: SessionType.archive,
-            updatedAt: start.add(Duration(microseconds: action.order)),
-          ),
-        );
-      }
-    }
-    return preview;
+    final archived = previous.map((action) => action.sessionId).toSet();
+    return stored.where((s) => !archived.contains(s.id)).toList();
   }
 
   Future<_StageResult> _enforceCountCap(bool isEnforce, List<MaintenanceAction> previous) async {
@@ -249,7 +335,13 @@ class SessionMaintenanceService {
 
     final allSessions = await _sessionView(isEnforce, previous);
     final activeSessions = allSessions
-        .where((s) => s.type != SessionType.archive && s.retention.isDurable && !_isProtected(s))
+        .where(
+          (s) =>
+              s.type != SessionType.archive &&
+              (s.type != SessionType.cron || config.cronRetentionHours == 0) &&
+              s.retention.isDurable &&
+              !_isProtected(s),
+        )
         .toList();
 
     if (activeSessions.length <= config.maxSessions) return _StageResult.empty();
@@ -271,7 +363,7 @@ class SessionMaintenanceService {
           archived++;
           applied = true;
         } catch (e) {
-          warnings.add('Failed to archive session ${s.id}: $e');
+          warnings.add('Failed to archive session ${s.id}');
         }
       }
       actions.add(MaintenanceAction(sessionId: s.id, actionType: 'archive', reason: 'count_cap', applied: applied));
@@ -292,85 +384,19 @@ class SessionMaintenanceService {
     for (final s in cronSessions) {
       if (s.updatedAt.isAfter(cutoff) || _isProtected(s)) continue;
 
-      // Check if orphaned (job no longer configured) or fresh-session job
-      final jobId = s.channelKey != null ? _extractJobId(s.channelKey!) : null;
-      final isOrphaned = jobId == null || !activeJobIds.contains(jobId);
-      if (!isOrphaned) continue;
-
       var applied = false;
       if (isEnforce) {
         try {
-          // Change type to user first to bypass protectedTypes guard
-          await sessions.updateSessionType(s.id, SessionType.user);
-          await sessions.deleteSession(s.id);
-          deleted++;
-          applied = true;
+          applied = await sessions.expireCron(s, protect: _isProtected) > 0;
+          if (applied) deleted++;
         } catch (e) {
-          warnings.add('Failed to delete cron session ${s.id}: $e');
+          warnings.add('Failed to delete cron session ${s.id}');
         }
       }
       actions.add(MaintenanceAction(sessionId: s.id, actionType: 'delete', reason: 'cron_retention', applied: applied));
     }
 
     return _StageResult(deleted: deleted, warnings: warnings, actions: actions);
-  }
-
-  Future<_DiskResult> _enforceDiskBudget(bool isEnforce, List<MaintenanceAction> previous) async {
-    if (config.maxDiskMb == 0) return _DiskResult.empty();
-
-    final budgetBytes = config.maxDiskMb * 1024 * 1024;
-    final threshold = (budgetBytes * 0.8).toInt();
-    var currentUsage = _calculateDiskUsage(sessionsDir);
-    if (!isEnforce) {
-      for (final action in previous.where((action) => action.actionType == 'delete')) {
-        currentUsage -= _calculateDiskUsage(p.join(sessionsDir, action.sessionId));
-      }
-    }
-
-    if (currentUsage <= threshold) return _DiskResult.empty();
-
-    // Get archived sessions sorted oldest first
-    final archivedSessions = (await _sessionView(
-      isEnforce,
-      previous,
-    )).where((session) => session.type == SessionType.archive).toList();
-    archivedSessions.sort((a, b) => a.updatedAt.compareTo(b.updatedAt));
-
-    final actions = <MaintenanceAction>[];
-    final warnings = <String>[];
-    var deleted = 0;
-    var reclaimedBytes = 0;
-
-    for (final s in archivedSessions) {
-      if (currentUsage <= threshold) break;
-      if (_isProtected(s)) continue;
-
-      final sessionDir = Directory(p.join(sessionsDir, s.id));
-      final sessionSize = _calculateDiskUsage(sessionDir.path);
-
-      var applied = false;
-      if (isEnforce) {
-        try {
-          await sessions.deleteSession(s.id);
-          currentUsage -= sessionSize;
-          reclaimedBytes += sessionSize;
-          deleted++;
-          applied = true;
-        } catch (e) {
-          warnings.add('Failed to delete archived session ${s.id}: $e');
-        }
-      } else {
-        currentUsage -= sessionSize;
-        reclaimedBytes += sessionSize;
-      }
-      actions.add(MaintenanceAction(sessionId: s.id, actionType: 'delete', reason: 'disk_budget', applied: applied));
-    }
-
-    if (currentUsage > threshold) {
-      warnings.add('Still over disk budget after deleting all archived sessions');
-    }
-
-    return _DiskResult(deleted: deleted, reclaimedBytes: reclaimedBytes, warnings: warnings, actions: actions);
   }
 
   Future<_ArtifactResult> _cleanTaskArtifacts(bool isEnforce) async {
@@ -381,48 +407,74 @@ class SessionMaintenanceService {
     }
 
     final cutoff = DateTime.now().subtract(Duration(days: artifactRetentionDays));
-    final allTasks = await tasks.list();
     final warnings = <String>[];
     final actions = <MaintenanceAction>[];
     var deletedArtifacts = 0;
     var reclaimedBytes = 0;
-
-    for (final task in allTasks) {
-      if (!task.status.terminal) continue;
-      final completedAt = task.completedAt;
-      if (completedAt == null || !completedAt.isBefore(cutoff)) continue;
-
-      final artifactsDir = Directory(p.join(dataDir!, 'tasks', task.id, 'artifacts'));
-      final artifactBytes = _calculateDiskUsage(artifactsDir.path);
-
+    final retired = await tasks.effects?.retiredArtifacts(cutoff) ?? {};
+    bool eligible(Task t) =>
+        t.status.terminal && t.status != TaskStatus.failed && t.completedAt?.isBefore(cutoff) == true;
+    final candidates = {
+      for (final item in await tasks.summaries())
+        if (eligible(item)) item.id: item,
+    };
+    final targets = {...retired.keys, ...candidates.keys};
+    final root = Directory(dataDir!);
+    for (final id in targets) {
       try {
-        final artifacts = await tasks.listArtifacts(task.id);
-        if (artifacts.isEmpty && !artifactsDir.existsSync()) continue;
-
-        if (isEnforce) {
-          var deletedForTask = 0;
-          for (final artifact in artifacts) {
-            await tasks.deleteArtifact(artifact.id);
-            deletedForTask++;
+        if (id == '.' || id == '..' || id.isEmpty || p.basename(id) != id || id.contains(r'\')) {
+          throw StateError('Unsafe task path');
+        }
+        if (candidates[id] case final task?) {
+          if (retired.containsKey(id)) continue;
+          await tasks.requireArtifactRelease(task);
+        }
+        final directory = Directory(p.join(dataDir!, 'tasks', id, 'artifacts'));
+        final artifacts = await tasks.listArtifacts(id);
+        final kind = await FileSystemEntity.type(directory.path, followLinks: false);
+        if (kind == FileSystemEntityType.notFound && artifacts.isEmpty) {
+          if (isEnforce && retired[id] != null) await tasks.effects!.finishRetirement(retired[id]!);
+          continue;
+        }
+        var bytes = 0;
+        final expectedPath = p.join(root.resolveSymbolicLinksSync(), 'tasks', id, 'artifacts');
+        void verifyDirectory() {
+          if (directory.resolveSymbolicLinksSync() != expectedPath) {
+            throw StateError('Outside managed directory');
           }
-
-          if (artifactsDir.existsSync()) {
-            await artifactsDir.delete(recursive: true);
-          }
-
-          deletedArtifacts += deletedForTask;
-          reclaimedBytes += artifactBytes;
-        } else {
-          reclaimedBytes += artifactBytes;
         }
 
+        if (kind != FileSystemEntityType.notFound) {
+          if (kind != FileSystemEntityType.directory) throw StateError('Unsafe directory');
+          verifyDirectory();
+          for (final item in directory.listSync(recursive: true, followLinks: false)) {
+            if (item is File) bytes += item.lengthSync();
+          }
+        }
+        if (isEnforce) {
+          for (final item in artifacts) {
+            await tasks.deleteArtifact(item.id);
+          }
+          if (kind == FileSystemEntityType.directory) {
+            PostgresInterlock.current?.checkAdmission();
+            // Metadata removal awaited SQL. A parent may now redirect to an independent copy.
+            verifyDirectory();
+            directory.deleteSync(recursive: true);
+            reclaimedBytes += bytes;
+          }
+          if (retired[id] case final receipt?) await tasks.effects!.finishRetirement(receipt);
+          deletedArtifacts += artifacts.length;
+        } else {
+          reclaimedBytes += bytes;
+        }
         actions.add(
-          MaintenanceAction(sessionId: task.id, actionType: 'delete', reason: 'artifact_retention', applied: isEnforce),
+          MaintenanceAction(sessionId: id, actionType: 'delete', reason: 'artifact_retention', applied: isEnforce),
         );
-      } catch (e) {
-        warnings.add('Failed to clean artifacts for task ${task.id}: $e');
+      } catch (error) {
+        warnings.add('Artifact cleanup incomplete for task $id');
+        _log.fine('Artifact cleanup blocked', error);
         actions.add(
-          MaintenanceAction(sessionId: task.id, actionType: 'delete', reason: 'artifact_retention', applied: false),
+          MaintenanceAction(sessionId: id, actionType: 'delete', reason: 'artifact_retention', applied: false),
         );
       }
     }
@@ -433,23 +485,6 @@ class SessionMaintenanceService {
       warnings: warnings,
       actions: actions,
     );
-  }
-
-  int _calculateDiskUsage(String dirPath) {
-    final dir = Directory(dirPath);
-    if (!dir.existsSync()) return 0;
-
-    var totalBytes = 0;
-    try {
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is File) {
-          totalBytes += entity.statSync().size;
-        }
-      }
-    } catch (e) {
-      _log.fine('Failed to compute dir size for $dirPath: $e');
-    }
-    return totalBytes;
   }
 }
 
@@ -462,17 +497,6 @@ class _StageResult {
   new({this.archived = 0, this.deleted = 0, this.warnings = const [], this.actions = const []});
 
   factory empty() => _StageResult();
-}
-
-class _DiskResult {
-  final int deleted;
-  final int reclaimedBytes;
-  final List<String> warnings;
-  final List<MaintenanceAction> actions;
-
-  new({this.deleted = 0, this.reclaimedBytes = 0, this.warnings = const [], this.actions = const []});
-
-  factory empty() => _DiskResult();
 }
 
 class _ArtifactResult {

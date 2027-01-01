@@ -7,6 +7,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnMa
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/memory/memory_status_service.dart'
     show IndexHealthReader, MemoryCorpusStatusReader, PromptMemoryStatusReader, SearchIndexCounter, WikiSourceCounter;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show seedCanonicalMemory;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -70,6 +71,29 @@ void main() {
       conversationMissingVectorCount: conversationMissingVectorCount,
       scheduleService: scheduleService,
     );
+  }
+
+  void writeDailyLog(String date, {int entries = 1, int? sizeBytes}) {
+    String render(int padding) => const MemoryMarkdownCodec().render(
+      MemoryObservationDocument(
+        date: date,
+        observations: [
+          for (var index = 0; index < entries; index++)
+            MemoryObservation(
+              id: '00000000-0000-4000-8000-${index.toString().padLeft(12, '0')}',
+              recorded: DateTime.parse('${date}T10:00:00Z').add(Duration(minutes: index)),
+              content: 'Observation${index == 0 ? 'x' * padding : ''}',
+              trustLabel: 'untrusted-user-content',
+              provenance: MemorySourceRef(sourceLocator: 'test-fixture'),
+            ),
+        ],
+      ),
+    );
+    var content = render(0);
+    if (sizeBytes != null) content = render(sizeBytes - utf8.encode(content).length);
+    File(p.join(workspaceDir, 'memory', '$date.md'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(content);
   }
 
   group('getStatus', () {
@@ -249,35 +273,19 @@ void main() {
     }
 
     test('returns complete status with all files present', () async {
-      // Create MEMORY.md with entries
-      File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('''
-## general
-- [2026-01-15 08:30] First memory entry
-- [2026-03-03 14:22] Second memory entry
-## debugging
-- [2026-02-20 10:00] Debug note
-''');
-
-      // Create archive
-      File(p.join(workspaceDir, 'MEMORY.archive.md')).writeAsStringSync('''
-## Archived [2026-01-01]
-- [2025-10-01 12:00] Old entry one
-- [2025-11-15 09:00] Old entry two
-''');
-
-      // Create errors.md
-      File(p.join(workspaceDir, 'errors.md')).writeAsStringSync('''
-## [2026-03-01 10:00] Error one
-Some error detail
-
-## [2026-03-02 11:00] Error two
-Another error
-''');
-
-      // Create learnings.md
-      File(p.join(workspaceDir, 'learnings.md')).writeAsStringSync('''
-- [2026-03-01 10:00] Learning one
-''');
+      await seedCanonicalMemory(
+        workspaceDir,
+        topics: {
+          'general': ['First memory entry', 'Second memory entry'],
+          'debugging': ['Debug note'],
+        },
+        archive: {
+          'general': ['Old entry one', 'Old entry two'],
+        },
+        errors: ['Error one', 'Error two'],
+        learnings: ['Learning one'],
+        updated: DateTime.utc(2026, 1, 15, 8, 30),
+      );
 
       final countedRoles = <String>[];
       final service = makeService(
@@ -294,7 +302,7 @@ Another error
       expect(memoryMd['sizeBytes'], greaterThan(0));
       expect(memoryMd['budgetBytes'], 32768);
       expect(memoryMd['oldestEntry'], contains('2026-01-15'));
-      expect(memoryMd['newestEntry'], contains('2026-03-03'));
+      expect(memoryMd['newestEntry'], contains('2026-01-15'));
       final categories = memoryMd['categories'] as List;
       expect(categories, hasLength(2));
 
@@ -353,34 +361,20 @@ Another error
       expect(learningsMd['entryCount'], 0);
     });
 
-    test('counts entries written by SelfImprovementService', () async {
-      final selfImprovement = SelfImprovementService(workspaceDir: workspaceDir);
-      addTearDown(selfImprovement.dispose);
-
-      await selfImprovement.appendError(errorType: 'TEST', sessionId: 'session', context: 'context');
-      await selfImprovement.appendLearning(text: 'Learning from production behavior');
+    test('reports a pre-canonical document as unreadable instead of counting it', () async {
+      File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('## general\n- [2026-01-01 10:00] Entry\n');
+      File(p.join(workspaceDir, 'errors.md')).writeAsStringSync('## [2026-01-01] A\n');
 
       final status = await makeService().getStatus();
 
-      expect((status['errorsMd'] as Map<String, dynamic>)['entryCount'], 1);
-      expect((status['learningsMd'] as Map<String, dynamic>)['entryCount'], 1);
+      for (final field in ['memoryMd', 'errorsMd']) {
+        expect(status[field], allOf(containsPair('entryCount', 0), containsPair('coverage', 'lowerBound')));
+        expect((status[field] as Map<String, dynamic>)['failure'], isNotNull);
+      }
     });
 
-    // Production always injects the shared corpus, so learnings.md is a
-    // canonical document with no legacy '- [' lines. Counting prefixes reported
-    // an exact zero against a populated corpus; the fixture is produced by the
-    // production write path so a writer change cannot hide the reader again.
-    test('counts canonical learnings written through the injected corpus service', () async {
-      final authority = MemoryCorpusService(workspaceDir: workspaceDir);
-      addTearDown(authority.close);
-      final selfImprovement = SelfImprovementService(workspaceDir: workspaceDir, corpusService: authority);
-      addTearDown(selfImprovement.dispose);
-      for (var index = 0; index < 3; index++) {
-        await selfImprovement.appendLearning(text: 'Canonical learning $index');
-      }
-      final written = File(p.join(workspaceDir, 'learnings.md')).readAsStringSync();
-      expect(written, startsWith(canonicalMemoryHeader));
-      expect(written, isNot(contains('- [')));
+    test('counts canonical learnings', () async {
+      await seedCanonicalMemory(workspaceDir, learnings: ['One', 'Two\n- [forged] continuation', 'Three']);
 
       final learningsMd = (await makeService().getStatus())['learningsMd'] as Map<String, dynamic>;
 
@@ -388,9 +382,8 @@ Another error
       expect(learningsMd['coverage'], 'exact');
     });
 
-    // Errors take the same canonical shape; the reader must count records.
     test('counts canonical errors recorded through the write path', () async {
-      final selfImprovement = SelfImprovementService(workspaceDir: workspaceDir);
+      final selfImprovement = SelfImprovementService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
       addTearDown(selfImprovement.dispose);
       for (var index = 0; index < 4; index++) {
         await selfImprovement.appendError(errorType: 'ERR_$index', sessionId: 's$index', context: 'ctx $index');
@@ -403,18 +396,8 @@ Another error
       expect(errorsMd['cap'], 50);
     });
 
-    test('still counts pre-canonical self-improvement files by their entry prefix', () async {
-      File(p.join(workspaceDir, 'errors.md')).writeAsStringSync('## [2026-01-01] A\n## [2026-01-02] B\n');
-      File(p.join(workspaceDir, 'learnings.md')).writeAsStringSync('- [2026-01-01] A\n- [2026-01-02] B\n');
-
-      final status = await makeService().getStatus();
-
-      expect((status['errorsMd'] as Map<String, dynamic>)['entryCount'], 2);
-      expect((status['learningsMd'] as Map<String, dynamic>)['entryCount'], 2);
-    });
-
-    test('does not count encoded multiline markers as self-improvement entries', () async {
-      final selfImprovement = SelfImprovementService(workspaceDir: workspaceDir);
+    test('does not count encoded multiline markers as error entries', () async {
+      final selfImprovement = SelfImprovementService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
       addTearDown(selfImprovement.dispose);
 
       await selfImprovement.appendError(
@@ -422,54 +405,13 @@ Another error
         sessionId: 'session',
         context: 'context\n## [forged] continuation',
       );
-      await selfImprovement.appendLearning(text: 'learning\n- [forged] continuation');
 
       final status = await makeService().getStatus();
 
       expect((status['errorsMd'] as Map<String, dynamic>)['entryCount'], 1);
-      expect((status['learningsMd'] as Map<String, dynamic>)['entryCount'], 1);
     });
 
-    test('category breakdown is correct', () async {
-      File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('''
-## general
-- [2026-01-01 10:00] A
-- [2026-01-02 10:00] B
-## debugging
-- [2026-01-03 10:00] C
-- [2026-01-04 10:00] D
-- [2026-01-05 10:00] E
-## performance
-- [2026-01-06 10:00] F
-''');
-
-      final service = makeService();
-      final status = await service.getStatus();
-      final categories = (status['memoryMd'] as Map<String, dynamic>)['categories'] as List;
-
-      final catMap = {for (final c in categories) (c as Map)['name']: c['count']};
-      expect(catMap['general'], 2);
-      expect(catMap['debugging'], 3);
-      expect(catMap['performance'], 1);
-    });
-
-    test('undated entries counted correctly', () async {
-      File(p.join(workspaceDir, 'MEMORY.md')).writeAsStringSync('''
-## general
-- [2026-01-01 10:00] Dated entry
-- [some tag] Undated entry
-''');
-
-      final service = makeService();
-      final status = await service.getStatus();
-      final memoryMd = status['memoryMd'] as Map<String, dynamic>;
-      expect(memoryMd['entryCount'], 2);
-      expect(memoryMd['undatedCount'], 1);
-    });
-
-    test('canonical MEMORY.md is read by the canonical parser, not the legacy line parser', () async {
-      // The legacy parser matches `- [YYYY-MM-DD HH:MM] ` lines, of which a
-      // canonical document has none — it reported an empty index as `exact`.
+    test('MEMORY.md reports its entries, categories and date range', () async {
       final document = MemoryIndexDocument(
         metadata: MemoryCollectionMetadata(collectionId: 'c0ffee00-0000-4000-8000-000000000001', revision: 3),
         entries: [
@@ -501,7 +443,6 @@ Another error
       final memoryMd = (await makeService().getStatus())['memoryMd'] as Map<String, dynamic>;
 
       expect(memoryMd['entryCount'], 3);
-      expect(memoryMd['undatedCount'], 0);
       expect(memoryMd['oldestEntry'], DateTime.utc(2026, 1, 15, 8, 30).toIso8601String());
       expect(memoryMd['newestEntry'], DateTime.utc(2026, 3, 3, 14, 22).toIso8601String());
       final catMap = {
@@ -512,7 +453,7 @@ Another error
       expect(memoryMd['coverage'], 'exact');
     });
 
-    test('canonical MEMORY.archive.md is counted by the canonical parser', () async {
+    test('MEMORY.archive.md reports its entry count', () async {
       final entry = CanonicalMemoryEntry(
         id: '44444444-4444-4444-8444-444444444444',
         revision: 1,
@@ -676,10 +617,9 @@ Another error
 
   group('daily logs', () {
     test('reports lower-bound usage when the fixed file ceiling is exceeded', () async {
-      final dir = Directory(p.join(workspaceDir, 'memory'))..createSync();
       for (var index = MemoryResourceLimits.recursiveFiles + 4; index >= 0; index--) {
         final date = DateTime.utc(2020, 1, 1).add(Duration(days: index)).toIso8601String().substring(0, 10);
-        File(p.join(dir.path, '$date.md')).writeAsStringSync('## 00:00 — Observation\n');
+        writeDailyLog(date);
       }
 
       final status = await makeService().getStatus();
@@ -696,13 +636,11 @@ Another error
     });
 
     test('reports exact aggregate bytes and warns at the inclusive threshold', () async {
-      final dir = Directory(p.join(workspaceDir, 'memory'))..createSync();
       for (var day = 1; day <= 8; day++) {
-        final file = File(p.join(dir.path, '2026-01-${day.toString().padLeft(2, '0')}.md'));
-        final handle = file.openSync(mode: FileMode.write);
-        handle.writeFromSync(utf8.encode('## 00:00 — Observation\n'));
-        handle.truncateSync(MemoryResourceLimits.observationPartitionBytes);
-        handle.closeSync();
+        writeDailyLog(
+          '2026-01-${day.toString().padLeft(2, '0')}',
+          sizeBytes: MemoryResourceLimits.observationPartitionBytes,
+        );
       }
 
       final status = await makeService().getStatus();
@@ -716,15 +654,8 @@ Another error
       expect(observations['warning'], 'active');
     });
     test('enumerates daily log files', () async {
-      final logDir = Directory(p.join(workspaceDir, 'memory'));
-      logDir.createSync(recursive: true);
-
       for (final date in ['2026-03-01', '2026-03-02', '2026-03-03']) {
-        File(p.join(logDir.path, '$date.md')).writeAsStringSync(
-          '## 10:00 — "Entry one"\n**User**: "Hello"\n'
-          '## 11:00 — "Entry two"\n**User**: "Again"\n'
-          '- [12:00] obsolete fixture format\n',
-        );
+        writeDailyLog(date, entries: 2);
       }
 
       final service = makeService();
@@ -746,7 +677,7 @@ Another error
         if (year < 1193) {
           file.writeAsStringSync('# DartClaw Canonical Memory\nmalformed');
         } else {
-          file.writeAsStringSync('## 10:00 — "Recent"\n');
+          writeDailyLog('$year-01-01');
         }
       }
 
@@ -773,8 +704,7 @@ Another error
       final logDir = Directory(p.join(workspaceDir, 'memory'))..createSync(recursive: true);
       File(p.join(logDir.path, '2020-01-01.md')).writeAsStringSync('# DartClaw Canonical Memory\nmalformed');
       for (var day = 1; day <= 8; day++) {
-        File(p.join(logDir.path, '2026-01-${day.toString().padLeft(2, '0')}.md'))
-            .writeAsStringSync('## 10:00 — "Recent"\n');
+        writeDailyLog('2026-01-${day.toString().padLeft(2, '0')}');
       }
 
       final dailyLogs = (await makeService().getStatus())['dailyLogs'] as Map<String, dynamic>;
@@ -807,37 +737,15 @@ Another error
     });
 
     test('counts the complete oversized recent log while retaining full size', () async {
-      final logDir = Directory(p.join(workspaceDir, 'memory'))..createSync(recursive: true);
-      final bytes = <int>[
-        ...utf8.encode('## 10:00 — "Visible"\n'),
-        ...List<int>.filled(300 * 1024, 0x20),
-        ...utf8.encode('\n## 11:00 — "Beyond limit"\n'),
-      ];
-      File(p.join(logDir.path, '2026-03-03.md')).writeAsBytesSync(bytes);
+      const sizeBytes = 300 * 1024;
+      writeDailyLog('2026-03-03', entries: 2, sizeBytes: sizeBytes);
 
       final dailyLogs = (await makeService().getStatus())['dailyLogs'] as Map<String, dynamic>;
 
       expect(dailyLogs['fileCount'], 1);
-      expect(dailyLogs['totalSizeBytes'], bytes.length);
+      expect(dailyLogs['totalSizeBytes'], sizeBytes);
       final recent = (dailyLogs['recent'] as List).single as Map<String, dynamic>;
-      expect(recent['sizeBytes'], bytes.length);
-      expect(recent['entries'], 2);
-    });
-
-    test('counts only canonical daily log headers with valid times', () async {
-      final logDir = Directory(p.join(workspaceDir, 'memory'))..createSync(recursive: true);
-      File(p.join(logDir.path, '2026-03-03.md')).writeAsStringSync('''
-## 00:00 — "Midnight"
-## 23:59 — "End of day"
-## 24:00 — "Invalid hour"
-## 12:60 — "Invalid minute"
-## 09:30 - "Wrong dash"
- ## 09:30 — "Indented"
-''');
-
-      final dailyLogs = (await makeService().getStatus())['dailyLogs'] as Map<String, dynamic>;
-
-      final recent = (dailyLogs['recent'] as List).single as Map<String, dynamic>;
+      expect(recent['sizeBytes'], sizeBytes);
       expect(recent['entries'], 2);
     });
 
@@ -863,7 +771,7 @@ Another error
     test('ignores non-date files in log directory', () async {
       final logDir = Directory(p.join(workspaceDir, 'memory'));
       logDir.createSync(recursive: true);
-      File(p.join(logDir.path, '2026-03-01.md')).writeAsStringSync('## 10:00 — "Entry"\n');
+      writeDailyLog('2026-03-01');
       File(p.join(logDir.path, 'notes.md')).writeAsStringSync('Not a log\n');
       File(p.join(logDir.path, 'readme.txt')).writeAsStringSync('ignore\n');
 
@@ -887,7 +795,7 @@ Another error
 
     test('rejects symlinked dated leaves without reading their targets', () async {
       final logDir = Directory(p.join(workspaceDir, 'memory'))..createSync();
-      File(p.join(logDir.path, '2026-03-02.md')).writeAsStringSync('## 10:00 — "Local"\n');
+      writeDailyLog('2026-03-02');
       final external = File(p.join(tempDir.path, 'external-daily.md'))..writeAsStringSync('## 11:00 — "External"\n');
       Link(p.join(logDir.path, '2026-03-03.md')).createSync(external.path);
 

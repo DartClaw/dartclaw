@@ -106,6 +106,9 @@ class _KnowledgeInboxWorker implements AgentHarness {
   bool get supportsNoWorkTools => false;
 
   @override
+  bool get supportsMaxTurns => false;
+
+  @override
   bool get supportsProviderSessionResume => false;
 
   @override
@@ -236,7 +239,7 @@ void main() {
     messages = MessageService(baseDir: tempDir.path);
 
     memory = await prepareMemoryIndex();
-    memoryFile = MemoryFileService(baseDir: workspaceDir.path);
+    memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir.path));
 
     fetchServer = await _startKnowledgeInboxServer();
 
@@ -291,7 +294,7 @@ void main() {
   tearDown(() async {
     await turns.executions.dispose();
     await messages.dispose();
-    await memoryFile.dispose();
+    await memoryFile.corpusService.close();
     await fetchServer.close(force: true);
     if (workspaceDir.existsSync()) workspaceDir.deleteSync(recursive: true);
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);

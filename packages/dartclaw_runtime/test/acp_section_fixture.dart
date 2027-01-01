@@ -22,12 +22,6 @@ HarnessConfig acpHarnessConfig(Map<String, AcpAgentConfig> agents) => HarnessCon
 Map<String, dynamic> acpAgentYaml(AcpAgentConfig agent) => {
   'binary': agent.binary,
   if (agent.args.isNotEmpty) 'args': agent.args,
-  'topology': agent.topology.name,
-  'model_provider': ?agent.modelProvider,
-  'verification': ?agent.verification,
-  if (agent.requiresGuardMediation) 'requires_guard_mediation': true,
-  if (agent.requiredBuiltins.isNotEmpty) 'required_builtins': agent.requiredBuiltins,
-  if (agent.containerIsolationRequired) 'container_isolation_required': true,
-  'container_profile': ?agent.containerProfile?.name,
+  if (agent.runsUnguardedOnHost) 'runs_unguarded_on_host': true,
   'credential': ?agent.credential,
 };

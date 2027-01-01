@@ -26,26 +26,3 @@
 <span tl:fragment="evidenceAttribution" class="t-caption text-muted">
   <span tl:text="${provenance}">third-party</span> · <span tl:text="${author}">Author</span>
 </span>
-
-<p tl:fragment="citationStatement" class="attribution-statement" tl:classappend="${stateClass}">
-  <span class="attribution-statement-text" tl:text="${text}">Statement text.</span>
-  <tl:block tl:utext="${attributionHtml}"><!-- attribution --></tl:block>
-</p>
-
-<div tl:fragment="hubItemFixture" class="knowledge-hub-item">
-  <span class="hub-item-icon" aria-hidden="true">#</span>
-  <span class="hub-item-body">
-    <strong tl:text="${title}">Knowledge item</strong>
-    <span tl:text="${summary}">Summary</span>
-    <tl:block tl:utext="${attributionHtml}"><!-- attribution --></tl:block>
-  </span>
-</div>
-
-<div tl:fragment="timelineItemFixture" class="knowledge-timeline-item">
-  <span class="timeline-rail" aria-hidden="true"></span>
-  <span class="timeline-item-body">
-    <span class="timeline-item-meta" tl:text="${meta}">turn 1</span>
-    <span tl:text="${fact}">Fact text</span>
-    <tl:block tl:utext="${attributionHtml}"><!-- attribution --></tl:block>
-  </span>
-</div>

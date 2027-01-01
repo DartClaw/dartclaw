@@ -348,11 +348,7 @@ _ConfiguredServerFixture _buildConfiguredServer(
     ]),
   );
   final healthService = includeHealthService
-      ? HealthService(
-          worker: worker,
-          sessionsDir: p.join(tempDir.path, 'sessions'),
-          tasksDir: p.join(tempDir.path, 'tasks'),
-        )
+      ? HealthService(worker: worker, tasksDir: p.join(tempDir.path, 'tasks'))
       : null;
 
   final server = composeServer(

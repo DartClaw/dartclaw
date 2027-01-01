@@ -2,7 +2,7 @@
 
 How `dartclaw.yaml` becomes an immutable `DartclawConfig`, how a key is described, validated and written back, and how a change reaches a running server: the composed model, the load pipeline, the field registry, persistence, hot reload, the extension seam, credential configuration and the settings form. Per-key defaults and meanings live in the generated reference in [`docs/guide/configuration.md`](../../docs/guide/configuration.md#full-config-reference) and the published `schemas/dartclaw.schema.json`, not here. What the guards, the credential stores and container isolation do with configuration is [Security Architecture](security-architecture.md); the HTTP surface as a whole is [CLI & API Architecture](cli-api-architecture.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -19,7 +19,7 @@ Five ways a value changes. Only the first does not touch the file:
 
 | Path | Trigger | Persisted | Takes effect |
 |------|---------|-----------|--------------|
-| Ephemeral toggle | `POST /api/settings/{heartbeat,git-sync}/toggle`, `POST /api/scheduling/jobs/<name>/toggle` | No | Immediately; `RuntimeConfig` resets on restart |
+| Ephemeral toggle | `POST /api/settings/heartbeat/toggle` | No | Immediately; `RuntimeConfig` resets on restart |
 | `live` field | `PATCH /api/config`, settings form | Yes | Immediately, via `ConfigChangedEvent` (§5) |
 | `reloadable` field | `PATCH /api/config`, settings form, or a file edit plus a reload trigger | Yes | `ConfigNotifier.reload()` notifies `Reconfigurable` services (§6) |
 | `restart` field | Same | Yes | Next start; recorded in `restart.pending` |
@@ -44,7 +44,7 @@ Section classes live beside it in `dartclaw_kernel/lib/src/*_config.dart`, named
 | `logging` | `LoggingConfig` | `reloadable` | `redact_patterns`; `level`, `format`, `file` need a restart |
 | `workspace` | `WorkspaceConfig` | `reloadable` | Git-sync push flag; `git_sync.enabled`/`push_enabled` are `live`, `interval_minutes` needs a restart |
 | `alerts` | `AlertsConfig` | `reloadable` | Targets, routes, cooldown, burst threshold |
-| `agent`, `auth`, `gateway`, `harness`, `memory`, `knowledge`, `search`, `database`, `mcpServers`, `providers`, `credentials`, `tasks`, `scheduling`, `onboarding`, `workflow`, `usage`, `container`, `channels`, `governance`, `features`, `projects` | `<Section>Config` | `restart` | Nothing. A change is persisted and reported through `ConfigNotifier.restartRequiredSections` |
+| `agent`, `auth`, `gateway`, `harness`, `memory`, `knowledge`, `search`, `database`, `mcpServers`, `providers`, `credentials`, `tasks`, `scheduling`, `onboarding`, `workflow`, `container`, `channels`, `governance`, `features`, `projects` | `<Section>Config` | `restart` | Nothing. A change is persisted and reported through `ConfigNotifier.restartRequiredSections` |
 
 The tier column is `ConfigNotifier.sectionTiers`; the reference for each key's own tier is its `_meta.fields` entry or the `(live)`, `(reload)`, `(restart required)` suffix on its schema description.
 
@@ -101,12 +101,12 @@ A fatal load is a startup gate, not a runtime one. `ReloadTriggerService` catche
 |---|---|
 | Registered | A `ConfigMeta.fields` key. It is a leaf unless the registry also declares fields below it, in which case the walk descends |
 | Section | A proper prefix of a registered or tolerated path: descend |
-| Tolerated | Named by a `ToleratedLegacyKey` row (§4) |
-| Extension | Its first segment is a registered extension key: accepted whole |
+| Tolerated | Named by a `ToleratedLegacyKey` row (§4), including a key inside an entry (`projects.*.remoteUrl`) |
+| Extension | Its first segment is a registered extension key: accepted whole unless the registry describes fields below it, as it does for the built-in `github` |
 
 Everything else is collected and the load throws once, naming each path with `unknownConfigFieldMessage`, the same helper `ConfigValidator` uses, so the parser and the config API refuse an unknown path in the same words.
 
-**Rejection breadth equals the registry's declared breadth.** The walk stops at a list value, at an extension section, and at a registered path with nothing registered below it, including one that declares an entry shape. A shape says what an entry *may* contain; the owning parser decides what it may not, and several keep an open per-entry map on purpose (`ProviderEntry.options` absorbs every `providers.<id>` key the parser does not name, and `dartclaw init` writes two of them). So `providers.claude.typo` loads, but `channels.google_chat.typoo` does not, because `channels` is a registered container with described children: under an entry-shaped container a described child is walked and any other child is accepted whole as an operator-named entry (`channels.foo` and `projects.<name>.anything` load). Registering a container to describe it must never retire the sweep over the children the registry describes. [TD-134](../TECH-DEBT-BACKLOG.md) carries the open decision on descending further.
+**A named entry is judged like a section.** At a registered map or list with an entry shape, the walk checks each entry through `ConfigEntryShape.undeclaredKeys`, and `mcp_servers.docs.allow_tolls` or `scheduling.jobs[0].promt` is refused with its full path. A shape is closed unless it declares itself open, so a parser that reads a new entry key must declare it in the same change. `providers` is the only open `ObjectEntry`, because `ProviderEntry.options` hands keys DartClaw does not name to the provider adapter. The walk stops at a free-keyed map (`env`, `alerts.routes`), an opaque value (`output_schema`) and an unregistered `channels.<name>`. Under a container that also has registered children, such as `projects`, a registered child is judged by its own field and any other child as an entry.
 
 ### Section parsing
 
@@ -137,9 +137,9 @@ Parsing runs through `DartclawConfig.parseWithLoadWarnings`, the one generic sea
 
 `mutability` is read in-process as an enum; nothing parses a tier back out of emitted JSON or a description string.
 
-**Registration is description, not permission.** A key the API must not set registers `readonly` instead of being left out: credential material (`credentials`, `search.providers`, `search.embedding.credential`, `gateway.token`, `database.url`, `database.credential`), gateway auth mode, guard enforcement and its rule extensions (the guard-editor endpoints own those writes), Google Chat service account and audience, placement (`container.enabled`, `tasks.execution`) and host-filesystem reach (`projects.allowApiLocalPath`, `projects.localPathAllowlist`). A container holding a read-only field is itself `readonly` (`credentials`, `channels`), because an object-valued field is written wholesale and a settable container would carry the read-only child past its own refusal. `config_meta_test.dart` pins the set.
+**Registration is description, not permission.** A key the API must not set registers `readonly` instead of being left out: credential material (`credentials`, `search.providers`, `search.embedding.credential`, `gateway.token`, `database.url`, `database.credential`), gateway auth mode, guard enforcement and its rule extensions (the guard-editor endpoints own those writes), Google Chat service account and audience, placement (`container.enabled`, `tasks.execution`) and host-filesystem reach (`projects.allowApiLocalPath`, `projects.localPathAllowlist`). A container holding a read-only field is itself `readonly` (`credentials`, `channels`), because an entry is written whole and a settable container would carry the read-only child past its own refusal. `config_meta_test.dart` pins the set.
 
-**Exact path wins.** A key resolves to an exact registration, else to the entry shape of its nearest registered ancestor (longest match first). That is how `projects` is an `objectMap` and also carries scalar siblings. An entry shape resolves a descendant only when it *names* it. This is the coverage rule the registry tests apply, not the load-sweep rule in §3; the two differ on purpose, since coverage must catch a partly registered section while acceptance must not refuse a key the owning parser takes.
+**Exact path wins.** A key resolves to an exact registration, else to the entry shape of its nearest registered ancestor (longest match first). That is how `projects` is an `objectMap` and also carries scalar siblings. An entry shape resolves a descendant only when it *names* it. The registry's coverage tests, the load sweep and the write validator all follow this rule.
 
 ### Entry shapes
 
@@ -147,13 +147,13 @@ A list or map of operator-named entries declares what one entry may contain. The
 
 | Shape | Meaning | Example |
 |-------|---------|---------|
-| `ObjectEntry` | A map of named fields (`EntryFieldMeta`), keyed by path relative to the entry, with `requiredFields` | `mcp_servers`, `providers`, `github.triggers`, `alerts.targets` |
+| `ObjectEntry` | A map of named fields (`EntryFieldMeta`), keyed by path relative to the entry, with `requiredFields`. Closed unless `isOpen: true` | `mcp_servers`, `providers`, `github.triggers`, `alerts.targets` |
 | `ValueEntry` | One entry is a single value | `alerts.routes` |
-| `OpaqueEntry` | Keys defined elsewhere, with a stated `reason` | `channels` |
+| `OpaqueEntry` | Keys defined elsewhere, with a stated `reason`. Always open | `channels` |
 
 `EntryFieldMeta` has the field properties minus `mutability` and `jsonKey` (the container's govern) and adds `minLength` and `pattern`, which only the schema emits.
 
-`ConfigValidator` enforces declared entry shapes on the write path: it descends into every `objectMap`/`objectList` value and judges each entry's *declared* keys, and `requiredFields`, through the same `FieldConstraints` evaluator. A per-entry key that decides placement or posture (`agent.agents.<id>.execution`, `providers.<id>.approval`) is therefore refused at write time instead of at the next boot. Undeclared keys inside an entry are accepted, deliberately. A section `PATCH` still replaces the whole YAML node, so writing `providers` deletes every entry it omits (TD-134).
+`ConfigValidator` enforces declared entry shapes on the write path: it descends into every `objectMap`/`objectList` value and judges each entry's declared keys, and `requiredFields`, through the same `FieldConstraints` evaluator. A per-entry key that decides placement or posture (`agent.agents.<id>.execution`, `providers.<id>.approval`) is therefore refused at write time instead of at the next boot. An undeclared key is refused through `undeclaredKeys`, the check the load sweep uses. `null` for an entry of a map means delete it, and a child with its own registration (`projects.localPathAllowlist`) keeps its own tier and constraints. Job writes do not pass through `ConfigValidator`, so `ScheduleMutationService` asks the `scheduling.jobs` shape before it writes; otherwise one misspelt key would stop the next start.
 
 ### FieldConstraints and ConfigValidator
 
@@ -175,7 +175,7 @@ A declared bound is the source a parse site derives its check *from*; it never r
 
 ### Tolerated legacy keys
 
-`ConfigMeta.toleratedLegacyKeys` holds paths the loader still accepts with a warning and never exposes as fields; it is what keeps the §3 sweep from being a regression. A `ToleratedLegacyKey` row has `path`, `match` (`exact` tolerates the path alone; `subtree` tolerates everything below it), operator-facing `replacement` text, and `announcedBySweep` (`false` where a parse site already emits its own advisory). A row carries no type or bound: it is not a second schema.
+`ConfigMeta.toleratedLegacyKeys` holds paths the loader still accepts with a warning and never exposes as fields; it is what keeps the §3 sweep from being a regression. A `ToleratedLegacyKey` row has `path`, `match` (`exact` tolerates the path alone; `subtree` tolerates everything below it; a `*` segment stands for any entry name or list index), operator-facing `replacement` text, and `announcedBySweep` (`false` where a parse site already emits its own advisory). A row carries no type or bound: it is not a second schema.
 
 Membership is evidence-based: the shipped parser still names the path, or DartClaw's own examples or testing profiles carried it in a released version. A story that deregisters a field adds its row in the same change, or an un-migrated config becomes a boot failure. Two gates in `config_meta_test.dart` hold it: membership is asserted against a literal, and every row must appear under `## Deprecated Keys` in `docs/guide/configuration.md`, which is the one live inventory (`docs/guide/deprecated-config-keys.md` details the database and search transition spellings).
 
@@ -193,6 +193,7 @@ The schema is a function of registry content: key-sorted and timestamp-free, so 
 - **Closed keyword set**: `$id`, `$schema`, `title`, `description`, `type`, `properties`, `additionalProperties`, `items`, `oneOf`, `enum`, `minimum`, `maximum`, `minLength`, `pattern`, `required` (only from `ObjectEntry.requiredFields`). No `default` (`FieldMeta` carries none, so emitting one would invent a second source) and no conditional keyword. `config_json_schema_test.dart` asserts closure by schema position, not key name, since real config keys are called `default`, `title`, `type`.
 - **Mutability is description, never a keyword.** Every registered field is emitted whatever its tier, because the file stays authoritative and only the API refuses `readonly`. The tier rides as one of four description suffixes; an entry field inherits its container's.
 - **Unions**: an `alsoAccepts` field emits a sorted `type` list and an `enum` carrying every accepted literal. The write path accepts the same union, since `FieldConstraints` tries the alternative type.
+- An open entry omits `additionalProperties`, so an editor accepts the provider options the loader accepts. A closed one emits `false`.
 - A synthesized section accepts `null` as well as an object, because the loader reads an empty section body as absent.
 - Cross-field rules (an `interval` job needs `minutes`; `credentials.<name>` is a discriminated union) stay runtime-only, so the schema is knowingly looser than the loader there. It never rejects a legal file. Tolerated legacy paths are not emitted, so an editor warns on a key the loader only advises about.
 - `$id` is the release-tag URL `ConfigMeta.jsonSchemaUrl(version)`. `dartclaw config schema` prints it offline, `dartclaw init` writes a `yaml-language-server` modeline pointing at it, and a version bump requires regeneration (`dev/tools/check_versions.sh` holds the package versions and `dartclawVersion` in lockstep).
@@ -203,7 +204,9 @@ The schema is a function of registry content: key-sorted and timestamp-free, so 
 
 ### ConfigWriter
 
-`packages/dartclaw_kernel/lib/src/config_writer.dart`. `updateFields(Map<dotted path, value>)` queues the write on a `StreamController`, so concurrent writes serialize. Each operation reads the file fresh (no cache), applies surgical `yaml_edit` edits (`applyEdit` creates missing intermediate maps; a `null` value removes the key; comments, ordering and unknown keys outside the edited paths survive, but a value written over a subtree replaces it whole), copies the current file to `<path>.bak` (the write aborts if the backup fails), then writes `<path>.tmp` and renames it over the resolved target. A symlinked config path is written through to its target and the link survives. `readDocument()` gives other readers (the settings form) the persisted YAML as plain maps.
+`packages/dartclaw_kernel/lib/src/config_writer.dart`. `updateFields(Map<dotted path, value>)` queues the write on a `StreamController`, so concurrent writes serialize. Each operation reads the file fresh (no cache), applies surgical `yaml_edit` edits (`applyEdit` creates missing intermediate maps; a `null` value removes the key; comments, ordering and unknown keys outside the edited paths survive, but a value written over a subtree replaces it whole, except for an `objectMap` field, below), copies the current file to `<path>.bak` (the write aborts if the backup fails), then writes `<path>.tmp` and renames it over the resolved target. A symlinked config path is written through to its target and the link survives. `readDocument()` gives other readers (the settings form) the persisted YAML as plain maps.
+
+An `objectMap` value merges by entry name: a named entry replaces that entry whole, `null` deletes it, and an entry the value omits stays. Lists replace. The rule lives in `updateFields`, so `PATCH /api/config`, `dartclaw config set` and the settings form share it. There is no deep merge, because an entry holds alternatives (`mcp_servers.<name>` is `command` or `url`) that a merge would combine.
 
 ### ConfigApplyService
 
@@ -224,10 +227,10 @@ The sequence is fixed: validate, partition by `ConfigMutability`, write every va
 | `GET /api/config` | Serialized config plus `_meta` (`configPath`, `lastBackup`, `restartPending`, `pendingFields`, `fields`) |
 | `PATCH /api/config` | Admin-only (403 otherwise). Body capped at 128 KB; `scheduling.jobs` is refused (use the job endpoints) |
 | `POST /api/system/restart` | Graceful restart; drains turns up to `RestartService.drainDeadline` |
-| `GET/POST/PUT/DELETE /api/scheduling/jobs[/<name>]`, `/api/scheduling/tasks` | Job CRUD through `ScheduleMutationService` |
-| `/api/config/guards/...` | Guard rule extensions (`GuardEditorService`) |
+| `GET/POST /api/scheduling/jobs`, `GET/DELETE /api/scheduling/jobs/<name>` | Jobs through `ScheduleMutationService`; the Scheduling page also updates them |
+| `POST /api/config/guards/test` | Guard tester (`GuardEditorService`); the settings page owns rule edits |
 | `/api/config/channels/<type>/{dm,group}-allowlist` | Channel allowlists (`ChannelAccessService`) |
-| `POST /api/settings/{heartbeat,git-sync}/toggle`, `POST /api/scheduling/jobs/<name>/toggle`, `POST .../run`, `GET /api/settings/runtime` | Ephemeral toggles (`config_routes.dart`); nothing is written |
+| `POST /api/settings/heartbeat/toggle`, `POST /api/scheduling/jobs/<name>/run` | Ephemeral heartbeat toggle and run-now (`config_routes.dart`); nothing is written |
 
 Both routers read bodies through the capped reader in `api_helpers.dart` (`readRequestBody`/`readJsonObject`): an oversized body is `413 REQUEST_TOO_LARGE`, non-UTF-8 is `400 INVALID_INPUT`. The toggle router caps at 256 KB, the config API at 128 KB. An empty `PATCH /api/config` body is a 400 (`Request body must be valid JSON`); an empty toggle body decodes to an empty map and the route validates its own fields. Request and response shapes are [CLI & API Architecture](cli-api-architecture.md).
 
@@ -237,7 +240,7 @@ Both routers read bodies through the capped reader in `api_helpers.dart` (`readR
 
 `ConfigChangeSubscriber` (`config/config_change_subscriber.dart`) listens for `ConfigChangedEvent` and applies the four `live` runtime keys by exact dotted key: `scheduling.heartbeat.enabled`, `workspace.git_sync.enabled`, `workspace.git_sync.push_enabled` and `context.warning_threshold` (clamped 50–99). Only `PATCH`/settings deliver exact keys; the notifier emits section wildcards to `Reconfigurable`s, so a key that must take effect at runtime has to be declared `live` and handled in that switch. `ScopeReconciler` updates a `LiveScopeConfig` when `sessions.dm_scope` or `sessions.group_scope` change. `ChannelWiring` builds the reconciler on the same `LiveScopeConfig` it gives `ChannelManager`, so a `PATCH` of either key changes session-key derivation for the next message.
 
-The heartbeat and git-sync effects go through one `RuntimeToggleApplier` (`config/runtime_toggle_applier.dart`) for both the toggle routes and the subscriber, and it is the only writer of `WorkspaceGitSync.pushEnabled` and the matching `RuntimeConfig` fields. A persisted `workspace.*` reload reaches it through `WorkspaceGitSyncReconfigurer`, so an ephemeral push toggle is cleared by the next persisted `workspace.*` write, deliberately, and `RuntimeConfig` reports the value in force.
+The heartbeat and git-sync effects go through one `RuntimeToggleApplier` (`config/runtime_toggle_applier.dart`) for both the heartbeat toggle and the subscriber, and it is the only writer of `WorkspaceGitSync.pushEnabled` and the matching `RuntimeConfig` fields. A persisted `workspace.*` reload reaches it through `WorkspaceGitSyncReconfigurer`, so `RuntimeConfig` reports the value in force.
 
 ---
 

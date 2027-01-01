@@ -100,7 +100,7 @@ channels:
         '/api/channels/slack/dm-pairing/confirm',
         json: {'code': code},
       );
-      expect(confirmed, {'confirmed': true, 'senderId': 'U9'});
+      expect(confirmed, containsPair('senderId', 'U9'));
 
       await sendDm('U9', '101.1');
       expect(queue.enqueued.map((entry) => entry.message.senderJid), ['U9']);
@@ -117,14 +117,6 @@ channels:
       await sendDm('U9', '101.1');
       expect(queue.enqueued, isEmpty);
       expect(storedDmRows(), ['U1']);
-    });
-
-    test('pairing-counts reports the Slack backlog beside the other channels', () async {
-      await sendDm('U9', '100.1');
-
-      final counts = await api().expectJsonObject('GET', '/api/channels/pairing-counts');
-
-      expect(counts['slack'], 1);
     });
 
     test('with no Slack channel running, the pairing routes answer 404', () async {

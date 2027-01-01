@@ -20,72 +20,53 @@ import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 
 void main() {
   test('postgres runtime composition owns one prepared backend', () async {
-    final configured = Platform.environment['DARTCLAW_TEST_POSTGRES_URL'];
-    if (configured == null || configured.isEmpty) {
-      throw StateError('DARTCLAW_TEST_POSTGRES_URL is required');
-    }
-    final uri = Uri.parse(configured);
-    final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
-    final namespace = 'dc_runtime_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(1 << 20)}';
-    var admin = await PostgresBackend.open(dsn: dsn, poolSize: 1);
-    await admin.execute('CREATE SCHEMA "$namespace"');
-    await admin.close();
-    final dataDir = Directory.systemTemp.createTempSync('postgres_runtime_');
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    await (await fixture.open(initialize: true)).close();
+    final dataDir = fixture.root;
     final configFile = File('${dataDir.path}/dartclaw.yaml')..writeAsStringSync('# test\n');
-    PostgresBackend? opened;
+    late PostgresBackend opened;
     var opens = 0;
-    DartclawRuntime? runtime;
-    try {
-      final config = DartclawConfig(
-        agent: const AgentConfig(provider: 'claude'),
-        credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
-        providers: ProvidersConfig(
-          entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
-        ),
-        server: ServerConfig(dataDir: dataDir.path, claudeExecutable: Platform.resolvedExecutable),
-        database: DatabaseConfig(url: dsn, poolSize: 3),
-      );
-      final harnesses = HarnessFactory()..register('claude', (_) => FakeAgentHarness());
-      runtime = await DartclawRuntime.build(
-        config,
-        dataDir: dataDir.path,
-        port: 0,
-        harnessFactory: harnesses,
-        taskBackendFactory: (_) async {
-          opens++;
-          return opened = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: namespace);
-        },
-        stderrLine: (_) {},
-        exitFn: (code) => throw StateError('unexpected exit($code)'),
-        resolvedConfigPath: configFile.path,
-        messageRedactor: MessageRedactor(),
-        resolvedAssets: const ResolvedAssets.embedded(),
-        providerAuthPreflight: FakeProviderAuthPreflight(),
-        headless: true,
-      );
-      final task = await runtime.taskService.create(
-        id: 'pg-task',
-        title: 'Postgres',
-        description: 'round trip',
-        origin: const RunOrigin(surface: 'api'),
-      );
-      expect((await runtime.taskService.get(task.id))?.title, 'Postgres');
-      expect(opens, 1);
-      expect(File(config.dartclawDbPath).existsSync(), isFalse);
-      expect(File(p.join(config.server.dataDir, 'search.db')).existsSync(), isFalse);
+    final config = DartclawConfig(
+      agent: const AgentConfig(provider: 'claude'),
+      credentials: const CredentialsConfig(entries: {'anthropic': CredentialEntry(apiKey: 'anthropic-key')}),
+      providers: ProvidersConfig(
+        entries: {'claude': ProviderEntry(executable: Platform.resolvedExecutable, poolSize: 0)},
+      ),
+      server: ServerConfig(dataDir: dataDir.path, claudeExecutable: Platform.resolvedExecutable),
+      database: DatabaseConfig(url: fixture.dsn, poolSize: 3),
+    );
+    await seedCanonicalMemory(config.workspaceDir);
+    final runtime = await DartclawRuntime.build(
+      config,
+      dataDir: dataDir.path,
+      port: 0,
+      harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
+      taskBackendFactory: (_) async {
+        opens++;
+        return opened = await fixture.open();
+      },
+      stderrLine: (_) {},
+      exitFn: (code) => throw StateError('unexpected exit($code)'),
+      resolvedConfigPath: configFile.path,
+      messageRedactor: MessageRedactor(),
+      resolvedAssets: const ResolvedAssets.embedded(),
+      providerAuthPreflight: FakeProviderAuthPreflight(),
+    );
+    addTearDown(runtime.shutdown);
+    final task = await runtime.taskService.create(
+      id: 'pg-task',
+      title: 'Postgres',
+      description: 'round trip',
+      origin: const RunOrigin(surface: 'api'),
+    );
+    expect((await runtime.taskService.get(task.id))?.title, 'Postgres');
+    expect(opens, 1);
+    expect(File(config.dartclawDbPath).existsSync(), isFalse);
+    expect(File(p.join(config.server.dataDir, 'search.db')).existsSync(), isFalse);
 
-      await runtime.shutdown();
-      runtime = null;
-      await expectLater(() => opened!.execute('SELECT 1'), throwsStateError);
-      await opened!.close();
-    } finally {
-      await runtime?.shutdown();
-      await opened?.close();
-      admin = await PostgresBackend.open(dsn: dsn, poolSize: 1);
-      await admin.execute('DROP SCHEMA IF EXISTS "$namespace" CASCADE');
-      await admin.close();
-      if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
-    }
+    await runtime.shutdown();
+    await expectLater(() => opened.execute('SELECT 1'), throwsStateError);
+    await opened.close();
   });
 
   test('PostgreSQL storage hands the scheduler a prompt-job run record on its backend; standalone has none', () async {
@@ -103,7 +84,7 @@ void main() {
         await wiring.wire();
         final runs = wiring.promptJobRuns;
         expect(runs, isNotNull);
-        await runs!.insert(
+        await runs!.store(
           PromptJobRun(
             id: 'wired',
             jobId: 'daily-summary',
@@ -123,6 +104,7 @@ void main() {
       config: DartclawConfig(server: ServerConfig(dataDir: standaloneDir.path)),
       eventBus: EventBus(),
       personalMemoryEnabled: false,
+      taskBackendFactory: (_) => fail('Standalone must ignore even an injected PostgreSQL backend'),
       exitFn: (code) => throw StateError('unexpected exit($code)'),
     );
     try {
@@ -132,6 +114,28 @@ void main() {
       await standalone.dispose();
       standaloneDir.deleteSync(recursive: true);
     }
+  });
+
+  test('prepared serving storage still checks the configured PostgreSQL search language', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final config = DartclawConfig(
+      server: ServerConfig(dataDir: fixture.root.path),
+      database: DatabaseConfig(url: fixture.dsn, ftsLanguage: 'unavailable_fixture_language'),
+    );
+    final owner = await fixture.open(initialize: true);
+    await seedCanonicalMemory(config.workspaceDir);
+    final errors = <Object?>[];
+    final subscription = Logger.root.onRecord.listen((record) => errors.add(record.error));
+    addTearDown(subscription.cancel);
+    final storage = StorageWiring(
+      config: config,
+      eventBus: EventBus(),
+      serving: true,
+      taskBackendFactory: (_) async => owner,
+      exitFn: (code) => throw _RuntimeExit(code),
+    );
+    await expectLater(storage.wire(), throwsA(isA<_RuntimeExit>()));
+    expect(errors.whereType<StorageConfigurationException>().single.key, 'database.fts_language');
   });
 
   test('runtime authentication refusal is secret-free and audited once', () async {

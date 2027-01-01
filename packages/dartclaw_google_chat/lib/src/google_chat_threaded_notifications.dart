@@ -1,3 +1,4 @@
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelClaims;
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         ChannelNotification,
@@ -18,10 +19,17 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
   static final _log = Logger('GoogleChatThreadedNotifications');
 
   final GoogleChatRestClient _restClient;
+  final void Function(String spaceName, String threadName) _noteParticipation;
   final ChatCardBuilder _cards;
 
-  /// Creates the capability over [restClient] and [cards].
-  const new(this._restClient, {ChatCardBuilder cards = const ChatCardBuilder()}) : _cards = cards;
+  /// Creates the capability over [restClient] and [cards]; every post it makes is reported to
+  /// [noteParticipation], so a reply in that thread needs no mention.
+  const new(
+    this._restClient, {
+    required void Function(String spaceName, String threadName) noteParticipation,
+    ChatCardBuilder cards = const ChatCardBuilder(),
+  }) : _noteParticipation = noteParticipation,
+       _cards = cards;
 
   @override
   String? extractThread(Map<String, dynamic> metadata) {
@@ -109,8 +117,9 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
         canDeliver: () => response.mayDeliver,
       );
       if (sent.messageName != null) {
-        return _post(sent);
+        return _post(recipientId, sent);
       }
+      if (ChannelClaims.tracking) return null;
       _log.warning('Google Chat threaded card send failed for $recipientId, falling back to plain text');
     }
 
@@ -119,6 +128,7 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
       return null;
     }
     return _post(
+      recipientId,
       await _restClient.send(
         spaceName: recipientId,
         text: text,
@@ -129,12 +139,13 @@ class GoogleChatThreadedNotifications implements ThreadedNotifications {
     );
   }
 
-  ThreadedPost? _post(({String? messageName, String? threadName, bool usedQuotedMessageMetadata}) sent) {
+  ThreadedPost? _post(String recipientId, ({String? messageName, String? threadName}) sent) {
     final messageName = sent.messageName;
     final threadName = sent.threadName;
     if (messageName == null || threadName == null) {
       return null;
     }
+    _noteParticipation(recipientId, threadName);
     return ThreadedPost(threadId: threadName, messageId: messageName);
   }
 }

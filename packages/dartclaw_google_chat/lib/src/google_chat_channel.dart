@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
+import 'package:dartclaw_core/dartclaw_core.dart' show ChannelClaims;
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         Channel,
@@ -10,6 +11,7 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         ChannelResponse,
         DmAccessController,
         MentionGating,
+        ThreadParticipation,
         ThreadedNotifications,
         chunkNativeChatMarkup,
         resolveRecipientId,
@@ -19,12 +21,15 @@ import 'package:logging/logging.dart';
 
 import 'chat_card_builder.dart';
 import 'google_chat_config.dart';
-import 'google_chat_rest_client.dart' show GoogleChatRestClient, messageNamePattern, typingIndicatorEmoji;
+import 'google_chat_rest_client.dart' show GoogleChatRestClient, typingIndicatorEmoji;
 import 'google_chat_threaded_notifications.dart';
 import 'google_chat_utils.dart' show asMap, attachmentMetadataKey, outboundFallbackText;
 import 'markdown_converter.dart';
 
 const _firstChunkMetadataKey = 'isFirstChunk';
+
+/// Whether the bot took part in the native thread `threadName` of `spaceName`, per persisted state.
+typedef GoogleChatThreadLookup = Future<bool> Function(String spaceName, String threadName);
 
 /// Channel adapter that delivers DartClaw responses to Google Chat spaces.
 class GoogleChatChannel extends Channel {
@@ -47,20 +52,27 @@ class GoogleChatChannel extends Channel {
 
   /// Optional mention-gating helper for group spaces.
   final MentionGating? mentionGating;
+
+  /// The mention rule both ingress paths admit messages through.
+  final ThreadParticipation threads;
   final ChannelManager? _channelManager;
   final Map<String, String> _pendingPlaceholders = {};
   final Map<String, String> _pendingReactions = {};
 
   /// Creates a Google Chat channel adapter.
+  ///
+  /// Without [tookPartInThread] a thread unknown to this process, such as after a restart, needs a mention again.
   new({
     required this.config,
     required this.restClient,
     ChannelManager? channelManager,
     this.dmAccess,
     this.mentionGating,
-  }) : _channelManager = channelManager;
+    GoogleChatThreadLookup? tookPartInThread,
+  }) : _channelManager = channelManager,
+       threads = ThreadParticipation(tookPartInThread ?? (_, _) async => false);
 
-  late final _threadedNotifications = GoogleChatThreadedNotifications(restClient);
+  late final _threadedNotifications = GoogleChatThreadedNotifications(restClient, noteParticipation: threads.note);
 
   @override
   ThreadedNotifications? get threadedNotifications => _threadedNotifications;
@@ -97,8 +109,6 @@ class GoogleChatChannel extends Channel {
 
     final threadName = response.metadata[threadIdMetadataKey] as String?;
     final sourceId = response.metadata[sourceMessageIdMetadataKey] as String?;
-    final nativeQuoteName = _nativeQuotedMessageName(response);
-    final nativeQuoteLastUpdateTime = _quotedMessageLastUpdateTime(response, nativeQuoteName);
 
     // Remove any pending emoji reaction for this turn.
     final pendingReaction = sourceId == null ? null : _pendingReactions.remove(_placeholderKey(recipientJid, sourceId));
@@ -112,20 +122,32 @@ class GoogleChatChannel extends Channel {
     final isFirstChunk = response.metadata[_firstChunkMetadataKey] as bool? ?? true;
     final displayText = isFirstChunk ? _withSenderAttribution(response, fallbackText) : fallbackText;
 
+    if (ChannelClaims.tracking) {
+      // A claimed send allows one native write, so it neither edits a placeholder nor falls back from a card.
+      final sent = await restClient.send(
+        spaceName: recipientJid,
+        threadName: threadName,
+        text: displayText,
+        canDeliver: canDeliver,
+        card: structuredPayload,
+      );
+      ChannelClaims.received(sent.messageName);
+      _noteThread(recipientJid, sent.threadName);
+      return;
+    }
     if (structuredPayload != null) {
       final sent = await restClient.send(
         spaceName: recipientJid,
         canDeliver: canDeliver,
         threadName: threadName,
         card: structuredPayload,
-        quotedMessageName: nativeQuoteName,
-        quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
       );
       if (sent.messageName != null) {
         final turnId = response.metadata[sourceMessageIdMetadataKey] as String?;
         if (turnId != null) {
           _pendingPlaceholders.remove(_placeholderKey(recipientJid, turnId));
         }
+        _noteThread(recipientJid, sent.threadName);
         return;
       }
       _log.warning('Google Chat card send failed for $recipientJid, falling back to plain text');
@@ -138,27 +160,6 @@ class GoogleChatChannel extends Channel {
     final turnId = response.metadata[sourceMessageIdMetadataKey] as String?;
     final placeholder = turnId == null ? null : _pendingPlaceholders.remove(_placeholderKey(recipientJid, turnId));
     if (placeholder != null) {
-      if (nativeQuoteName != null) {
-        // Can't add quotedMessageMetadata via PATCH — try sending a new
-        // quoted message first. If quoting succeeds, delete the placeholder.
-        // If quoting fails (403/400), edit the placeholder with the response
-        // text instead of deleting it, avoiding the "message deleted by its
-        // author" artifact that Google Chat shows for deleted bot messages.
-        final sent = await restClient.send(
-          spaceName: recipientJid,
-          canDeliver: canDeliver,
-          threadName: threadName,
-          text: fallbackText,
-          quotedMessageName: nativeQuoteName,
-          quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
-          fallbackOnQuoteFailure: false,
-        );
-        if (sent.messageName != null) {
-          await restClient.deleteMessage(placeholder);
-          return;
-        }
-        _log.info('Native quote send failed for $recipientJid, editing placeholder instead');
-      }
       final updated = await restClient.editMessage(placeholder, displayText, canDeliver: canDeliver);
       if (updated) {
         return;
@@ -166,20 +167,17 @@ class GoogleChatChannel extends Channel {
       _log.warning('Failed to edit typing placeholder for $recipientJid, falling back to new message');
     }
 
-    if (nativeQuoteName != null) {
-      await restClient.send(
-        spaceName: recipientJid,
-        canDeliver: canDeliver,
-        threadName: threadName,
-        text: fallbackText,
-        quotedMessageName: nativeQuoteName,
-        quotedMessageLastUpdateTime: nativeQuoteLastUpdateTime,
-        textWithoutQuote: displayText,
-      );
-      return;
-    }
+    final sent = await restClient.send(
+      spaceName: recipientJid,
+      threadName: threadName,
+      text: displayText,
+      canDeliver: canDeliver,
+    );
+    _noteThread(recipientJid, sent.threadName);
+  }
 
-    await restClient.send(spaceName: recipientJid, threadName: threadName, text: displayText, canDeliver: canDeliver);
+  void _noteThread(String spaceName, String? threadName) {
+    if (threadName != null) threads.note(spaceName, threadName);
   }
 
   /// Posts controls into the admitted thread and returns the post identity.
@@ -318,11 +316,9 @@ class GoogleChatChannel extends Channel {
     return trimmed.isEmpty ? null : trimmed;
   }
 
-  /// Prepends `*@Sender* – ` to the response text when quote-reply is
-  /// enabled (`sender` or `native`) and the context is a multi-user space.
+  /// Prepends `*@Sender* – ` to the response text under [QuoteReplyMode.sender] in a multi-user space.
   ///
-  /// Skips DMs (no ambiguity). GROUP_CHAT is included for `sender` mode
-  /// (useful in group conversations) but excluded for `native` (API limitation).
+  /// Skips DMs, where the sender is never in doubt.
   String _withSenderAttribution(ChannelResponse response, String text) {
     if (text.isEmpty) return text;
     if (config.quoteReplyMode == QuoteReplyMode.disabled) return text;
@@ -331,33 +327,6 @@ class GoogleChatChannel extends Channel {
     final senderDisplayName = _nonEmptyString(response.metadata['senderDisplayName']);
     if (senderDisplayName == null) return text;
     return '*@$senderDisplayName* – $text';
-  }
-
-  /// Returns the message name for native API-level quoting, or null.
-  String? _nativeQuotedMessageName(ChannelResponse response) {
-    if (config.quoteReplyMode != QuoteReplyMode.native) return null;
-    final spaceType = response.metadata['spaceType'] as String?;
-    if (spaceType == 'DM' || spaceType == 'GROUP_CHAT') return null;
-    final replyToMessageId = response.replyToMessageId;
-    if (replyToMessageId != null && messageNamePattern.hasMatch(replyToMessageId)) {
-      return replyToMessageId;
-    }
-    final sourceMessageId = response.metadata[sourceMessageIdMetadataKey] as String?;
-    if (sourceMessageId != null && messageNamePattern.hasMatch(sourceMessageId)) {
-      return sourceMessageId;
-    }
-    final messageName = response.metadata['messageName'] as String?;
-    if (messageName != null && messageNamePattern.hasMatch(messageName)) {
-      return messageName;
-    }
-    return null;
-  }
-
-  String? _quotedMessageLastUpdateTime(ChannelResponse response, String? quotedMessageName) {
-    if (quotedMessageName == null) return null;
-    final lastUpdateTime = response.metadata['messageCreateTime'] as String?;
-    if (lastUpdateTime == null || lastUpdateTime.isEmpty) return null;
-    return lastUpdateTime;
   }
 
   String _placeholderKey(String spaceName, String turnId) => '$spaceName::$turnId';

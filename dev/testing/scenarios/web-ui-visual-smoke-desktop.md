@@ -32,7 +32,7 @@ This sub-scenario checks both auth entry points and the first authenticated rend
 - The app loads without showing the login form
 - The desktop layout shows a persistent left sidebar rather than a hidden overlay-only navigation pattern
 - The sidebar includes a visible `New Chat` control for starting a new session
-- The sidebar includes a `Work` group below `Search` with `Runs`, `Workflows`, `Waiting on you` and `Improvements`, in that order, none marked active on the chat page; the `Waiting on you` badge shows the count of runs waiting on the operator
+- The sidebar includes a `Work` group below `Search` with `Runs`, `Workflows` and `Waiting on you`, in that order, none marked active on the chat page; the `Waiting on you` badge shows the count of runs waiting on the operator
 - The `System` disclosure opens on `Health`, `Settings`, `Memory`, `Knowledge`, `Scheduling` and `Projects`, with no `Tasks` or `Workflows` entry
 - The topbar and main content render as a coherent desktop shell without obvious clipping, overlap, or unreadable text
 
@@ -164,25 +164,28 @@ This sub-scenario checks channel pages with WhatsApp, Signal and Google Chat con
 
 1. Navigate to `http://localhost:3338/settings`
 2. Run `agent-browser snapshot -i` to capture the settings page channel area
-3. Identify the WhatsApp, Signal, and Google Chat sections
+3. Identify the WhatsApp, Signal, Google Chat, and Slack sections
 4. Navigate to `http://localhost:3338/settings/channels/whatsapp`
 5. Run `agent-browser snapshot -i` to capture the WhatsApp channel detail page
 6. Navigate to `http://localhost:3338/settings/channels/signal`
 7. Run `agent-browser snapshot -i` to capture the Signal channel detail page
 8. Navigate to `http://localhost:3338/settings/channels/google_chat`
 9. Run `agent-browser snapshot -i` to capture the Google Chat channel detail page
-10. Navigate to `http://localhost:3338/whatsapp/pairing`
-11. Run `agent-browser snapshot -i` to capture the WhatsApp pairing page
-12. Navigate to `http://localhost:3338/signal/pairing`
-13. Run `agent-browser snapshot -i` to capture the Signal pairing page
+10. Navigate to `http://localhost:3338/settings/channels/slack`
+11. Run `agent-browser snapshot -i` to capture the Slack channel detail page
+12. Navigate to `http://localhost:3338/whatsapp/pairing`
+13. Run `agent-browser snapshot -i` to capture the WhatsApp pairing page
+14. Navigate to `http://localhost:3338/signal/pairing`
+15. Run `agent-browser snapshot -i` to capture the Signal pairing page
 
 ### Expected
 
-- The `/settings` page renders distinct WhatsApp, Signal, and Google Chat sections rather than a single generic "channels" placeholder
+- The `/settings` page renders distinct WhatsApp, Signal, Google Chat, and Slack sections rather than a single generic "channels" placeholder
 - Each channel section on `/settings` exposes its disconnected/not-connected status (e.g. a `Not configured`, `Disconnected`, or equivalent badge) - none of them claim to be connected
 - The `/settings/channels/whatsapp` detail page renders the WhatsApp configuration view with DM access mode, group access mode, mention settings, and a status indicator reflecting the unpaired state
 - The `/settings/channels/signal` detail page renders the Signal configuration view with the same field shape and an unpaired status indicator
 - The `/settings/channels/google_chat` detail page renders the Google Chat configuration view and shows a status indicating it is enabled in config but not connected
+- The `/settings/channels/slack` detail page renders the Slack configuration view as `Disabled`, with no pairing link
 - The `/whatsapp/pairing` page renders a pairing surface (e.g. a QR code area, connect/start control, or equivalent unpaired-state UI) rather than a 404 or unstyled error page
 - The `/signal/pairing` page renders a pairing surface (e.g. a phone-number/link-device prompt, connect control, or equivalent unpaired-state UI) rather than a 404 or unstyled error page
 - No channel page surfaces an unhandled error, raw stack trace, or backend-unreachable message that is not the intended disconnected-state UI
@@ -273,28 +276,3 @@ This sub-scenario checks the Metrics tab of Runs over the seeded runs: intervent
 - The custom 7-day range lists the same seeded rows with the From and To inputs filled
 - The 2020 range shows `0 runs`, the empty state `No runs in this range` and a `Last 90 days` action
 - The table and filter bar fit the desktop layout without horizontal page scroll
-
-
-## S12: Verify The Improvement Inbox
-
-This sub-scenario checks the inbox over the seeded proposals and both card modes, leaving the open draft unresolved.
-
-### Steps
-
-1. Click `Improvements` in the rail's Work group (`/improvements`)
-2. Run `agent-browser snapshot -i` to capture the Needs review tab
-3. On the open issue draft, click `Mark as filed`, run `agent-browser snapshot -i`, then click `Cancel`
-4. On the same card, click `Dismiss`, run `agent-browser snapshot -i`, then click `Cancel`
-5. Click the `Resolved` tab (`/improvements?tab=resolved`) and run `agent-browser snapshot -i`
-6. Follow the proposer run link on any card
-
-### Expected
-
-- The strip reads `50%` with `1 approved ÷ 2 resolved` on both tabs; the tabs read `Needs review (2)` and `Resolved (2)`
-- A warning banner reads `GitHub can't be reached. PR states are as of <time> and may be out of date.`, and the strip's note reads `PR state from GitHub · last refreshed <time>` (the profile's project has no GitHub credential)
-- Needs review holds the open issue draft: its problem, its fix, target `AndThen skill` `andthen:plan`, project `visual-demo`, a `3 runs` evidence chip that expands to the cited runs, a `View draft` disclosure, and `Mark as filed` and `Dismiss`
-- Needs review also holds the open pull request, badge `PR #43 open (as of <time>)`, target `Project file` `workflows/implement-plan.yaml`, and `Open PR #43`
-- `Mark as filed` swaps the card to an `Issue URL (optional)` form with `Mark as filed` and `Cancel`; `Dismiss` shows `Dismiss this proposal? It moves to Resolved as rejected.`; each Cancel restores the plain card and the proposal stays open
-- Resolved holds the approved pull request, badge `Approved`, with the line `PR #42 merged <date>`, and the rejected patch draft, badge `Rejected`, with the line `Patch draft dismissed <date>`
-- Each card's Raised line links the completed `propose-improvements` run rather than reading `deleted run`, and the link opens that run's detail page
-- The `Improvements` entry in the Work group is active on both tabs

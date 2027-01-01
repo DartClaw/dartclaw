@@ -39,6 +39,9 @@ void runVectorIndexContract(String backendName, Future<VectorIndexFixture> Funct
           'zero:0',
         ]);
         expect(listed.first.vector, closeToVector([0.5, 0]));
+        final scoped = await fixture.memory.list(userId: 'owner', documentIds: {'a', 'missing'});
+        expect(scoped.map((record) => record.contentHash), ['a0', 'a1']);
+        expect(await fixture.memory.list(userId: 'owner', documentIds: {}), isEmpty);
         expect((await fixture.memory.list(userId: 'other')).single.contentHash, 'other-owner');
         expect((await fixture.conversation.list(userId: 'owner')).single.contentHash, 'conversation');
 

@@ -2,10 +2,10 @@
 
 ## Status
 
-Accepted – 2026-06-05; amended 2026-07-13 and 2026-08-17
+Accepted – 2026-06-05; amended 2026-07-13, 2026-08-17 and 2026-12-29
 
-The amendment withdraws ACP terminal capability advertisement on every host until complete process-tree containment is
-implemented. Guard mediation remains available for turn-scoped filesystem reverse-calls. The earlier terminal spike is
+The 2026-07-13 amendment withdraws ACP terminal capability advertisement on every host until complete process-tree
+containment is implemented. Guard mediation remains available for turn-scoped filesystem reverse-calls. The earlier terminal spike is
 historical validation of ACP routing, not authorization for root-only host process ownership.
 
 **0.24 implementation status (not an amendment).** The topology classification in §3 is unchanged. What changed is what
@@ -42,6 +42,24 @@ declare its own `providers.<id>.auth` — rejected, it makes an account-wide cre
 adds a second auth axis to a surface that should have none; (c) isolate but keep an implicit key mapping — rejected,
 implicit is what made the leak invisible. The chosen form makes every credential an ACP agent receives explicit in
 configuration.
+
+**2026-12-29 amendment – one acknowledgement replaces the security claims.** ACP stays the universal third harness
+family. Seven registration options are retired: `topology`, `verification`, `model_provider`, `required_builtins`,
+`requires_guard_mediation`, `container_isolation_required` and `container_profile`. They let an operator claim that guards
+or a container protect an ACP agent, and no configuration could make either claim true. A container requirement was
+refused at startup. Guard mediation always failed, because Goose needed a terminal capability DartClaw does not advertise
+and the registrar passed no operation probe. Only unguarded host execution ran. A registration now needs
+`runs_unguarded_on_host: true`, and startup is refused without it. The retired options load with a warning and never
+stand in for the acknowledgement.
+
+This supersedes the topology-scoped claims in §3: DartClaw no longer classifies an ACP agent as guard-mediated. The
+reverse-call handlers stay and still check the file and permission requests an agent sends, but the agent chooses what to
+send, so they are not a boundary. The 2026-08-17 credential isolation is unchanged, and `credential` stays the one
+injection path. §3 may return with an ACP container path that mediates credentials and host capabilities.
+
+*Rejected:* wiring an operation probe to make guard mediation pass, because a probe shows what an agent did once and
+cannot stop it from doing its own I/O later; and reading an old `topology: direct` as consent, because it described
+protection and never named the risk.
 
 **Related:** [ADR-016](016-multi-provider-harness-architecture.md) (multi-provider harness — **this amends it**: ACP is one universal adapter, not another per-provider custom adapter), [ADR-035](035-cross-harness-task-capability-trust-mapping.md) (precedent for explicit per-harness security asymmetry), [ADR-007](007-system-prompt-architecture.md) (`AgentHarness` interface), [ADR-001](001-sdk-integration-and-security-architecture.md) (security-by-design), [ADR-053](053-subscription-default-provider-authentication.md) (subscription-default provider auth — the credential model the 2026-08-17 amendment excludes ACP from).
 

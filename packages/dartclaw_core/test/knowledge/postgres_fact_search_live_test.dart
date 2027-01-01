@@ -10,7 +10,6 @@ import '../storage/postgres_live_support.dart';
 void main() {
   test('fact reads select overlapping domain labels without changing fact JSON', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final graph = TemporalKnowledgeGraphService(backend);
       const date = '2026-01-01T00:00:00.000Z';
       final ids = <String, int>{};
@@ -69,7 +68,6 @@ void main() {
 
   test('fact existence reveals only facts that overlap the selected label set', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final graph = TemporalKnowledgeGraphService(backend);
       final scope = DomainLabels.parse(['eng', 'public'], field: 'domains');
       for (final (value, labels, visible) in [
@@ -95,7 +93,6 @@ void main() {
 
   test('the valid null label stays a string in stored facts and overlap queries', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final graph = TemporalKnowledgeGraphService(backend);
       final labels = DomainLabels.parse(['null'], field: 'domains');
       final id = await graph.addFact(
@@ -114,7 +111,6 @@ void main() {
 
   test('Swedish fact search returns regular inflections in fact order', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final kg = TemporalKnowledgeGraphService(backend, factSearch: const PostgresFactSearch('swedish'));
       final ids = <int>[];
       for (final fixture in [
@@ -135,7 +131,6 @@ void main() {
 
   test('language change applies to the first fact query without stored vectors', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final english = TemporalKnowledgeGraphService(backend, factSearch: const PostgresFactSearch('english'));
       final id = await _add(english, 'dog', 'hunden springer snabbt');
       expect(await english.allFacts(search: 'springa'), isEmpty);
@@ -158,7 +153,6 @@ void main() {
 
   test('fact search preserves blank queries, temporal limits and invalidated history', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final kg = TemporalKnowledgeGraphService(backend, factSearch: const PostgresFactSearch('swedish'));
       final future = await _add(kg, 'a future', 'springande barn', from: '2026-03-01');
       final current = await _add(kg, 'b current', 'hunden springer snabbt');

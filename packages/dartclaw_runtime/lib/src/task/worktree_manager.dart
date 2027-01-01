@@ -5,6 +5,8 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import 'task_service.dart';
+
 /// Metadata about a created git worktree.
 class WorktreeInfo {
   final String path;
@@ -91,27 +93,23 @@ class WorktreeManager {
   final int _staleTimeoutHours;
   final String _worktreesDir;
   final Map<String, WorktreeInfo> _worktrees = {};
+  final TaskEffects? effects;
   final Future<Task?> Function(String taskId)? _taskLookup;
   final Future<Project?> Function(String projectId)? _projectLookup;
-  final Future<bool> Function(String worktreePath)? _keepsWorktree;
-
   bool? _gitAvailable;
 
   /// Injectable git runner for testing.
   final GitRunner _runGit;
 
-  /// [keepsWorktree] names a stale worktree [detectStaleWorktrees] must leave
-  /// because its workflow run has not ended, or failed and left uncommitted
-  /// changes there.
   new({
     required String dataDir,
     required String? projectDir,
+    this.effects,
     String baseRef = 'main',
     int staleTimeoutHours = 24,
     String? worktreesDir,
     Future<Task?> Function(String taskId)? taskLookup,
     Future<Project?> Function(String projectId)? projectLookup,
-    Future<bool> Function(String worktreePath)? keepsWorktree,
     GitRunner? processRunner,
   }) : _projectDir = projectDir,
        _baseRef = baseRef,
@@ -119,7 +117,6 @@ class WorktreeManager {
        _worktreesDir = worktreesDir ?? p.join(dataDir, 'worktrees'),
        _taskLookup = taskLookup,
        _projectLookup = projectLookup,
-       _keepsWorktree = keepsWorktree,
        _runGit = processRunner ?? runGit;
 
   /// The repository whose worktrees this manager creates for [project]: its
@@ -166,6 +163,8 @@ class WorktreeManager {
     // Create parent directory
     await Directory(_worktreesDir).create(recursive: true);
 
+    final task = effects == null || !createBranch ? null : await _taskLookup?.call(taskId);
+    if (task != null) await effects!.requireClear(taskId);
     final adopted = await _reconcileExistingState(
       taskId: taskId,
       worktreePath: worktreePath,
@@ -173,6 +172,7 @@ class WorktreeManager {
       createBranch: createBranch,
       attachedBranch: _trimmedOrNull(baseRef),
       persistedInfo: persistedInfo,
+      protected: task != null,
     );
     if (adopted != null) {
       return adopted;
@@ -187,6 +187,27 @@ class WorktreeManager {
       workingDirectory: effectiveProjectDir,
       ownBranchWhenHeld: ownBranchWhenHeld,
     );
+
+    TaskEffect? claim;
+    Future<String> pin(String ref) async {
+      if (task == null) return ref;
+      final result = await _runGit(['rev-parse', '--verify', '$ref^{commit}'], workingDirectory: effectiveProjectDir);
+      if (result.exitCode != 0) throw WorktreeException('Missing task base $ref');
+      final digest = (result.stdout as String).trim();
+      claim = await effects!.claim(
+        task,
+        'worktree',
+        worktreePath,
+        intent: {
+          'digest': digest,
+          'repo': effectiveProjectDir,
+          'branch': newBranch!,
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+          'projectId': project?.id ?? task.projectId,
+        },
+      );
+      return digest;
+    }
 
     if (project != null) {
       // Project-backed: create from remote tracking ref by default, but stay
@@ -207,7 +228,7 @@ class WorktreeManager {
       final List<String> args;
       (args, branch) = newBranch == null
           ? await attachment(effectiveBaseRef)
-          : (['worktree', 'add', worktreePath, '-b', newBranch, effectiveBaseRef], newBranch);
+          : (['worktree', 'add', worktreePath, '-b', newBranch, await pin(effectiveBaseRef)], newBranch);
       final worktreeResult = await _runGit(args, workingDirectory: effectiveProjectDir);
       if (worktreeResult.exitCode != 0) {
         throw WorktreeException(
@@ -223,7 +244,12 @@ class WorktreeManager {
       // Local fallback: two-step branch + worktree creation.
       final ref = normalizeGitRefOperand(baseRef ?? _baseRef, label: 'worktree base ref');
       if (newBranch != null) {
-        final branchResult = await _runGit(['branch', '--', newBranch, ref], workingDirectory: effectiveProjectDir);
+        final branchResult = await _runGit([
+          'branch',
+          '--',
+          newBranch,
+          await pin(ref),
+        ], workingDirectory: effectiveProjectDir);
         if (branchResult.exitCode != 0) {
           throw WorktreeException(
             'Failed to create branch $newBranch from $ref',
@@ -251,6 +277,7 @@ class WorktreeManager {
     }
 
     final info = WorktreeInfo(path: worktreePath, branch: branch, createdAt: DateTime.now());
+    if (claim case final effect?) await effects!.publish(effect);
     _worktrees[taskId] = info;
     _log.info(
       'Created worktree for task $taskId at $worktreePath '
@@ -360,11 +387,10 @@ class WorktreeManager {
     _log.info('Cleaned up worktree for task $taskId');
   }
 
-  /// Reaps worktrees older than [_staleTimeoutHours] whose task is missing or
-  /// terminal; one whose task is still active is left with a warning.
+  /// Reaps worktrees older than [_staleTimeoutHours] whose task is terminal and belongs to no workflow run.
   ///
-  /// A workflow run's shared worktree is named after the run, so its task is
-  /// always missing here; only `keepsWorktree` can save its work.
+  /// A run's own cleanup owns its worktrees, named after the run or after a step's task, because a paused run may
+  /// still need the work of a finished step. Every worktree left in place gets a warning.
   Future<void> detectStaleWorktrees() async {
     final dir = Directory(_worktreesDir);
     if (!dir.existsSync()) return;
@@ -379,18 +405,22 @@ class WorktreeManager {
       }
 
       final taskId = p.basename(entity.path);
-      final lookup = _taskLookup;
-      if (lookup == null) {
+      final task = await _taskLookup?.call(taskId);
+      if (task == null) {
         _log.warning(
-          'Stale worktree detected: $taskId (created ${stat.changed.toIso8601String()}, '
-          'threshold: ${_staleTimeoutHours}h) — task lookup unavailable, leaving in place',
+          'Stale worktree at ${entity.path} matches no task, leaving in place. If no workflow run needs it, check it '
+          'for uncommitted work and remove it by hand with `git worktree remove`',
         );
         continue;
       }
-
-      final task = await lookup(taskId);
-      final confirmedOrphan = task == null || task.status.terminal;
-      if (!confirmedOrphan) {
+      if (task.workflowRunId case final runId?) {
+        _log.warning(
+          'Stale worktree at ${entity.path} belongs to workflow run $runId, leaving in place. If the run has ended, '
+          'check it for uncommitted work and remove it by hand with `git worktree remove`',
+        );
+        continue;
+      }
+      if (!task.status.terminal) {
         _log.warning(
           'Stale worktree detected: $taskId (created ${stat.changed.toIso8601String()}, '
           'threshold: ${_staleTimeoutHours}h) — owning task ${task.id} is ${task.status.name}, leaving in place',
@@ -399,20 +429,12 @@ class WorktreeManager {
       }
 
       try {
-        if (await _keepsWorktree?.call(entity.path) ?? false) {
-          _log.info(
-            'Kept stale worktree $taskId at ${entity.path}: its workflow run has not ended, or failed and the worktree '
-            'holds changes that are not committed, or Git cannot read it',
-          );
-          continue;
-        }
         final reapWorkingDir = await _resolveReapWorkingDirectory(task);
         await _reapWorktreePath(entity.path, workingDirectory: reapWorkingDir);
         _worktrees.remove(taskId);
         _log.info(
           'Reaped stale worktree $taskId at ${entity.path} '
-          '(owning task ${task == null ? "missing" : task.status.name}, '
-          'repo: $reapWorkingDir, threshold: ${_staleTimeoutHours}h)',
+          '(owning task ${task.status.name}, repo: $reapWorkingDir, threshold: ${_staleTimeoutHours}h)',
         );
       } catch (error) {
         _log.warning('Failed to reap stale worktree $taskId at ${entity.path}; leaving in place: $error');
@@ -470,6 +492,7 @@ class WorktreeManager {
     required bool createBranch,
     required String? attachedBranch,
     required WorktreeInfo? persistedInfo,
+    required bool protected,
   }) async {
     final inMemory = _worktrees[taskId];
     final registered = await _registeredWorktreeForPath(worktreePath, workingDirectory: workingDirectory);
@@ -482,6 +505,16 @@ class WorktreeManager {
         _samePath(registered.path, worktreePath) &&
         registered.branch == inMemory.branch) {
       return inMemory;
+    }
+
+    if (protected &&
+        (dirExists || registered != null || persistedInfo != null) &&
+        (!dirExists ||
+            registered == null ||
+            persistedInfo == null ||
+            !_samePath(persistedInfo.path, worktreePath) ||
+            registered.branch != persistedInfo.branch)) {
+      throw WorktreeException('Missing or mismatched task checkout at $worktreePath');
     }
 
     if (dirExists && registered != null) {
@@ -591,25 +624,11 @@ class WorktreeManager {
     }
   }
 
-  /// Picks the git working directory for reaping a stale worktree.
-  ///
-  /// Stale worktrees may belong to projects other than the default repo. When
-  /// the owning task has a `projectId` and a project lookup is available,
-  /// prefer the owning project's local clone so `git worktree remove`
-  /// unregisters the worktree from the repo that actually tracks it. Falls
-  /// back to the default project directory when the owning repo can't be
-  /// resolved (e.g. task row missing, `_local`, or lookup unavailable).
-  ///
-  /// Limitation: when the task row is missing (true orphan), the owning
-  /// project cannot be recovered because worktree paths are UUID-keyed and do
-  /// not encode `projectId`. The fallback to the local repository may leave a
-  /// dangling worktree registration in the real owning repo; disk cleanup
-  /// still succeeds. Encoding `projectId` in the worktree path would close
-  /// this residual gap but is out of scope here. Without a local repository
-  /// that fallback throws [NoLocalRepositoryException] and the worktree stays.
-  Future<String> _resolveReapWorkingDirectory(Task? task) async {
+  /// The repository that tracks [task]'s worktree: its project's clone, or the local repository when the task has no
+  /// project or its project cannot be resolved.
+  Future<String> _resolveReapWorkingDirectory(Task task) async {
     final projectLookup = _projectLookup;
-    final projectId = task?.projectId;
+    final projectId = task.projectId;
     if (projectLookup == null || projectId == null || projectId.isEmpty || projectId == '_local') {
       return _localRepository;
     }

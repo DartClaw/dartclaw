@@ -217,10 +217,10 @@ void main() {
 Future<void> _seedTopicEntry(String workspaceDir, {required String summary}) async {
   final corpus = MemoryCorpusService(workspaceDir: workspaceDir);
   try {
-    await corpus.updateFiles<int>(
-      paths: const [],
-      prepare: (_) => throw StateError('canonical workspace'),
-      prepareCanonical: (current) {
+    await corpus.changeSelected<void>(
+      expectedRevision: (await corpus.manifest()).collectionRevision,
+      include: (_, _) => true,
+      prepare: (current) {
         final updated = DateTime.utc(2026, 8, 10, 10);
         const id = 'b7c1e2d4-3f5a-4b6c-8d9e-0a1b2c3d4e5f';
         final entry = CanonicalMemoryEntry(
@@ -233,9 +233,9 @@ Future<void> _seedTopicEntry(String workspaceDir, {required String summary}) asy
           updated: updated,
           provenance: MemorySourceRef(sourceLocator: 'test-seed'),
         );
-        return MemoryCorpusMutation(
-          value: 0,
-          corpus: CanonicalMemoryCorpus(
+        return MemoryCorpusChange(
+          value: null,
+          replacement: CanonicalMemoryCorpus(
             index: MemoryIndexDocument(
               metadata: current.index.metadata,
               entries: [MemoryIndexEntry(id: id, revision: 1, topic: 'general', summary: summary, updated: updated)],
@@ -246,7 +246,6 @@ Future<void> _seedTopicEntry(String workspaceDir, {required String summary}) asy
           ),
         );
       },
-      bootstrapCanonical: true,
     );
   } finally {
     await corpus.close();

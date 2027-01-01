@@ -129,7 +129,7 @@
     <rect class="box" x="32" y="282" width="196" height="50" rx="9"/>
     <text class="name mono-name" x="44" y="301">GuardAuditSubscriber</text>
     <text class="sub" x="44" y="317">bridges two bus events</text>
-    <g class="d"><text class="p1" x="36" y="606"><tspan class="b">GuardAuditSubscriber</tspan> · GuardBlockEvent and ToolPermissionDeniedEvent become audit entries</text><text class="p2" x="36" y="626">Lives in dartclaw_runtime so the kernel logger stays free of the bus (audit/guard_audit_subscriber.dart).</text></g>
+    <g class="d"><text class="p1" x="36" y="606"><tspan class="b">GuardAuditSubscriber</tspan> · GuardBlockEvent, ToolPermissionDeniedEvent and FailedAuthEvent become audit entries</text><text class="p2" x="36" y="626">Lives in dartclaw_runtime so the kernel logger stays free of the bus (audit/guard_audit_subscriber.dart).</text></g>
   </g></a>
   <a href="../observability-operations-architecture.md#guardauditlogger"><g class="n tint k-host" id="logger">
     <rect class="box" x="32" y="368" width="196" height="50" rx="9"/>

@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
-import 'package:dartclaw_runtime/src/knowledge/wiki_page_store.dart';
+import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_runtime/src/mcp/knowledge_write_gate.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
@@ -236,9 +236,14 @@ void main() {
       final task = Task(
         id: 'bogus-task',
         title: 'Bogus',
-        description: 'Stored by 0.28.1 with an unknown channel.',
+        description: 'Stored with an unknown channel.',
         configJson: const {
-          'origin': {'channelType': 'bogus', 'sessionKey': 'agent:main:dm:bogus:x', 'recipientId': 'x'},
+          'origin': {
+            'surface': 'slack',
+            'channelType': 'bogus',
+            'sessionKey': 'agent:main:dm:bogus:x',
+            'recipientId': 'x',
+          },
         },
         createdAt: DateTime.parse('2026-03-13T10:00:00Z'),
       );

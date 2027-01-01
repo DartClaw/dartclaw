@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
+import '../storage/schema_identity.dart';
 import 'postgres_fts_index.dart';
 
 /// Selects one fixed vector corpus prepared by the storage schema gate.
@@ -33,6 +35,8 @@ final class PostgresVectorIndex implements VectorIndex {
   final DatabaseBackend _backend;
   final VectorTable _table;
 
+  String get _digest => "encode(sha256(convert_to(chunk.${_table.chunks.textColumn},'UTF8')),'hex')";
+
   @override
   Future<List<VectorMatch>> search(
     List<double> queryVector, {
@@ -44,7 +48,11 @@ final class PostgresVectorIndex implements VectorIndex {
   }) async {
     final filter = _table.chunks.scopeClause(scope, anyLabelOf, prefix: 'chunk.');
     if (filter == null) return const [];
-    final matchingChunks = filter.clause.isEmpty ? '' : 'AND ${_linkedChunk(_table.tableName, filter.clause)}';
+    // A superseded chunk cannot consume even the last candidate slot while its postcommit replacement is pending.
+    final currentChunk = _linkedChunk(
+      _table.tableName,
+      '${filter.clause} AND $_digest = ${_table.tableName}.content_hash',
+    );
     final query = _validatedQuery(queryVector, modelFingerprint: modelFingerprint, limit: limit);
     if (_norm(query) == 0) return const [];
     final literal = _vectorLiteral(query);
@@ -57,7 +65,7 @@ final class PostgresVectorIndex implements VectorIndex {
           FROM ${_table.tableName}
           WHERE user_id = ? AND model_fingerprint = ? AND dimension = ?
             AND public.vector_dims(embedding) = ? AND public.vector_norm(embedding) > 0
-            $matchingChunks
+            AND $currentChunk
         )
         SELECT document_id, chunk_index, content_hash,
                1 - (candidates.embedding OPERATOR(public.<=>) query_vector.embedding) AS score
@@ -68,6 +76,33 @@ final class PostgresVectorIndex implements VectorIndex {
       [literal, userId, modelFingerprint, query.length, query.length, ...filter.parameters, limit],
     );
     return List.unmodifiable(rows.map((row) => _postgresMatch(row, _table)));
+  }
+
+  @override
+  Future<int> missingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async {
+    final chunks = _table.chunks;
+    final filter = chunks.scopeClause(scope, null, prefix: 'chunk.');
+    if (filter == null) return 0;
+    final rows = await _backend.query(
+      '''
+        SELECT COUNT(*) AS count FROM ${chunks.baseTable} AS chunk
+        WHERE chunk.${chunks.userColumn} = ? ${filter.clause}
+          AND NOT EXISTS (
+            SELECT 1 FROM ${_table.tableName} AS vector
+            WHERE vector.user_id = chunk.${chunks.userColumn}
+              AND vector.document_id = chunk.${chunks.idColumn}
+              AND vector.chunk_index = chunk.${chunks.chunkIndexColumn}
+              AND vector.content_hash = $_digest
+              AND vector.model_fingerprint = ?
+          )
+      ''',
+      [userId, ...filter.parameters, modelFingerprint],
+    );
+    return rows.single['count'] as int;
   }
 
   /// Whether this optional projection is installed in the active schema.
@@ -102,16 +137,17 @@ final class PostgresVectorIndex implements VectorIndex {
   }
 
   @override
-  Future<List<VectorRecord>> list({required String userId}) async {
+  Future<List<VectorRecord>> list({required String userId, Set<String>? documentIds}) async {
     final rows = await _backend.query(
       '''
         SELECT document_id, chunk_index, content_hash, model_fingerprint, dimension,
                CAST(embedding AS text) AS embedding
         FROM ${_table.tableName}
         WHERE user_id = ?
+        ${documentIds == null ? '' : 'AND document_id IN (SELECT jsonb_array_elements_text(?::jsonb))'}
         ORDER BY document_id, chunk_index
       ''',
-      [userId],
+      [userId, if (documentIds != null) jsonEncode(documentIds.toList())],
     );
     return List.unmodifiable(rows.map((row) => _postgresRecord(row, _table)));
   }
@@ -147,13 +183,18 @@ final class PostgresVectorIndex implements VectorIndex {
   }
 
   Future<void> _insert(DatabaseBackend backend, Iterable<_StoredVector> records, String userId) async {
+    // The content check and publication share the transaction. A replacement
+    // cannot slip between a successful guard and the vector insert.
+    final source = _table.chunks;
     final statement = await backend.prepare('''INSERT INTO ${_table.tableName}
          (user_id, document_id, chunk_index, content_hash, model_fingerprint, dimension, embedding)
-         VALUES (?, ?, ?, ?, ?, ?, CAST(? AS public.vector))''');
+         SELECT ?, ?, ?, ?, ?, ?, CAST(? AS public.vector)
+         FROM ${source.baseTable} chunk WHERE ${source.userColumn} = ? AND ${source.idColumn} = ?
+           AND ${source.chunkIndexColumn} = ? AND $_digest = ? FOR SHARE''');
     try {
       for (final stored in records) {
         final record = stored.record;
-        await statement.execute([
+        final inserted = await statement.execute([
           userId,
           record.documentId,
           record.chunkIndex,
@@ -161,7 +202,12 @@ final class PostgresVectorIndex implements VectorIndex {
           record.modelFingerprint,
           stored.values.length,
           _vectorLiteral(stored.values),
+          userId,
+          record.documentId,
+          record.chunkIndex,
+          record.contentHash,
         ]);
+        if (inserted != 1) throw StateError('Chunk changed before vector publication');
       }
     } finally {
       await statement.close();
@@ -195,11 +241,17 @@ Future<void> _deleteIdentities(
 ) async {
   final selected = _sortedIdentities(identities);
   if (selected.isEmpty) return;
-  final clauses = List.filled(selected.length, '(document_id = ? AND chunk_index = ?)').join(' OR ');
-  await backend.execute('DELETE FROM ${table.tableName} WHERE user_id = ? AND ($clauses)', [
-    userId,
-    for (final identity in selected) ...[identity.documentId, identity.chunkIndex],
-  ]);
+  await backend.execute(
+    '''DELETE FROM ${table.tableName} WHERE user_id = ? AND (document_id, chunk_index) IN (
+         SELECT document_id, chunk_index FROM jsonb_to_recordset(?::jsonb) AS doomed(document_id text, chunk_index bigint)
+       )''',
+    [
+      userId,
+      jsonEncode([
+        for (final identity in selected) {'document_id': identity.documentId, 'chunk_index': identity.chunkIndex},
+      ]),
+    ],
+  );
 }
 
 List<VectorIdentity> _sortedIdentities(Iterable<VectorIdentity> identities) {
@@ -312,6 +364,7 @@ double _norm(List<double> values) {
 SchemaIncompatibleException _corruptProjection(VectorTable table, String difference) => SchemaIncompatibleException(
   storeName: table.tableName,
   foundEpoch: 'current',
+  expectedEpoch: SchemaIdentity.currentEpoch,
   differences: [difference],
   action: 'Reset and rebuild only the derived vector projection.',
 );

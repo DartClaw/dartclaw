@@ -10,6 +10,90 @@ Examples in this page use `dartclaw` as the command name. If you are running fro
 - `connected mode` is the default. Commands talk to a running DartClaw server over the loopback API.
 - `standalone mode` is explicit. Commands run local logic in-process without using the server API.
 
+## Operator Recovery
+
+Run the full CLI with the intended `--config`. Protect the console and any redirected output. Use the serving administrator
+credential for connected inspection. If ownership is unverified, the process is alive but ordinary requests must wait.
+Inspect the daily token estimate, index state, retrieval coverage, pending imports and outstanding IDs separately.
+Incomplete metering can understate actual use. The live administrator’s retrieval status covers readable workspaces and
+conversations, plus the vectors for both and for shared evidence in hybrid mode. It reports `incomplete` for a stale
+index or missing vectors and `unavailable` when a workspace or projection failed at startup or a required check fails.
+Offline, lexical status covers the owner's memory index only and hybrid status is `unavailable`. Individual counts in search inspection cover your own principal. A pending import may await proof
+of a write or completion of archiving.
+
+```bash
+dartclaw status
+dartclaw status --operation 'schedule:<id>'
+dartclaw status --offline
+dartclaw status --offline --operation 'schedule:<id>'
+dartclaw status --offline --restore
+```
+
+Connected inspection sends the ID in an authenticated request body. `no_match` means that owner found no record.
+For unavailable details check storage readiness and administrator access. Use `--offline` to read the verified local
+installation without a server request. For a replacement, follow the [recovery inventory](postgresql.md#back-up-and-restore)
+first. Check subsequent revocations, one-shot triggers and remote effects independently.
+
+For a known metered attempt, query `status --operation 'usage:<id>'`. A missing reading is a budget gap.
+It provides no dispatch evidence. A turn reservation alone has no conflict. Inspect the matching provider
+operation for a dispatch boundary, even when a new turn is eligible.
+
+### Record a disposition
+
+Stop all writers. Use the original runtime role and protected instance files on the local machine. Save the JSON
+from the selected operation as `expected` in a private file. Copy the full view, including the target fingerprint,
+phase and revision. Compare receiver evidence with the protected target and attempt before certifying it.
+Supply a regular file readable only by the operator (mode 0600). Keep the ID and evidence out of URLs, shell history,
+tickets and logs. Replace the empty object below with the saved view.
+
+```json
+{"expected": {}, "action": "confirm", "receipt": "receiver-confirmation-reference"}
+```
+
+```bash
+dartclaw resolve --input /protected/disposition.json
+dartclaw status --offline --operation 'schedule:<id>'
+```
+
+| Owner | Disposition and proof |
+|---|---|
+| `schedule` | `hold` quarantines the selected queued phase. `confirm` records a matching execution or delivery receipt. Settling execution without its result authorizes no delivery. |
+| `workflow` | `hold` quarantines a ready slot. `confirm` requires the receiver receipt and the executor’s JSON `result` object. Use `{}` only for terminal cleanup or a skipped commit. |
+| `task` | Verify each step separately. Supply the original worker outcome, matching Git revision or pull request URL. Disk conflicts require the owner's file checks. |
+| `channel`, `provider` | Confirm a native message or a provider action with its own receiver evidence. Neither receipt certifies the other. |
+| `review`, `attachment`, `import` | Use `verify` to check the original file, removal, journal witness or destination through the owner. Missing or conflicting proof keeps the hold. |
+
+For workflow confirmation use the output recorded by the receiver. A publish result requires `status`, `branch`,
+`remote`, `prUrl`, and string lists for `heldPaths` and `warnings`. Include `heldCandidate` when `status` is `held`.
+For a local landing (`land`), supply only `{"keptReason": null}` if the base contains the work. If the work
+stayed on the integration branch, supply the recorded nonempty reason as `keptReason`.
+For a shell step include `success` and the complete `outputs`. Prefix the step's own record with its ID:
+`<step>.status`, `<step>.exitCode`, `<step>.tokenCount` and, on success, `<step>.workdir`. Add each output the step
+declares under its bare name. `resolve` refuses a successful result that lacks one. A failure includes its error in
+both the result and `<step>.error`.
+If recovery or resume flags an unreadable prior confirmation, inspect the operation again and confirm the corrected
+output with the original receipt. The receiver stays fenced during repair.
+
+For a lost verification reply, resubmit the original protected input. Review and attachment records retain the
+verified outcome while the target still matches. If the conversation of a pending review was deleted, the first reply
+reports the outcome and no record remains for a repeat. Imports accept the same disposition until the claim advances
+again or is archived.
+
+For a proven absence use `{"expected": {}, "action": "no-effect", "excludedLateCompletion": true}` only when
+the prior action did not occur **and** the receiver excludes late completion. Workflows also require a receipt of
+the exclusion. A timeout, empty target or missing dispatch reply alone is inconclusive. Keep conflicts held.
+`resolve` never sends. After negative proof, select the newly inspected resumable schedule with `"action":"resume"`
+to make the original eligible for its scheduler. For other owners use the original authorized retry or resume path.
+
+After rotating a PostgreSQL login, refresh the configured reference and repeat `status --offline`. Keep the old login
+retired. A refusal leaves the input in the protected directory for inspection. Check exit status before accepting any
+output. `no_match` is a completed lookup. Unavailable details mean the authority could not answer.
+
+Inspect the same ID after a lost connection. Check the disposition, revision and receipt fingerprint against
+independent evidence. For an exact comparison compute SHA-256 over compact UTF-8 JSON
+`[owner,id,receipt]` using the captured coordinates and the original protected receipt. Submit the original evidence again only if it matches the receiver’s record. The owner returns the existing outcome.
+Keep conflicting evidence for investigation. Never submit a guessed result or use a new ID to bypass the hold.
+
 ## Connected Mode
 
 Connected mode is the default for `workflow run`, `workflow status`, `workflow runs`, `workflow pause`, `workflow resume`, and `workflow cancel`.

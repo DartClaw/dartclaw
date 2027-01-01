@@ -4,7 +4,6 @@ export '../restart_service.dart' show readRestartPending, writeRestartPending;
 export 'config_api_routes.dart' show configApiRoutes;
 export 'config_routes.dart' show configRoutes;
 export 'event_bus_sse_bridge.dart' show EventBusSseBridge;
-export 'goal_routes.dart' show goalRoutes;
 export 'memory_routes.dart' show memoryRoutes;
 export 'project_routes.dart' show projectRoutes;
 export 'provider_routes.dart' show providerRoutes;

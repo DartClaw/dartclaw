@@ -5,12 +5,7 @@ import 'package:dartclaw_runtime/src/task/task_event_recorder.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
 
 Future<void> main(List<String> args) async {
-  final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-  final backend = await PostgresBackend.open(
-    dsn: uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString(),
-    namespace: args.single,
-    poolSize: 1,
-  );
+  final backend = await PostgresBackend.open(dsn: args.single, poolSize: 1);
   final tasks = TaskService(
     DatabaseTaskRepository(backend),
     agentExecutionRepository: DatabaseAgentExecutionRepository(backend),

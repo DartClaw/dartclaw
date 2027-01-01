@@ -126,7 +126,6 @@ void main() {
 
 Future<void> _withReviewStack(Future<void> Function(_ReviewStack stack) body) =>
     withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       final events = TaskEventService(backend);
       final feedback = ReviewFeedbackRepository(backend);
       final tasks = TaskService(

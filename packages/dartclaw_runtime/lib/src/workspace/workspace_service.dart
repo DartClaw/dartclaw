@@ -18,7 +18,6 @@ class WorkspaceService {
 
   String get workspaceDir => DartclawConfig.workspaceDirFor(dataDir);
   String get logsDir => p.join(dataDir, 'logs');
-  String get sessionsDir => p.join(dataDir, 'sessions');
 
   /// Validates every managed agent home without changing the filesystem.
   void validateManagedAgents(Iterable<AgentWorkspace> workspaces) {
@@ -75,7 +74,6 @@ class WorkspaceService {
   /// in the workspace directory. Git failure does not prevent scaffolding.
   Future<void> scaffold({WorkspaceGitSync? gitSync}) async {
     Directory(workspaceDir).createSync(recursive: true);
-    Directory(sessionsDir).createSync(recursive: true);
     Directory(logsDir).createSync(recursive: true);
 
     _scaffoldFile(p.join(workspaceDir, 'AGENTS.md'), defaultAgentsMd);

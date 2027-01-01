@@ -6,8 +6,13 @@ This profile provides a pre-configured environment with custom workflow workspac
 
 The `run.sh` script handles config templating (absolute paths for `data_dir` and `workflow.workspace_dir`) and supports both CLI and server modes.
 
-Set `DARTCLAW_POSTGRES_URL` to a dedicated PostgreSQL 14+ database before serving or running a workflow. This profile
+Set `DARTCLAW_POSTGRES_URL` to a dedicated, empty PostgreSQL 14+ database before serving or running a workflow. This profile
 keeps its data across commands, so it does not create a disposable database.
+
+The first server start creates the installation in `.agent_temp/testing/workflows-profile/` (the working directory) and
+copies the tracked `data/` seed into it. `DARTCLAW_WORKFLOWS_DATA_DIR` selects another directory, which must be new or
+already installed when the server starts. The installation and its database belong together: replace both to start over.
+Until then, `run.sh` commands other than the server use the seed.
 
 ## Built-In Workflow Source
 
@@ -16,14 +21,15 @@ This profile reads the one built-in workflow, `implement-plan`, in place from th
 written to the profile's data directory.
 
 `code-review` and `propose-improvements` are starting points in `plugin/workflows/`, which the profile does not load.
-To run one, copy it into the profile's gitignored instance definitions before starting the server:
+After the first installation, copy one into the working directory and restart the server:
 
 ```bash
-mkdir -p dev/testing/profiles/workflows/data/workflows/custom
-cp plugin/workflows/code-review.yaml dev/testing/profiles/workflows/data/workflows/custom/
+custom="${DARTCLAW_WORKFLOWS_DATA_DIR:-.agent_temp/testing/workflows-profile}/workflows/custom"
+mkdir -p "$custom"
+cp plugin/workflows/code-review.yaml "$custom/"
 ```
 
-With `DARTCLAW_WORKFLOWS_DATA_DIR` set, copy into its `workflows/custom/` instead. Do not copy into the fixture
+Do not copy into the fixture
 repository: `fixture.sh check` fails on the extra file and `fixture.sh reset` deletes it. The copy does not follow later
 edits to `plugin/workflows/`, so delete it when done.
 
@@ -31,11 +37,11 @@ If you need profile-specific workflow behavior, add a separate profile with inte
 
 ## Fixture Preflight
 
-The `workflow-test-todo-app` repository lives under `dev/testing/profiles/workflows/data/projects/` as a nested git checkout (gitignored). On a fresh checkout, clone it first:
+The `workflow-test-todo-app` repository lives under `projects/` in the working directory. The server clones it when it is missing. To clone it yourself, start the server once first, because an installation needs an empty directory:
 
 ```bash
 git clone https://github.com/DartClaw/workflow-test-todo-app.git \
-  dev/testing/profiles/workflows/data/projects/workflow-test-todo-app
+  .agent_temp/testing/workflows-profile/projects/workflow-test-todo-app
 ```
 
 Reset it before every smoke or publish run:
@@ -257,7 +263,7 @@ It also sets `projects.workflow-test-todo-app.credentials: github-main`, so publ
 |----------|----------|--------------------|--------------------|
 | `implement-plan` | An existing plan, or one story of it | `FEATURE` | `PROJECT`, `BRANCH`, `MAX_PARALLEL` |
 | `code-review` | PR or branch review | `TARGET` | `BRANCH`, `PR_NUMBER`, `BASE_BRANCH`, `PROJECT` |
-| `propose-improvements` | Proposals from recurring review findings (server only) | `PROJECT` | `SINCE`, `UNTIL` |
+| `propose-improvements` | One pull request for recurring review findings (server only) | `PROJECT` | `SINCE`, `UNTIL` |
 
 ## Configuration
 
@@ -282,5 +288,4 @@ data/
     AGENTS.md             # Fixture-specific instructions for workflow agents
     TOOLS.md              # Tool/command reference
   workspace/              # Behavior files for interactive chat sessions
-  sessions/               # Session data (auto-created)
 ```

@@ -25,10 +25,9 @@ Common issues when running DartClaw as a personal assistant or automation platfo
 
 ### Job fires but `announce` doesn't reach my phone
 
-> **Known limitation**: `announce` delivery is currently a placeholder. Job results are logged but not routed to channels or web sessions. This is tracked for implementation. For now, use `delivery: none` and check cron session results in the web UI sidebar, or use `delivery: webhook` to POST results to an external endpoint.
+`announce` notifies every open web page and messages the active DM conversations on registered channels. When nobody is there, the run reads **not delivered** in Runs with **Show background runs** on, and its row opens the result.
 
-If/when announce routing is implemented:
-1. **Is a channel connected?** `announce` will need at least one active target. Check `/settings` in the web UI for channel connection status
+1. **Is a channel connected?** `announce` reaches a phone only through a DM conversation that is already active. Check `/settings` in the web UI for channel connection status
 2. **Check channel health**: WhatsApp requires the GOWA sidecar to be running and paired. Signal requires `signal-cli` to be running and an account to be linked. Google Chat uses webhooks (no sidecar)
 3. **Check logs**: Look for "announce" or "delivery" in the logs to see where the result was routed
 
@@ -71,7 +70,8 @@ If/when announce routing is implemented:
      git_sync:
        push_enabled: true
    ```
-3. **Authentication**: SSH keys or credential helpers must be configured for the git user running `dartclaw`. Test with `cd <data_dir>/workspace && git push` manually
+3. **Authentication**: SSH keys or credential helpers must be configured for the git user running `dartclaw`. Test with `cd <data_dir>/workspace && git push --dry-run origin HEAD` manually
+4. **Does the remote already have commits?** A repository created with a README rejects the first push to that branch. Use an empty one, or merge its branch into the workspace first
 
 ## Channels
 
@@ -79,13 +79,13 @@ If/when announce routing is implemented:
 
 1. **Is GOWA running?** The WhatsApp sidecar must be running and paired. Check `/settings` in the web UI
 2. **Is the sender allowlisted?** If `dm_access: allowlist`, the sender's JID must be in `dm_allowlist`. JID format: international phone number + `@s.whatsapp.net` (e.g., `+49 123 456 7890` → `491234567890@s.whatsapp.net`)
-3. **Is the sender paired?** If `dm_access: pairing`, the sender must be approved via the pairing flow in the web UI at `/settings/channels/whatsapp`
+3. **Is the sender paired?** If `dm_access: pairing`, the sender must be approved at `/settings/channels/whatsapp`. Choose **Approve with development access** there, or bind a restricted agent on the row; otherwise the contact cannot chat
 4. **A guard blocking?** A tool call the turn made may have been refused by the command, file, network, or content guard. Check the guard audit log at `/health-dashboard`
 
 ### Google Chat bot not responding
 
 1. **Is the webhook URL correct?** The Google Chat app must be configured to send events to `https://<your-host>/integrations/googlechat` (or your custom `channels.google_chat.webhook_path`)
-2. **Is JWT verification passing?** Check logs for authentication errors. The `service_account` must match the GCP project
+2. **Is JWT verification passing?** The guard audit log at `/health-dashboard` shows `invalid_google_chat_jwt` under guard `FailedAuth` when it is not; set `logging.level: FINE` to log the cause. The `service_account` must match the GCP project
 3. **Is the sender allowlisted?** Check `dm_access` and `dm_allowlist` settings
 
 ## General
@@ -100,9 +100,9 @@ If/when announce routing is implemented:
 
 1. **Check cron frequency**: A 5-minute interval job makes ~288 API calls/day. Consider whether you need that frequency
 2. **Use a cheaper global model**: Set `agent.model: haiku` to reduce costs across all turns (cron, heartbeat, and chat share the same model). Use per-task `configJson.model` overrides for work that needs a more capable model
-3. **Check `max_turns`**: High `max_turns` values allow the agent to use more tool calls per session. Lower values cap API usage per job
+3. **Check `max_turns`**: High `max_turns` values allow the agent to use more tool calls per session. Lower values cap API usage per job. Only Claude enforces the limit; Codex and ACP agents ignore it
 4. **Review heartbeat interval**: A 30-minute heartbeat with an active HEARTBEAT.md checklist also consumes tokens. Consider 60 or 120 minutes if your checklist is simple
-5. **Monitor usage**: Check the memory dashboard at `/memory` for token usage trends (if `usage.budget_warning_tokens` is configured)
+5. **Monitor usage**: Run `dartclaw metrics` for tokens per task, workflow run and prompt-job fire, and set `governance.budget.daily_tokens` to limit a day
 
 ### How do I know my assistant is working?
 

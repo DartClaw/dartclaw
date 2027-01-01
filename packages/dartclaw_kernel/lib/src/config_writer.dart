@@ -7,6 +7,7 @@ import 'package:yaml_edit/yaml_edit.dart';
 
 import 'config_meta.dart';
 import 'config_validator.dart';
+import 'provider_identity.dart';
 
 final _log = Logger('ConfigWriter');
 
@@ -20,7 +21,8 @@ class _WriteOp {
 ///
 /// Edits are surgical: comments, blank lines, key ordering, and unknown keys
 /// outside the edited paths survive. A value written over an existing subtree
-/// replaces it whole, comments inside it included. A symlinked [configPath] is
+/// replaces it whole, comments inside it included; a map of named entries is
+/// merged by entry instead (see [updateFields]). A symlinked [configPath] is
 /// written through to its target; the link survives. Thread-safe via internal
 /// write queue (serialized operations).
 class ConfigWriter {
@@ -51,7 +53,10 @@ class ConfigWriter {
   /// [updates] maps dot-separated YAML paths to new values.
   /// Example: `{'agent.model': 'sonnet', 'port': 3001}`
   ///
-  /// A null value removes the key.
+  /// A null value removes the key. A map written to a
+  /// [ConfigFieldType.objectMap] field is merged by entry key: a named entry
+  /// replaces the stored one whole, a null entry deletes it, and an entry the
+  /// map does not name stays.
   /// Throws [FileSystemException] if the config file doesn't exist.
   /// Throws [StateError] if backup creation fails.
   Future<void> updateFields(Map<String, dynamic> updates) {
@@ -71,17 +76,29 @@ class ConfigWriter {
     return op.completer.future;
   }
 
-  Future<void> _doUpdate(Map<String, dynamic> updates) async {
-    final file = File(configPath);
+  /// The file as [updateFields] would leave it, without writing it.
+  Future<String> previewFields(Map<String, dynamic> updates) async =>
+      _edited(await File(configPath).readAsString(), updates);
 
-    // Read current content (fresh read — no cache)
-    final content = await file.readAsString();
-
+  String _edited(String content, Map<String, dynamic> updates) {
     final editor = YamlEditor(content);
     for (final entry in updates.entries) {
+      final path = entry.key.split('.');
       final value = entry.value;
-      applyEdit(editor, entry.key.split('.'), value == null ? null : _persistable(entry.key, value as Object));
+      final field = ConfigMeta.fields[entry.key];
+      if (value is Map && field?.type == ConfigFieldType.objectMap) {
+        _mergeEntries(editor, path, value, providerKeyed: field!.providerKeyed);
+      } else {
+        applyEdit(editor, path, value == null ? null : _persistable(entry.key, value as Object));
+      }
     }
+    return editor.toString();
+  }
+
+  Future<void> _doUpdate(Map<String, dynamic> updates) async {
+    final file = File(configPath);
+    // Fresh read, no cache.
+    final edited = _edited(await file.readAsString(), updates);
 
     // Backup: copy current file to .bak — abort on failure
     try {
@@ -95,8 +112,31 @@ class ConfigWriter {
     // detach the instance from the file the operator versions.
     final targetPath = await file.resolveSymbolicLinks();
     final tempFile = File('$targetPath.tmp');
-    await tempFile.writeAsString(editor.toString());
+    await tempFile.writeAsString(edited);
     await tempFile.rename(targetPath);
+  }
+
+  static void _mergeEntries(
+    YamlEditor editor,
+    List<String> path,
+    Map<Object?, Object?> entries, {
+    required bool providerKeyed,
+  }) {
+    final stored = editor.parseAt(path, orElse: () => wrapAsYamlNode(null)).value;
+    if (stored is! Map) {
+      final added = {...entries}..removeWhere((_, entry) => entry == null);
+      if (added.isNotEmpty) applyEdit(editor, path, added);
+      return;
+    }
+    // The loader reads `Claude` and `claude`, or 1 and "1", as one entry. A second spelling would lose to the stored
+    // one or stop the next start.
+    String nameOf(Object? key) => providerKeyed ? ProviderIdentity.normalize('$key') : '$key';
+    for (final MapEntry(:key, :value) in entries.entries) {
+      final spellings = stored.keys.where((existing) => nameOf(existing) == nameOf(key)).toList();
+      for (final spelling in value == null ? spellings : [spellings.firstOrNull ?? '$key']) {
+        applyEdit(editor, [...path, spelling], value);
+      }
+    }
   }
 
   /// Narrows a whole-number `double` to `int` for a field declared
@@ -121,7 +161,7 @@ class ConfigWriter {
   /// from a document – are handed to the editor as plain Dart maps and lists.
   /// A `YamlNode` re-emits in its source style, so a flow collection read from
   /// the file would land at column 0 and the edit would assert.
-  static void applyEdit(YamlEditor editor, List<String> path, Object? value) {
+  static void applyEdit(YamlEditor editor, List<Object?> path, Object? value) {
     if (value == null) {
       try {
         editor.remove(path);

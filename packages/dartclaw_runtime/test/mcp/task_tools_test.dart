@@ -8,8 +8,7 @@ import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_runtime/src/mcp/task_tools.dart';
 import 'package:dartclaw_runtime/src/task/task_review_service.dart';
 import 'package:dartclaw_runtime/src/task/task_service.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeChannel, FakeGuard, FakeThreadedNotifications, InMemoryTaskRepository, RecordingMessageQueue;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeGuard, InMemoryTaskRepository;
 import 'package:test/test.dart';
 
 import '../guard_audit_test_support.dart';
@@ -18,8 +17,8 @@ import '../task/channel_notification_test_support.dart';
 import '../task/task_executor_test_support.dart' show initGitRepo;
 import 'mcp_test_support.dart';
 
-/// The six tools this suite covers, in registration order.
-const _taskToolNames = ['task_create', 'task_review', 'task_list', 'review_list', 'task_bind', 'task_unbind'];
+/// The four tools this suite covers, in registration order.
+const _taskToolNames = ['task_create', 'task_review', 'task_list', 'review_list'];
 
 Task _task({
   required String id,
@@ -42,29 +41,17 @@ void main() {
   late Directory tempDir;
   late InMemoryTaskRepository repo;
   late TaskService tasks;
-  late ThreadBindingStore bindings;
   late RecordingGuardAuditLogger audit;
   late RecordingGuardAuditLogger gateAudit;
-  late ChannelManager channels;
   var adminSenders = <String>[];
 
   setUp(() async {
     tempDir = Directory.systemTemp.createTempSync('dartclaw_task_tools_');
     repo = InMemoryTaskRepository();
     tasks = TaskService(repo);
-    bindings = ThreadBindingStore(File('${tempDir.path}/thread_bindings.json'));
-    await bindings.load();
     audit = RecordingGuardAuditLogger();
     gateAudit = RecordingGuardAuditLogger();
     adminSenders = [];
-    channels = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
-      ..registerChannel(
-        FakeChannel(name: 'gchat', type: ChannelType.googlechat, threadedNotifications: FakeThreadedNotifications()),
-      )
-      ..registerChannel(
-        FakeChannel(name: 'slack', type: ChannelType.slack, threadedNotifications: FakeThreadedNotifications()),
-      )
-      ..registerChannel(FakeChannel(name: 'wa', type: ChannelType.whatsapp));
   });
 
   tearDown(() async {
@@ -79,50 +66,26 @@ void main() {
     dataDir: tempDir.path,
   );
 
-  /// Registers the six real tools on the real dispatch seam.
+  /// Registers the four real tools on the real dispatch seam.
   ///
   /// Guard evaluation and audit come from [McpProtocolHandler]; nothing in the
   /// tools participates, which is what the negative controls prove.
-  McpProtocolHandler handlerWith({
-    GuardChain? chain,
-    GuardAuditLogger? sink,
-    ThreadBindingStore? bindingStore,
-    MergeExecutor? mergeExecutor,
-  }) => McpProtocolHandler(guardChain: chain, auditLogger: sink)
-    ..registerTool(TaskCreateTool(tasks: tasks))
-    ..registerTool(
-      TaskReviewTool(
-        reviews: reviewService(mergeExecutor: mergeExecutor),
-        isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-        auditLogger: gateAudit,
-      ),
-    )
-    ..registerTool(TaskListTool(tasks: tasks))
-    ..registerTool(ReviewListTool(tasks: tasks))
-    ..registerTool(
-      TaskBindTool(
-        tasks: tasks,
-        bindings: bindingStore,
-        channels: channels,
-        authority: loadedNotificationOrigin,
-        isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-        auditLogger: gateAudit,
-      ),
-    )
-    ..registerTool(
-      TaskUnbindTool(
-        tasks: tasks,
-        authority: loadedNotificationOrigin,
-        bindings: bindingStore,
-        isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
-        auditLogger: gateAudit,
-      ),
-    );
+  McpProtocolHandler handlerWith({GuardChain? chain, GuardAuditLogger? sink, MergeExecutor? mergeExecutor}) =>
+      McpProtocolHandler(guardChain: chain, auditLogger: sink)
+        ..registerTool(TaskCreateTool(tasks: tasks))
+        ..registerTool(
+          TaskReviewTool(
+            reviews: reviewService(mergeExecutor: mergeExecutor),
+            isAdmin: GovernanceConfig(adminSenders: adminSenders).isAdmin,
+            auditLogger: gateAudit,
+          ),
+        )
+        ..registerTool(TaskListTool(tasks: tasks))
+        ..registerTool(ReviewListTool(tasks: tasks));
 
-  McpProtocolHandler passingHandler({ThreadBindingStore? bindingStore, MergeExecutor? mergeExecutor}) => handlerWith(
+  McpProtocolHandler passingHandler({MergeExecutor? mergeExecutor}) => handlerWith(
     chain: GuardChain(guards: [FakeGuard.pass()]),
     sink: audit,
-    bindingStore: bindingStore,
     mergeExecutor: mergeExecutor,
   );
 
@@ -557,244 +520,12 @@ void main() {
     });
   });
 
-  group('S08 task_bind binds an explicit thread and refuses every ambiguous case', () {
-    setUp(() async {
-      await repo.insert(_task(id: 'live-1', status: TaskStatus.running));
-      await repo.insert(_task(id: 'live-2', status: TaskStatus.running));
-      await repo.insert(_task(id: 'done-1', status: TaskStatus.accepted));
-    });
-
-    test('concurrent task_bind calls allow only one task to claim a free thread', () async {
-      final handler = passingHandler(bindingStore: bindings);
-      final replies = await Future.wait([
-        for (final id in ['live-1', 'live-2'])
-          callTool(handler, 'task_bind', arguments: {'task_id': id, 'channel_type': 'googlechat', 'thread_id': 'free'}),
-      ]);
-      final results = replies.map(toolResult).map(resultPayload);
-      expect(results.where((r) => r['reason'] == 'thread_conflict'), hasLength(1));
-      final winner = results.singleWhere((r) => r['created'] == true);
-      await bindings.load();
-      expect(bindings.lookupByThread('googlechat', 'free')?.targetId, winner['task_id']);
-    });
-
-    test('a live task and a free thread bind by task ID', () async {
-      final payload = resultPayload(
-        toolResult(
-          await callTool(
-            passingHandler(bindingStore: bindings),
-            'task_bind',
-            arguments: {'task_id': 'live-1', 'channel_type': 'googlechat', 'thread_id': 'spaces/AAA/threads/BBB'},
-          ),
-        ),
-      );
-
-      expect(payload['created'], isTrue);
-      expect(payload['task_id'], 'live-1');
-      expect(payload.containsKey('session_key'), isFalse);
-      final stored = bindings.lookupByThread('googlechat', 'spaces/AAA/threads/BBB')!;
-      expect(stored.targetId, 'live-1');
-    });
-
-    test('a terminal task and a thread bound elsewhere are each refused by reason', () async {
-      final handler = passingHandler(bindingStore: bindings);
-      await callTool(
-        handler,
-        'task_bind',
-        arguments: {'task_id': 'live-1', 'channel_type': 'googlechat', 'thread_id': 'thread-taken'},
-      );
-
-      final terminal = toolResult(
-        await callTool(
-          handler,
-          'task_bind',
-          arguments: {'task_id': 'done-1', 'channel_type': 'googlechat', 'thread_id': 'thread-free'},
-        ),
-      );
-      final conflict = toolResult(
-        await callTool(
-          handler,
-          'task_bind',
-          arguments: {'task_id': 'live-2', 'channel_type': 'googlechat', 'thread_id': 'thread-taken'},
-        ),
-      );
-
-      expect(resultPayload(terminal)['reason'], 'terminal_task');
-      expect(resultPayload(conflict)['reason'], 'thread_conflict');
-      expect(resultPayload(conflict)['bound_task_id'], 'live-1');
-      expect(bindings.lookupByThread('googlechat', 'thread-free'), isNull);
-      expect(bindings.lookupByThread('googlechat', 'thread-taken')!.targetId, 'live-1');
-    });
-
-    test('a channel with no thread identity is not offered and is refused when named', () async {
-      final handler = passingHandler(bindingStore: bindings);
-      final schema = TaskBindTool(
-        tasks: tasks,
-        bindings: bindings,
-        channels: channels,
-        isAdmin: (_) => true,
-      ).inputSchema;
-      final offered = ((schema['properties'] as Map)['channel_type'] as Map)['enum'] as List;
-
-      expect(
-        offered,
-        unorderedEquals(['googlechat', 'slack']),
-        reason: 'exactly the registered channels that declare the thread capability',
-      );
-
-      channels.registerChannel(
-        FakeChannel(name: 'sig', type: ChannelType.signal, threadedNotifications: FakeThreadedNotifications()),
-      );
-      final later = TaskBindTool(
-        tasks: tasks,
-        bindings: bindings,
-        channels: channels,
-        isAdmin: (_) => true,
-      ).inputSchema;
-      expect(
-        (((later['properties'] as Map)['channel_type'] as Map)['enum'] as List),
-        contains('signal'),
-        reason: 'a channel registered after the tool still counts, because the choices are read at each call',
-      );
-
-      final refused = toolResult(
-        await callTool(
-          handler,
-          'task_bind',
-          arguments: {'task_id': 'live-1', 'channel_type': 'whatsapp', 'thread_id': '120363000@g.us'},
-        ),
-      );
-      expect(refused['isError'], isTrue);
-      expect(resultPayload(refused)['reason'], 'invalid_request');
-      expect(bindings.lookupByThread('whatsapp', '120363000@g.us'), isNull);
-    });
-
-    test('with no threading channel registered the schema offers no empty enum and every channel is refused', () async {
-      final unthreaded = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults())
-        ..registerChannel(FakeChannel(name: 'wa', type: ChannelType.whatsapp));
-      final tool = TaskBindTool(tasks: tasks, bindings: bindings, channels: unthreaded, isAdmin: (_) => true);
-
-      final channelProperty = ((tool.inputSchema['properties'] as Map)['channel_type'] as Map);
-      final refused = await tool.call({'task_id': 'live-1', 'channel_type': 'whatsapp', 'thread_id': 'T1'});
-
-      expect(channelProperty.containsKey('enum'), isFalse, reason: 'an empty enum is not a valid schema');
-      expect(refused, isA<ToolResultError>());
-      expect(bindings.lookupByThread('whatsapp', 'T1'), isNull);
-    });
-
-    test('a thread a workflow run holds answers a conflict naming the run and keeps its binding', () async {
-      final now = DateTime.now();
-      await bindings.create(
-        ThreadBinding.run(
-          channelType: 'slack',
-          threadId: 'C1:1700000000.000100',
-          runId: 'run-9',
-          createdAt: now,
-          lastActivity: now,
-        ),
-      );
-
-      final conflict = toolResult(
-        await callTool(
-          passingHandler(bindingStore: bindings),
-          'task_bind',
-          arguments: {'task_id': 'live-1', 'channel_type': 'slack', 'thread_id': 'C1:1700000000.000100'},
-        ),
-      );
-
-      expect(conflict['isError'], isTrue);
-      expect(resultPayload(conflict)['reason'], 'thread_conflict');
-      expect(resultPayload(conflict)['bound_run_id'], 'run-9');
-      expect(resultText(conflict), contains('run-9'));
-      expect(bindings.lookupByRun('run-9'), hasLength(1));
-      expect(bindings.lookupByTask('live-1'), isEmpty);
-    });
-
-    test('binding the same task and thread twice reports the existing binding without duplicating it', () async {
-      final handler = passingHandler(bindingStore: bindings);
-      const args = {'task_id': 'live-1', 'channel_type': 'googlechat', 'thread_id': 'thread-repeat'};
-
-      final first = resultPayload(toolResult(await callTool(handler, 'task_bind', arguments: args)));
-      final second = toolResult(await callTool(handler, 'task_bind', arguments: args));
-
-      expect(first['created'], isTrue);
-      expect(second['isError'], isNull, reason: 'an identical binding is the state the caller asked for');
-      expect(resultPayload(second)['created'], isFalse);
-      expect(bindings.lookupByTask('live-1'), hasLength(1));
-    });
-  });
-
-  group('S09 task_unbind removes every binding for a task and says so when there were none', () {
-    test('both bindings are removed, the count is reported, and the removal survives a reload', () async {
-      await repo.insert(_task(id: 'bound-1', status: TaskStatus.running));
-      final handler = passingHandler(bindingStore: bindings);
-      for (final thread in ['thread-a', 'thread-b']) {
-        await callTool(
-          handler,
-          'task_bind',
-          arguments: {'task_id': 'bound-1', 'channel_type': 'googlechat', 'thread_id': thread},
-        );
-      }
-
-      final payload = resultPayload(
-        toolResult(await callTool(handler, 'task_unbind', arguments: {'task_id': 'bound-1'})),
-      );
-      expect(payload['removed'], 2);
-      expect(bindings.lookupByTask('bound-1'), isEmpty);
-
-      // The reported count must already be durable — `task_unbind` returns only
-      // after `deleteByTaskId` has persisted.
-      final reloaded = ThreadBindingStore(File('${tempDir.path}/thread_bindings.json'));
-      await reloaded.load();
-      expect(reloaded.lookupByTask('bound-1'), isEmpty, reason: 'the removal must outlive the in-memory map');
-    });
-
-    test('unbinding a task with no bindings is a success stating that none existed', () async {
-      final result = toolResult(
-        await callTool(passingHandler(bindingStore: bindings), 'task_unbind', arguments: {'task_id': 'never-bound'}),
-      );
-
-      expect(result['isError'], isNull);
-      expect(resultPayload(result)['removed'], 0);
-    });
-  });
-
-  group('S10 negative control: the binding tools refuse cleanly when no binding store is wired', () {
-    test('both report the disabled store as a tool error rather than throwing or succeeding', () async {
-      await repo.insert(_task(id: 'live-1', status: TaskStatus.running));
-      final handler = passingHandler();
-
-      final bind = toolResult(
-        await callTool(
-          handler,
-          'task_bind',
-          arguments: {'task_id': 'live-1', 'channel_type': 'googlechat', 'thread_id': 'thread-x'},
-        ),
-      );
-      final unbind = toolResult(await callTool(handler, 'task_unbind', arguments: {'task_id': 'live-1'}));
-
-      for (final result in [bind, unbind]) {
-        expect(result['isError'], isTrue);
-        expect(resultPayload(result)['reason'], 'thread_binding_not_enabled');
-      }
-    });
-  });
-
-  group('S11 negative control: a guard block refuses each of the six tools with no side effect', () {
-    test('all six are JSON-RPC successes carrying isError, with one deny entry each and no state change', () async {
+  group('S11 negative control: a guard block refuses each of the four tools with no side effect', () {
+    test('all four are JSON-RPC successes carrying isError, with one deny entry each and no state change', () async {
       await repo.insert(_task(id: 'guarded-1', status: TaskStatus.review, createdAt: DateTime.utc(2026, 1, 1)));
-      await bindings.create(
-        ThreadBinding.task(
-          channelType: 'googlechat',
-          threadId: 'guarded-thread',
-          taskId: 'guarded-1',
-          createdAt: DateTime.utc(2026, 1, 1),
-          lastActivity: DateTime.utc(2026, 1, 1),
-        ),
-      );
       final handler = handlerWith(
         chain: GuardChain(guards: [FakeGuard.block('mcp task tools disabled')]),
         sink: audit,
-        bindingStore: bindings,
       );
 
       const argumentsByTool = <String, Map<String, dynamic>>{
@@ -802,8 +533,6 @@ void main() {
         'task_review': {'task_id': 'guarded-1', 'action': 'accept'},
         'task_list': <String, dynamic>{},
         'review_list': <String, dynamic>{},
-        'task_bind': {'task_id': 'guarded-1', 'channel_type': 'googlechat', 'thread_id': 'free-thread'},
-        'task_unbind': {'task_id': 'guarded-1'},
       };
 
       for (final name in _taskToolNames) {
@@ -821,8 +550,6 @@ void main() {
 
       expect(await tasks.list(), hasLength(1));
       expect((await tasks.get('guarded-1'))!.status, TaskStatus.review);
-      expect(bindings.lookupByThread('googlechat', 'free-thread'), isNull);
-      expect(bindings.lookupByTask('guarded-1'), hasLength(1));
     });
   });
 
@@ -841,20 +568,17 @@ void main() {
       delegated: delegated,
     );
 
-    const bindArguments = {'task_id': 'bind-1', 'channel_type': 'googlechat', 'thread_id': 'spaces/AAA/threads/T1'};
-
     McpProtocolHandler handlerFor(TurnProvenance? turn) {
-      final handler = passingHandler(bindingStore: bindings);
+      final handler = passingHandler();
       return turn == null ? handler : handler.forCaller(harnessRunning(() => turn));
     }
 
-    List<AuditEntry> gateEntries(String guard) => gateAudit.entries.where((e) => e.guard == guard).toList();
+    Iterable<AuditEntry> gateEntries() => gateAudit.entries.where((e) => e.guard == 'TaskReviewGate');
 
     setUp(() async {
       adminSenders = ['users/admin'];
       final origin = testWorkOrigin(ChannelType.googlechat, 'spaces/AAA', threadId: 'spaces/AAA/threads/T1');
       await repo.insert(_task(id: 'gate-1', status: TaskStatus.review, origin: origin));
-      await repo.insert(_task(id: 'bind-1', status: TaskStatus.running, origin: origin));
     });
 
     for (final (action, feedback) in [('accept', null), ('reject', null), ('push_back', 'Add tests')]) {
@@ -872,10 +596,9 @@ void main() {
           expect(result['isError'], isTrue);
           expect(resultPayload(result)['reason'], 'not_admin');
           expect((await tasks.get('gate-1'))!.status, TaskStatus.review);
-          expect(
-            gateEntries('TaskReviewGate').map((e) => (e.hook, e.tool, e.decision, e.verdict, e.channel, e.peerId)),
-            [('tool', 'task_$action', 'deny', 'block', 'googlechat', 'users/member')],
-          );
+          expect(gateEntries().map((e) => (e.hook, e.tool, e.decision, e.verdict, e.channel, e.peerId)), [
+            ('tool', 'task_$action', 'deny', 'block', 'googlechat', 'users/member'),
+          ]);
         },
       );
     }
@@ -891,7 +614,7 @@ void main() {
 
       expect(result['isError'], isNull);
       expect(resultPayload(result)['status'], 'accepted');
-      expect(gateEntries('TaskReviewGate').map((e) => (e.tool, e.decision, e.verdict, e.peerId)), [
+      expect(gateEntries().map((e) => (e.tool, e.decision, e.verdict, e.peerId)), [
         ('task_accept', 'allow', 'pass', 'users/admin'),
       ]);
     });
@@ -951,94 +674,6 @@ void main() {
 
       expect(resultPayload(web)['status'], 'accepted');
       expect(resultPayload(bare)['status'], 'rejected');
-      expect(gateAudit.entries, isEmpty);
-    });
-
-    test(
-      'task_bind and task_unbind from a non-admin sender are refused and audited like the reserved commands',
-      () async {
-        await bindings.create(
-          ThreadBinding.task(
-            channelType: 'googlechat',
-            threadId: 'spaces/AAA/threads/T0',
-            taskId: 'bind-1',
-            createdAt: DateTime.utc(2026, 1, 1),
-            lastActivity: DateTime.utc(2026, 1, 1),
-          ),
-        );
-        final handler = handlerFor(chatTurn(sender: 'users/member'));
-
-        final bind = toolResult(await callTool(handler, 'task_bind', arguments: bindArguments));
-        final unbind = toolResult(await callTool(handler, 'task_unbind', arguments: {'task_id': 'bind-1'}));
-
-        expect(resultPayload(bind)['reason'], 'not_admin');
-        expect(resultPayload(unbind)['reason'], 'not_admin');
-        expect(bindings.lookupByThread('googlechat', 'spaces/AAA/threads/T1'), isNull);
-        expect(bindings.lookupByTask('bind-1'), hasLength(1), reason: 'the refused unbind removed nothing');
-        expect(gateEntries('ReservedCommand').map((e) => (e.tool, e.decision, e.verdict, e.channel, e.peerId)), [
-          ('task_bind', 'deny', 'block', 'googlechat', 'users/member'),
-          ('task_unbind', 'deny', 'block', 'googlechat', 'users/member'),
-        ]);
-      },
-    );
-
-    test('task_bind and task_unbind from an admin sender act as before', () async {
-      final handler = handlerFor(chatTurn(sender: 'users/admin'));
-
-      final bind = toolResult(await callTool(handler, 'task_bind', arguments: bindArguments));
-      expect(resultPayload(bind)['created'], isTrue);
-      final unbind = toolResult(await callTool(handler, 'task_unbind', arguments: {'task_id': 'bind-1'}));
-
-      expect(resultPayload(unbind)['removed'], 1);
-      expect(gateEntries('ReservedCommand'), isEmpty, reason: 'the reserved commands audit refusals only');
-    });
-
-    test('task_unbind refuses the whole deletion if a sibling binding is committing', () async {
-      final handler = handlerFor(chatTurn(sender: 'users/admin'));
-      await callTool(handler, 'task_bind', arguments: bindArguments);
-      final now = DateTime.utc(2026);
-      final sibling = bindings.create(
-        ThreadBinding.task(
-          channelType: 'googlechat',
-          threadId: 'spaces/AAA/threads/T2',
-          taskId: 'bind-1',
-          createdAt: now,
-          lastActivity: now,
-        ),
-      );
-      final reply = await callTool(handler, 'task_unbind', arguments: {'task_id': 'bind-1'});
-      await sibling;
-      expect(resultPayload(toolResult(reply))['reason'], 'not_found');
-      await bindings.load();
-      expect(
-        bindings.lookupByTask('bind-1').map((binding) => binding.threadId),
-        unorderedEquals(['spaces/AAA/threads/T1', 'spaces/AAA/threads/T2']),
-      );
-    });
-
-    test('a delegated turn never binds or unbinds a task', () async {
-      final handler = handlerFor(chatTurn(sender: 'users/admin', delegated: true));
-
-      final bind = toolResult(await callTool(handler, 'task_bind', arguments: bindArguments));
-      final unbind = toolResult(await callTool(handler, 'task_unbind', arguments: {'task_id': 'bind-1'}));
-
-      expect(resultPayload(bind)['reason'], 'needs_chat_turn');
-      expect(resultPayload(unbind)['reason'], 'needs_chat_turn');
-      expect(bindings.lookupByThread('googlechat', 'spaces/AAA/threads/T1'), isNull);
-      expect(gateAudit.entries.map((e) => (e.guard, e.hook, e.tool, e.decision, e.verdict, e.channel, e.peerId)), [
-        ('ReservedCommand', 'tool', 'task_bind', 'deny', 'block', 'googlechat', 'users/admin'),
-        ('ReservedCommand', 'tool', 'task_unbind', 'deny', 'block', 'googlechat', 'users/admin'),
-      ], reason: 'each refusal writes exactly one entry');
-    });
-
-    test('a web turn and a caller with no turn bind and unbind as before', () async {
-      final web = toolResult(
-        await callTool(handlerFor(const TurnProvenance.web()), 'task_bind', arguments: bindArguments),
-      );
-      final bare = toolResult(await callTool(handlerFor(null), 'task_unbind', arguments: {'task_id': 'bind-1'}));
-
-      expect(resultPayload(web)['created'], isTrue);
-      expect(resultPayload(bare)['removed'], 1);
       expect(gateAudit.entries, isEmpty);
     });
   });
@@ -1167,18 +802,12 @@ void main() {
       await repo.insert(_task(id: 'arg-1', status: TaskStatus.review));
     });
 
-    // One row per validator branch the six schemas can reach: a missing
+    // One row per validator branch the four schemas can reach: a missing
     // required property, a wrong declared type, a blank string, and each
     // integer bound. The seam only rejects arguments the schema does not name.
     const cases = <({String tool, Map<String, dynamic> arguments, String message})>[
       (tool: 'task_create', arguments: {'description': 'no title'}, message: 'title is required'),
       (tool: 'task_review', arguments: {'action': 'accept'}, message: 'task_id is required'),
-      (
-        tool: 'task_bind',
-        arguments: {'task_id': 'arg-1', 'channel_type': 'googlechat'},
-        message: 'thread_id is required',
-      ),
-      (tool: 'task_unbind', arguments: {}, message: 'task_id is required'),
       (
         tool: 'task_create',
         arguments: {'title': 'T', 'description': 'D', 'auto_start': 'yes'},
@@ -1201,7 +830,7 @@ void main() {
 
     for (final testCase in cases) {
       test('${testCase.tool}: ${testCase.message}', () async {
-        final handler = passingHandler(bindingStore: bindings);
+        final handler = passingHandler();
 
         final result = toolResult(await callTool(handler, testCase.tool, arguments: testCase.arguments));
 
@@ -1211,31 +840,26 @@ void main() {
         // Fail-closed means the refused call also left nothing behind.
         expect(await tasks.list(), hasLength(1));
         expect((await tasks.get('arg-1'))!.status, TaskStatus.review);
-        expect(bindings.lookupByTask('arg-1'), isEmpty);
       });
     }
   });
 
   group('read/write classification and closed schemas', () {
-    test('the four mutating tools are write-classified and the two listings are read-classified', () {
-      final handler = passingHandler(bindingStore: bindings);
+    test('the two mutating tools are write-classified and the two listings are read-classified', () {
+      final handler = passingHandler();
 
       expect(handler.toolAccess, containsPair('task_create', McpToolAccess.write));
       expect(handler.toolAccess, containsPair('task_review', McpToolAccess.write));
-      expect(handler.toolAccess, containsPair('task_bind', McpToolAccess.write));
-      expect(handler.toolAccess, containsPair('task_unbind', McpToolAccess.write));
       expect(handler.toolAccess, containsPair('task_list', McpToolAccess.read));
       expect(handler.toolAccess, containsPair('review_list', McpToolAccess.read));
     });
 
-    test('no schema property in any of the six can reach a host decision', () {
+    test('no schema property in any of the four can reach a host decision', () {
       final tools = <McpTool>[
         TaskCreateTool(tasks: tasks),
         TaskReviewTool(reviews: reviewService(), isAdmin: (_) => true),
         TaskListTool(tasks: tasks),
         ReviewListTool(tasks: tasks),
-        TaskBindTool(tasks: tasks, bindings: bindings, channels: channels, isAdmin: (_) => true),
-        TaskUnbindTool(bindings: bindings, isAdmin: (_) => true),
       ];
       const hostOwned = {
         'security_profile',

@@ -28,7 +28,6 @@ DartclawRuntime _assembleRuntime(
   WorkflowRegistry workflowRegistry,
   WorkflowService workflowService,
   AlertRouter? alertRouter,
-  ThreadBindingLifecycleManager? lifecycleManager,
   WorkflowRunNotificationSubscriber? runNotifications,
   ScopeReconciler? scopeReconciler,
   GroupSessionInitializer? groupSessionInit,
@@ -77,7 +76,6 @@ DartclawRuntime _assembleRuntime(
     prepareExecutionShutdown: task.prepareExecutionShutdown,
     shutdownExtras: () async {
       try {
-        await lifecycleManager?.dispose();
         // The zero-server lane owns the invocation repository for the life of
         // the process, so its worktrees and branches are swept here — after the
         // in-flight one-shots are cancelled and the executor has drained, and

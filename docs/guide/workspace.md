@@ -24,23 +24,20 @@ DartClaw stores all agent state in `~/.dartclaw/`. The workspace directory (`~/.
       README.md      # Wiki conventions and provenance guidance
     HEARTBEAT.md     # Periodic checklist (human-maintained)
     .gitignore       # Created or supplemented if git sync enabled
-  sessions/          # Authoritative per-session message history (NDJSON)
+  .dartclaw-installation  # Protected identity shared with PostgreSQL
+  attachments/       # Protected attachment bytes and volume marker
   logs/              # Daily logs and structured logs
   agents/
     <id>/
       identity.json  # Exact host-owned id-only marker, ending with LF
       workspace/     # Managed behavior, skills, and eligible personal memory
-  kv.json            # Key-value store (cost tracking, etc.)
 ```
 
-This view focuses on the workspace behavior files. The instance directory also holds config (`dartclaw.yaml`), turn
-recovery (`turn_state.json`), webhook dedup markers (`webhook_deliveries/`), audit logs, task worktrees, and project
-clones. Authoritative relational records and derived search rows live in PostgreSQL. See
-[Architecture](architecture.md) for the full layout.
+DartClaw keeps durable conversations, operational recovery, webhook claims, usage and server KV in PostgreSQL.
+Restore the [matching instance files](postgresql.md#what-each-store-holds) alongside it.
 
-Conversation indexing reads eligible user and assistant messages from `sessions/<id>/messages.ndjson`.
-Memory and conversation rows use separate PostgreSQL tables. With DartClaw stopped, `dartclaw rebuild-index`
-reconstructs both projections without rewriting the message files.
+Stop the server before running `dartclaw rebuild-index`. It reads canonical memory from these workspaces and
+eligible conversation originals and evidence from PostgreSQL.
 See [Conversation Search](search.md#conversation-search) for inclusion and lifecycle rules.
 
 ## Owner and Named-Agent Workspaces
@@ -172,7 +169,7 @@ not participate in the runtime write lock.
 Before editing or deleting canonical memory, copy the files you intend to change to a backup outside the workspace.
 To remove raw observations, delete the relevant stopped-runtime `memory/YYYY-MM-DD.md` partition, or edit it while
 preserving the canonical Markdown format. Keep `.dartclaw-memory-corpus.json` unchanged. Back up this hidden manifest
-with the workspace and sessions. Its approval and reversal proofs cannot be reconstructed from Markdown.
+with the workspace and matching database. Its approval and reversal proofs cannot be reconstructed from Markdown.
 On restart, DartClaw authenticates the remaining corpus, advances the collection revision once for supported external
 changes, and reconciles the search index before reporting healthy. Invalid canonical Markdown fails closed without
 replacing the last healthy index: restore the backup, restart, and run `dartclaw rebuild-index` while DartClaw remains
@@ -287,8 +284,13 @@ The saved receipt shows its original commit revision and change count even if la
 availability reflects the latest corpus separately. **Search is catching up** means the approved memory is
 saved and the derived search index is still behind.
 
-To undo an approval, keep the source conversation active. Clearing, archiving or deleting it removes the
-review. You can still edit or remove saved entries under **Overview**.
+A proposal you have not decided stays in **Reviews** when a daily, idle or manual reset archives its conversation. You
+can still inspect, approve or reject it. If it is stale, open the archived conversation and resume it before preparing
+a fresh review. Clearing or deleting the conversation removes the proposal.
+
+To undo an approval, keep the source conversation active. Archiving, clearing or deleting it removes the
+approved review. You can still edit or remove saved entries under **Overview**. An approval made after the
+conversation was archived stays reversible until that archive is deleted.
 
 Under **Applied**, open the saved review and choose **Review reversal**. Inspect the complete inverse before confirming
 or cancel to leave every entry as it is. A competing edit blocks the entire reversal. Use **Inspect current entries**
@@ -313,7 +315,7 @@ Primary turns assemble fresh bounded context in this order:
 
 For Claude the system prompt is a spawn flag, so a changed `## Channel` section restarts the worker. Under the default
 `sessions.dm_scope: per-channel-contact` the section is constant for the life of a session and costs nothing extra. Under
-`per-contact` one contact writing from two channels shares a session, so each switch between them restarts the worker.
+`per-contact` a sender ID that arrives from two channels shares a session, so each switch between them restarts the worker.
 
 ## Git Sync
 
@@ -322,7 +324,9 @@ schedule (`workspace.git_sync.interval_minutes`, default 30 minutes) -- independ
 heartbeat off keeps memory versioned and revertible. Existing `.gitignore` content is preserved
 while DartClaw adds any missing default exclusions. Runtime `errors.md` is ignored; the capped, agent-authored
 `learnings.md` file is tracked by default. DartClaw never deletes existing ignore rules, so workspaces initialized by an
-older release must remove a prior `learnings.md` line once if they want it tracked. Push to a remote if `origin` is configured.
+older release must remove a prior `learnings.md` line once if they want it tracked. When an `origin` remote is configured,
+DartClaw also pushes. The first push of a branch without an upstream goes to `origin` and sets it as the upstream; an
+upstream you configured yourself is kept.
 
 `workspace.git_sync.enabled` and `push_enabled` take effect at runtime with no restart; `interval_minutes` requires a
 restart. See [Configuration](configuration.md) for `workspace.git_sync` options.

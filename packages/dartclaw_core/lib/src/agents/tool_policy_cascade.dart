@@ -57,6 +57,8 @@ class ToolPolicyCascade {
     'WebSearch': 'web_search',
     'WebFetch': 'web_fetch',
     'Bash': 'shell',
+    'Monitor': 'shell',
+    'PowerShell': 'shell',
     'command_execution': 'shell',
     'Read': 'file_read',
     'Write': 'file_write',

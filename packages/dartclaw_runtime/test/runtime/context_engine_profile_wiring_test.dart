@@ -50,7 +50,6 @@ void main() {
       port: 3000,
       harnessFactory: harnessFactory,
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       stderrLine: (_) {},
       exitFn: _unexpectedExit,
       resolvedConfigPath: configFile.path,

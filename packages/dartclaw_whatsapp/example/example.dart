@@ -14,8 +14,7 @@ void main() {
 
   final formatted = formatResponse(
     'Status update sent from the example package.',
-    model: 'Claude',
-    agentName: 'DartClaw',
+    prefix: '*DartClaw*',
     maxChunkSize: config.maxChunkSize,
   );
 

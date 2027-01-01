@@ -36,7 +36,7 @@ final class StepTurnRunner {
 
   Future<TurnOutcome> runStepTurn({
     required String sessionId,
-    required List<Map<String, dynamic>> messages,
+    required Future<List<Map<String, dynamic>>> Function(String turnId) admit,
     String? directory,
     String? model,
     String? effort,
@@ -78,6 +78,12 @@ final class StepTurnRunner {
 
     _execution = (sessionId: sessionId, turnId: turnId);
     try {
+      final messages = await admit(turnId);
+      if (_stopping) {
+        _runner.waitForOutcome(sessionId, turnId).ignore();
+        _runner.releaseTurn(sessionId, turnId);
+        return cancelledOutcome(sessionId);
+      }
       _runner.executeTurn(sessionId, turnId, messages, source: 'task', agentName: stepAgentName);
       return await _runner.waitForOutcome(sessionId, turnId);
     } catch (_) {

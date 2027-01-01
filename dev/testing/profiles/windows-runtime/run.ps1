@@ -507,7 +507,7 @@ if (-not [Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Runtime.Int
 $script:TempRoot = Join-Path ([IO.Path]::GetTempPath()) "dartclaw-windows-smoke-$([guid]::NewGuid().ToString('N'))"
 $script:DataDir = Join-Path $script:TempRoot 'data'
 $script:ConfigPath = Join-Path $script:TempRoot 'dartclaw.yaml'
-New-Item -ItemType Directory -Path (Join-Path $script:DataDir 'workspace') -Force | Out-Null
+New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
 
 try {
   $script:CurrentStage = 'database-preflight'
@@ -571,6 +571,11 @@ try {
       "$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) host cannot qualify x64 artifact, installer, or core runtime"
   }
 
+  # A fresh installation refuses a data directory that already contains workspace files.
+  $script:CurrentStage = 'installation'
+  Write-SmokeConfig -Provider claude
+  Invoke-DartClaw -Arguments @('--config', $script:ConfigPath, 'doctor', '--fix') | Out-Null
+
   # Seeded through the corpus authority, never as hand-written Markdown: the
   # canonical dialect belongs to dartclaw_core, and a copy here rots into the
   # startup refusal MemoryPreflight raises for the retained preview dialect.
@@ -595,7 +600,6 @@ try {
   if ($seedExitCode -ne 0) {
     throw "canonical memory seed failed ($seedExitCode): $($seedOutput -join [Environment]::NewLine)"
   }
-  Write-SmokeConfig -Provider claude
   $script:CurrentStage = 'lexical-index'
   Invoke-DartClaw -Arguments @('--config', $script:ConfigPath, 'rebuild-index') | Out-Null
 

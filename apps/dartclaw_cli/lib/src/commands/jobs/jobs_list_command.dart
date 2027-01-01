@@ -24,13 +24,16 @@ class JobsListCommand extends ConnectedCommand {
       writeLine('No scheduled jobs found.');
       return;
     }
-    writeLine('  ${'ID'.padRight(20)}  ${'SCHEDULE'.padRight(16)}  TYPE');
-    for (final raw in jobs) {
+    final ids = [
+      for (final job in jobs) SchedulingConfig.configuredJobId(Map<String, dynamic>.from(job as Map))?.toString() ?? '',
+    ];
+    final idWidth = idColumnWidth(ids, 20);
+    writeLine('  ${'ID'.padRight(idWidth)}  ${'SCHEDULE'.padRight(16)}  TYPE');
+    for (final (index, raw) in jobs.indexed) {
       final job = Map<String, dynamic>.from(raw as Map);
-      final id = SchedulingConfig.configuredJobId(job)?.toString() ?? '';
       final schedule = _formatSchedule(job['schedule']);
       final type = job['type']?.toString() ?? 'prompt';
-      writeLine('  ${truncate(id, 20).padRight(20)}  ${truncate(schedule, 16).padRight(16)}  $type');
+      writeLine('  ${ids[index].padRight(idWidth)}  ${truncate(schedule, 16).padRight(16)}  $type');
     }
   });
 }

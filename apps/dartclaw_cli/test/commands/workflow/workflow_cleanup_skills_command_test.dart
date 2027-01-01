@@ -196,14 +196,116 @@ void main() {
       expect(exitCode, 0);
     });
 
+    test('the standalone binary cleans the projects of the config run uses', () async {
+      _seedManagedWorkspaceArtifacts(projectDir.path);
+      final cwd = p.join(tempDir.path, 'cwd');
+      File(p.join(cwd, '.dartclaw', 'dartclaw.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+data_dir: ${p.join(cwd, '.dartclaw')}
+projects:
+  alpha:
+    localPath: ${projectDir.path}
+    branch: main
+''');
+      final command = WorkflowCleanupSkillsCommand(
+        standaloneOnly: true,
+        environment: {'HOME': p.join(tempDir.path, 'home')},
+        writeLine: output.add,
+        exitFn: (code) => exitCode = code,
+        currentDirectory: cwd,
+      );
+
+      await (CommandRunner<void>('dartclaw-workflow', 'test')..addCommand(command)).run(['cleanup-skills']);
+
+      expect(Directory(p.join(projectDir.path, '.claude', 'skills', 'dartclaw-prd')).existsSync(), isFalse);
+      expect(output, contains('Cleaned workflow skill links: ${projectDir.path}'));
+      expect(exitCode, 0);
+    });
+
     test('with no configured projects defaults to the current workspace', () async {
       _seedManagedWorkspaceArtifacts(projectDir.path);
 
       await cleanup(config(), currentDirectory: projectDir.path);
 
       expect(Directory(p.join(projectDir.path, '.agents', 'skills', 'dartclaw-prd')).existsSync(), isFalse);
+      expect(File(p.join(projectDir.path, '.git', 'info', 'exclude')).readAsStringSync(), 'operator-owned\n');
       expect(output, contains('Cleaned workflow skill links: ${projectDir.path}'));
       expect(exitCode, 0);
+    });
+
+    test('leaves the exclude file a workspace or current-directory gitlink names untouched', () async {
+      final hostDir = Directory(p.join(tempDir.path, 'host'))..createSync();
+      _seedManagedWorkspaceArtifacts(hostDir.path);
+      final hostExclude = File(p.join(hostDir.path, '.git', 'info', 'exclude'));
+      final before = hostExclude.readAsBytesSync();
+      final worktreeDir = Directory(p.join(tempDir.path, 'worktree'))..createSync();
+      for (final dir in [worktreeDir, projectDir]) {
+        File(p.join(dir.path, '.git')).writeAsStringSync('gitdir: ${p.join(hostDir.path, '.git')}\n');
+        _seedSkill(p.join(dir.path, '.claude', 'skills', 'dartclaw-old'), managed: true);
+      }
+
+      await cleanup(
+        config(),
+        args: ['--include-cwd', '--workspace', worktreeDir.path],
+        currentDirectory: projectDir.path,
+      );
+
+      expect(output.where((line) => line.startsWith('Cleaned')), hasLength(2));
+      expect(hostExclude.readAsBytesSync(), before);
+    });
+
+    for (final (label, path) in [
+      ('provider', '.claude'),
+      ('skills', '.agents/skills'),
+      ('agent definitions', '.codex/agents'),
+    ]) {
+      test('skips workspace entries behind a linked $label directory', () async {
+        final outside = Directory(p.join(tempDir.path, 'outside'))..createSync();
+        _seedSkill(p.join(outside.path, path == '.claude' ? 'skills' : '', 'dartclaw-owned'), managed: true);
+        File(p.join(outside.path, 'dartclaw-example.toml')).writeAsStringSync('user data');
+        File(p.join(outside.path, 'dartclaw-example.toml.$_managedMarker')).writeAsStringSync('marker');
+        _link(p.join(projectDir.path, path), to: outside.path);
+        final before = _snapshot(outside);
+
+        await cleanup(config(withProject: true));
+
+        expect(_snapshot(outside), before);
+      });
+    }
+
+    for (final target in ['info', 'exclude']) {
+      test('skips the exclude file behind linked git $target', () async {
+        _gitInit(projectDir.path);
+        final outside = File(p.join(tempDir.path, 'outside', 'exclude'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('${_excludeLines.first}\n');
+        final info = Directory(p.join(projectDir.path, '.git', 'info'));
+        if (target == 'info') {
+          info.deleteSync(recursive: true);
+          _link(info.path, to: outside.parent.path);
+        } else {
+          final exclude = File(p.join(info.path, 'exclude'));
+          if (exclude.existsSync()) exclude.deleteSync();
+          _link(exclude.path, to: outside.path);
+        }
+
+        await cleanup(config(withProject: true));
+
+        expect(outside.readAsStringSync(), '${_excludeLines.first}\n');
+      });
+    }
+
+    test('leaves a named agent workspace’s Git exclude file alone even when it is the current directory', () async {
+      final workspace = p.join(dataDir.path, 'agents', 'scribe', 'workspace');
+      _seedManagedWorkspaceArtifacts(workspace);
+      final exclude = File(p.join(workspace, '.git', 'info', 'exclude'));
+      final before = exclude.readAsBytesSync();
+
+      await cleanup(config(agentWorkspace: workspace), currentDirectory: workspace);
+
+      expect(exclude.readAsBytesSync(), before);
+      expect(Directory(p.join(workspace, '.claude', 'skills', 'dartclaw-prd')).existsSync(), isFalse);
     });
 
     test('cleans additional workspace arguments', () async {

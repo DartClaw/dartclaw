@@ -256,7 +256,6 @@ StorageWiring _wiring(DartclawConfig config, {void Function()? onIndex, Canonica
     config: config,
     eventBus: EventBus(),
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) {
       onIndex?.call();
       return indices.putIfAbsent(table, InMemoryFullTextIndex.new);

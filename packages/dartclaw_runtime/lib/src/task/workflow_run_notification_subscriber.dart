@@ -64,7 +64,7 @@ class WorkflowRunNotificationSubscriber {
   final Future<WorkflowRun?> Function(String runId) _lookupRun;
   final ChannelManager _channelManager;
   final WorkflowChatNotificationsConfig? _configured;
-  final ThreadBindingStore? _threadBindings;
+  final RunThreadBindingStore? _threadBindings;
   final String? _baseUrl;
   final IssueApprovalInteraction? _issueInteraction;
   final BindApprovalPost? _bindPost;
@@ -85,7 +85,7 @@ class WorkflowRunNotificationSubscriber {
     required Future<WorkflowRun?> Function(String runId) lookupRun,
     required ChannelManager channelManager,
     WorkflowChatNotificationsConfig? configured,
-    ThreadBindingStore? threadBindings,
+    RunThreadBindingStore? threadBindings,
     String? baseUrl,
     IssueApprovalInteraction? issueInteraction,
     BindApprovalPost? bindPost,
@@ -98,7 +98,11 @@ class WorkflowRunNotificationSubscriber {
        _baseUrl = baseUrl,
        _issueInteraction = issueInteraction,
        _bindPost = bindPost,
-       _delivery = ChannelNotificationDelivery(authority: authority, sourceLinks: sourceLinks);
+       _delivery = ChannelNotificationDelivery(
+         claims: channelManager.queue.claims,
+         authority: authority,
+         sourceLinks: sourceLinks,
+       );
 
   Set<_Event> get _events => _configured?.events ?? WorkflowChatNotificationsConfig.defaultEvents;
 
@@ -256,17 +260,8 @@ class WorkflowRunNotificationSubscriber {
     );
     if (post == null) return;
     await _bind(run, interaction, channel, configured.recipient, post);
-    final now = DateTime.now();
     try {
-      await store.create(
-        ThreadBinding.run(
-          channelType: channelType,
-          threadId: post.threadId,
-          runId: run.id,
-          createdAt: now,
-          lastActivity: now,
-        ),
-      );
+      await store.create(RunThreadBinding(channelType: channelType, threadId: post.threadId, runId: run.id));
     } catch (error, stackTrace) {
       _log.warning('Failed to bind thread ${post.threadId} to workflow run ${run.id}', error, stackTrace);
     }
@@ -431,11 +426,20 @@ class WorkflowRunNotificationSubscriber {
             updatedAt: DateTime.now(),
           ),
         );
-        edited = await threads.edit(
-          post.recipientId,
-          post.messageId,
-          _delivery.guard(response, destination?.canDeliver ?? () => true, recipient: origin.admittingRow),
-        );
+        final permitted = destination?.canDeliver ?? () => true;
+        edited =
+            await ChannelClaims.send(
+              _channelManager.queue.claims,
+              ['edit', run.id, interaction.nonce, status],
+              [post.channelType, post.recipientId, post.messageId],
+              permitted,
+              () => threads.edit(
+                post.recipientId,
+                post.messageId,
+                _delivery.guard(response, permitted, recipient: origin.admittingRow),
+              ),
+            ) ??
+            false;
       } catch (error) {
         failure = error;
       }
@@ -459,7 +463,7 @@ class WorkflowRunNotificationSubscriber {
     final store = _threadBindings;
     if (store == null) return;
     try {
-      await store.deleteByTarget(ThreadBindingKind.run, runId);
+      await store.deleteByRun(runId);
     } catch (error, stackTrace) {
       _log.warning('Failed to remove the thread binding of workflow run $runId', error, stackTrace);
     }

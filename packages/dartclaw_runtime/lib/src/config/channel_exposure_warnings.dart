@@ -35,11 +35,13 @@ List<String> channelExposureWarnings(DartclawConfig config, {Iterable<HarnessReg
   final registeredProviders = collectRegisteredProviderEntries(declared);
   final warnings = <String>[];
   for (final channel in channels) {
-    for (final row in channel.groupRows.where((row) => row.agent == null)) {
-      warnings.add(
-        'Channel exposure: ${channel.groupPath} row ${jsonEncode(row.id)} has no bound agent. '
-        '${row.development ? 'Its turns run as the primary agent on owner memory.' : 'Chat is refused without a restricted container agent.'}',
-      );
+    for (final (:path, :rows) in channel.lists) {
+      for (final row in rows.where((row) => row.agent == null)) {
+        warnings.add(
+          'Channel exposure: $path row ${jsonEncode(row.id)} has no bound agent. '
+          '${row.development ? 'Its turns run as the primary agent on owner memory.' : 'Chat is refused without development: true or a restricted container agent.'}',
+        );
+      }
     }
 
     for (final MapEntry(key: agent, value: rows) in bindings.entries) {
@@ -77,16 +79,14 @@ List<String> channelExposureWarnings(DartclawConfig config, {Iterable<HarnessReg
       }
     }
 
-    if (channel.lists.any((list) => list.rows.any((row) => row.domains != null))) {
-      for (final key in [
-        if (channel.dmAccess == DmAccessMode.open) 'dm_access',
-        if (channel.groupAccess == GroupAccessMode.open) 'group_access',
-      ]) {
-        warnings.add(
-          'Channel exposure: channels.${channel.key}.$key: open beside rows with domains. '
-          'Chat without a bound row is refused.',
-        );
-      }
+    for (final (key, list) in [
+      if (channel.dmAccess == DmAccessMode.open) ('dm_access', 'dm_allowlist'),
+      if (channel.groupAccess == GroupAccessMode.open) ('group_access', 'group_allowlist'),
+    ]) {
+      warnings.add(
+        'Channel exposure: channels.${channel.key}.$key: open admits anyone, but an unlisted conversation cannot chat '
+        'without a $list row that has development: true or a restricted container agent.',
+      );
     }
 
     if (channel.type == ChannelType.slack) {

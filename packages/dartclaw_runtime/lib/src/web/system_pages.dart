@@ -3,13 +3,13 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_google_chat/dartclaw_google_chat.dart';
 import 'package:dartclaw_signal/dartclaw_signal.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart' show SlackChannel;
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 
 import '../audit/audit_log_reader.dart';
 import '../api/channel_access_service.dart';
 import '../api/guard_editor_service.dart';
 import '../health/health_service.dart';
-import '../improvement/improvement_inbox.dart';
 import '../knowledge/knowledge_read_authority.dart';
 import '../memory/memory_status_service.dart';
 import '../memory/memory_admin_service.dart';
@@ -22,7 +22,6 @@ import '../scheduling/schedule_service.dart';
 import 'page_registry.dart';
 import 'settings/settings_surface.dart';
 import 'pages/health_page.dart';
-import 'pages/improvements_page.dart';
 import 'pages/knowledge_hub_page.dart';
 import 'pages/kg_timeline_page.dart';
 import 'pages/memory_page.dart';
@@ -36,11 +35,9 @@ import 'pages/workflows_page.dart';
 
 /// Registers the built-in system [DashboardPage]s with [registry].
 ///
-/// [hasTaskService] registers the task pages (New Task dialog, task detail, the `/tasks` redirect) whatever
-/// [showTasks] says; [showTasks] keys the runs page's New task action, and with [showWorkflows] decides whether the
-/// runs page is registered. Runs registers before Workflows, which sets their order in the Work group; Improvements
-/// follows them wherever [improvementInbox] exists beside the workflow service. [runMetrics] adds the runs page's
-/// Metrics tab wherever the runs page is registered.
+/// [hasTaskService] registers the task pages (New Task dialog, task detail, the `/tasks` redirect) and the runs page's
+/// New task action; it or [showWorkflows] registers the runs page. Runs registers before Workflows, which sets their
+/// order in the Work group. [runMetrics] adds the runs page's Metrics tab wherever the runs page is registered.
 void registerSystemDashboardPages(
   PageRegistry registry, {
   HealthService? healthService,
@@ -48,6 +45,7 @@ void registerSystemDashboardPages(
   WhatsAppChannel? whatsAppChannel,
   SignalChannel? signalChannel,
   GoogleChatChannel? googleChatChannel,
+  SlackChannel? slackChannel,
   GuardChain? guardChain,
   ProviderStatusService? providerStatus,
   RuntimeConfig? Function()? runtimeConfigGetter,
@@ -72,13 +70,11 @@ void registerSystemDashboardPages(
   bool showHealth = true,
   bool showMemory = true,
   bool showScheduling = true,
-  bool showTasks = true,
   bool hasTaskService = false,
   bool showWorkflows = false,
   ProjectService? projectService,
   PromptJobRunRepository? promptJobRuns,
   RunMetricsQuery? runMetrics,
-  ImprovementInbox? improvementInbox,
 }) {
   if (showHealth) {
     registry.register(
@@ -97,6 +93,7 @@ void registerSystemDashboardPages(
       whatsAppChannel: whatsAppChannel,
       signalChannel: signalChannel,
       googleChatChannel: googleChatChannel,
+      slackChannel: slackChannel,
       guardChain: guardChain,
       providerStatus: providerStatus,
       settingsSurface: settingsSurface,
@@ -159,12 +156,13 @@ void registerSystemDashboardPages(
   if (projectService != null) {
     registry.register(ProjectsPage());
   }
-  if (showTasks || showWorkflows) {
-    registry.register(RunsPage(promptJobRuns: promptJobRuns, showTasks: showTasks, metricsTab: runMetrics != null));
-    if (runMetrics != null) registry.register(RunMetricsPage(query: runMetrics, showTasks: showTasks));
+  if (hasTaskService || showWorkflows) {
+    registry.register(
+      RunsPage(promptJobRuns: promptJobRuns, showTasks: hasTaskService, metricsTab: runMetrics != null),
+    );
+    if (runMetrics != null) registry.register(RunMetricsPage(query: runMetrics, showTasks: hasTaskService));
   }
   if (showWorkflows) {
     registry.register(WorkflowsPage());
-    if (improvementInbox != null) registry.register(ImprovementsPage(improvementInbox));
   }
 }

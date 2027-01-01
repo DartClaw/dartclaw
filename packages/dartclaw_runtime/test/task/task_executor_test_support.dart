@@ -4,7 +4,7 @@
 // budget_enforcement_test.dart to share the standard topology:
 //   tempDir → sessions, messages, tasks, turns, collector → tearDown.
 //
-// Tests that need additional fields (kvService, workflow repos, goals) declare
+// Tests that need additional fields (kvService, workflow repos) declare
 // those locally on top of the shared base. Tests that need a different TaskService
 // (e.g. one backed by a shared DB with workflow repos) may replace [tasks] and
 // [collector] after calling [setUp]; pass [tasksDispose] to [tearDown] in that
@@ -120,6 +120,7 @@ final class TaskExecutorTestHarness {
     TurnManager? turnManager,
     HarnessFactory? harnessFactory,
     Future<void> Function(String taskId)? onAutoAccept,
+    bool acceptOnCompletion = true,
     TaskExecutorLimits limits = const TaskExecutorLimits(),
     ExecutionPolicyResolver? policyResolver,
     bool Function()? Function(String taskId)? taskContainerStopProof,
@@ -147,6 +148,7 @@ final class TaskExecutorTestHarness {
       runners: TaskExecutorRunners(turns: selectedTurns),
       limits: limits,
       onAutoAccept: onAutoAccept,
+      acceptOnCompletion: acceptOnCompletion,
       pollInterval: pollInterval,
       currentDirectory: currentDirectory ?? workspaceDir,
       localRepositoryDir: currentDirectory ?? workspaceDir,
@@ -373,6 +375,7 @@ final class WorkflowTaskExecutorTestContext {
   /// pass only the collaborators they exercise.
   TaskExecutor buildExecutor({
     Future<void> Function(String taskId)? onAutoAccept,
+    bool acceptOnCompletion = true,
     ProjectService? projectService,
     TaskEventRecorder? eventRecorder,
     TaskExecutorLimits limits = const TaskExecutorLimits(),
@@ -394,6 +397,7 @@ final class WorkflowTaskExecutorTestContext {
       turnManager: turnManager,
       harnessFactory: harnessFactory,
       onAutoAccept: onAutoAccept,
+      acceptOnCompletion: acceptOnCompletion,
       limits: limits,
       policyResolver: policyResolver,
       traceService: traceService,
@@ -489,9 +493,9 @@ class FakeTaskWorker implements AgentHarness {
   String? providerSessionId;
   Map<String, dynamic>? structuredOutput;
 
-  /// When set, a single [ToolUseEvent] emitted before [responseText] on the next
-  /// turn, then cleared — drives loop-detection sequencing tests.
-  ToolUseEvent? toolToEmit;
+  /// [ToolUseEvent]s emitted before [responseText] on the next turn, then
+  /// cleared — drives loop-detection sequencing tests.
+  final List<ToolUseEvent> toolsToEmit = [];
 
   void Function(String sessionId)? onTurn;
   void Function(String sessionId, String? directory)? onTurnWithDirectory;
@@ -534,6 +538,9 @@ class FakeTaskWorker implements AgentHarness {
   bool get supportsNoWorkTools => false;
 
   @override
+  bool get supportsMaxTurns => false;
+
+  @override
   bool get supportsProviderSessionResume => providerSessionResumeSupported;
 
   @override
@@ -571,11 +578,8 @@ class FakeTaskWorker implements AgentHarness {
     if (shouldFail) {
       throw StateError('simulated crash');
     }
-    final tool = toolToEmit;
-    if (tool != null) {
-      _eventsCtrl.add(tool);
-      toolToEmit = null;
-    }
+    toolsToEmit.forEach(_eventsCtrl.add);
+    toolsToEmit.clear();
     if (responseText.isNotEmpty) {
       _eventsCtrl.add(DeltaEvent(responseText));
     }

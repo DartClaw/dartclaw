@@ -6,7 +6,7 @@ is in [System Architecture](system-architecture.md); the rationale for the mecha
 [ADR-033](../adrs/033-architectural-governance-via-fitness-functions.md). Per-gate failure guidance lives in
 [`dev/fitness/README.md`](../fitness/README.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -135,6 +135,10 @@ no edit. When growth reaches the margin, decompose or record a deliberate target
 the policy. A target change that admits growth beyond the margin records the measured value and rationale next to the
 number in `arch_check.dart` and in `CHANGELOG.md`. If the margin changes, update this document and the gates together.
 
+The approved 0.33 core target follows the measured tree after simplifying the PostgreSQL writer, conversation store
+and channel claims. Each accepted native event commits with its turn and each outbound part owns a receipt.
+The gate keeps the ADR-033 margin.
+
 ## Scope
 
 In scope: stable, high-signal boundaries that are cheap to check: dependency direction, forbidden production
@@ -154,6 +158,10 @@ one-off cleanups.
 2. Update this document and any affected ADR or architecture doc in the same change.
 3. Run `dart analyze` and `dart run dev/tools/arch_check.dart`; for fitness-suite changes also `bash dev/tools/fitness/run_all.sh`.
 4. State the rationale in the change. Do not silently loosen a threshold.
+
+For 0.33 the maintainer approved a runtime target of 96,300 lines after simplification. Task recovery added
+680 lines to the 95,620-line baseline for dispatch evidence, verified file publication and settlement before
+delivery. The 10% margin in ADR-033 still applies.
 
 ## CI
 

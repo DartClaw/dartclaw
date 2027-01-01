@@ -35,10 +35,6 @@ projects:
       draft: true
       labels: [workshop, agent]
 
-features:
-  thread_binding:
-    enabled: true
-
 governance:
   crowd_coding:
     model: sonnet
@@ -111,8 +107,6 @@ Participants make plain-language requests. The agent maps them onto these regist
   `auto_start`; the host assigns the full task ID.
 - `task_list` lists tasks and full IDs. `review_list` lists tasks awaiting review.
 - `task_review` accepts, rejects, or pushes back a task by full ID. `push_back` also requires feedback.
-- `task_bind` requires the full task ID, channel type, and thread ID. `task_unbind` requires only the full task ID and
-  removes all bindings for that task.
 - `workflow_list` lists definitions and declared variables. `workflow_run` starts the chosen definition.
 - `attach_media` sends a workspace file to the owner's active direct-message sessions. It does not send files into the
   workshop Space or let the model choose a recipient.
@@ -133,12 +127,8 @@ Google Chat app commands use the fixed IDs below. Register only these six in the
 | 5 | `/pause` | Pauses queue draining; admin-only |
 | 6 | `/resume` | Resumes queue draining; admin-only |
 
-The bridge-reserved text commands are a separate path: `/stop`, `/pause`, `/resume`, `/bind <full-task-id>`, and
-`/unbind`. These five bypass pause queueing and per-sender rate limiting and are admin-only when `admin_senders` is
-non-empty. `/bind` and `/unbind` are not Google Chat app-command IDs; send them as text in a supported thread.
-
-Thread binding remains opt-in through `features.thread_binding.enabled`. `/bind` needs the complete task ID; retrieve it
-through `task_list`, `review_list`, the Tasks page, or `GET /api/tasks`. The default idle timeout is 60 minutes.
+The bridge-reserved text commands are a separate path: `/stop`, `/pause`, and `/resume`. They bypass pause queueing and
+per-sender rate limiting and are admin-only when `admin_senders` is non-empty.
 
 ## Facilitation Playbook
 
@@ -153,7 +143,7 @@ through `task_list`, `review_list`, the Tasks page, or `GET /api/tasks`. The def
 - [ ] If using `github-pr`, run `gh auth status` as the DartClaw host user. Use `branch-only` if PR creation is unavailable.
 - [ ] Prepare the workshop SOUL.md and TOOLS.md from the templates below.
 - [ ] Run a two-person rehearsal: request a task, list its full ID, poll until it reaches review, request a `task_review`
-  decision, bind and unbind a thread, start one workflow, and inspect the results in the web UI.
+  decision, start one workflow, and inspect the results in the web UI.
 - [ ] Verify the authenticated Tasks, Projects, and Workflows pages are reachable from the facilitator display.
 
 ### Setup on workshop day
@@ -170,13 +160,10 @@ through `task_list`, `review_list`, the Tasks page, or `GET /api/tasks`. The def
 2. The agent calls `task_create` when background work is appropriate and reports the returned full ID.
 3. Ask the agent to list pending reviews before requesting an accept, reject, or push-back decision. The agent calls
    `review_list` and `task_review`; chat replies are not parsed as review commands.
-4. Use `/bind <full-task-id>` in a thread when follow-up messages should route to that task session. Use `/unbind` when
-   the thread should return to the shared session.
-5. Review requests are ordinary model turns and receive no rate-limit exemption. At the configured limit, wait for the
+4. Review requests are ordinary model turns and receive no rate-limit exemption. At the configured limit, wait for the
    window to clear instead of resending.
-6. Use `task_list`, `review_list`, and the authenticated web UI for task state and artifacts. Agent-tool tasks do not
-   carry channel origin and therefore do not receive automatic Space lifecycle notifications. `/new` is the
-   deterministic Google Chat path when a channel-originated, auto-started task is required.
+5. Use `task_list`, `review_list`, and the authenticated web UI for task state and artifacts. A task's status and review
+   notices post back to the conversation it was requested in.
 
 ### Participant briefing: ideation
 
@@ -194,7 +181,7 @@ through `task_list`, `review_list`, the Tasks page, or `GET /api/tasks`. The def
 | Start | Demonstrate one plain-language task request and its full-ID review flow |
 | Every 30 minutes | Check Tasks and Workflows in the web UI; share budget and queue observations |
 | Between long blocks | Run `/reset` to begin a fresh shared context |
-| Before a break | Review pending work and unbind threads that should return to the shared session |
+| Before a break | Review pending work |
 | Emergency | Use `/pause` for a short assessment, `/resume` to drain queued messages, or `/stop` to cancel active work |
 
 Changing `governance.budget.*` through `PATCH /api/config` persists the new value but reports it in `pendingRestart`.
@@ -202,21 +189,10 @@ Schedule the restart between blocks; do not present budget changes as live-appli
 
 ## Current Limitations and Responses
 
-### Agent-tool tasks are not channel-originated
-
-`task_create` uses a host-assigned agent principal and does not attach the current channel as task origin. Its result
-reports the created task, but later lifecycle changes are followed through `task_list`, `review_list`, or the web UI.
-`/new` creates an auto-started Google Chat task with channel origin and can receive lifecycle notifications.
-
 ### One shared conversation can accumulate noise
 
 All ordinary group messages use the shared session configured above. Run `/reset` between exercise blocks, not while an
 important request is still being clarified.
-
-### Thread bindings expire
-
-The default idle timeout is 60 minutes, and cleanup runs periodically. Use the full task ID to bind the thread again or
-use `task_bind` when the exact channel and thread identifiers are available.
 
 ### Pause queue is in memory
 
@@ -245,8 +221,6 @@ for review or publication decisions, and have the agent confirm ambiguous reques
 | Bot does not respond | Runtime logs and channel connection | Correct the channel failure, then retry once |
 | Task remains running | Tasks page and runtime logs | Use `/stop` if work must be cancelled; create a new task only after diagnosis |
 | Rate-limit response | Per-sender window | Wait for the configured window or adjust config and restart between blocks |
-| `/bind` is refused | Full ID, thread context, feature flag, admin sender | Enable thread binding, use the complete ID, and send the text command in a supported thread |
-| Thread routes to shared session | Binding age or prior `/unbind` | Bind again with the full task ID |
 | Project is cloning or stale | `GET /api/projects/workshop-repo/status` | Wait for clone or call `POST /api/projects/workshop-repo/fetch` |
 | Review request has no effect | Agent tool result and task status | Ask for `review_list`, then request `task_review` with the full ID and valid transition |
 | Workflow request fails | `workflow_list` result | Supply the exact definition and required variables |
@@ -270,10 +244,8 @@ choice. Keep the room informed about confirmed results and anything that needs f
 - Call `task_review` only after the group provides an unambiguous decision for a task awaiting review.
 - For `push_back`, include the requested feedback. Do not claim a transition succeeded until the tool confirms it.
 
-## Bindings, Workflows, and Media
+## Workflows and Media
 
-- Call `task_bind` only with the full task ID, channel type, and thread ID.
-- Call `task_unbind` with the full task ID to remove all bindings for that task.
 - Use `workflow_list` before `workflow_run`; supply the exact definition and required variables.
 - Use `attach_media` only for a workspace file the owner asked to receive in an active direct-message session.
 
@@ -314,7 +286,7 @@ Help a trusted group turn competing ideas into a coherent product artifact.
 
 ## Available DartClaw Actions
 
-- Tasks: `task_create`, `task_list`, `review_list`, `task_review`, `task_bind`, `task_unbind`
+- Tasks: `task_create`, `task_list`, `review_list`, `task_review`
 - Workflows: `workflow_list`, `workflow_run`
 - Owner media delivery: `attach_media`
 

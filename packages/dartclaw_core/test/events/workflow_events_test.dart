@@ -2,11 +2,9 @@ import 'package:dartclaw_core/dartclaw_core.dart'
     show
         MapIterationCompletedEvent,
         MapStepCompletedEvent,
-        StepSkippedEvent,
         WorkflowApprovalRequestedEvent,
         WorkflowApprovalResolvedEvent,
         WorkflowLifecycleEvent,
-        WorkflowSerializationEnactedEvent,
         WorkflowStepCompletedEvent;
 import 'package:test/test.dart';
 
@@ -181,7 +179,7 @@ void main() {
       expect([older.changesRequested, older.revision, older.maxRevisions], [false, null, null]);
     });
 
-    test('serializes approval, skip, and serialization lifecycle events', () {
+    test('serializes approval lifecycle events', () {
       final timestamp = DateTime.utc(2026, 4, 1, 12);
       final events = <WorkflowLifecycleEvent>[
         WorkflowApprovalRequestedEvent(
@@ -192,14 +190,6 @@ void main() {
           timestamp: timestamp,
         ),
         WorkflowApprovalResolvedEvent(runId: 'run-1', stepId: 'approve', approved: false, timestamp: timestamp),
-        StepSkippedEvent(runId: 'run-1', stepId: 'optional', reason: 'entryGate false', timestamp: timestamp),
-        WorkflowSerializationEnactedEvent(
-          runId: 'run-1',
-          foreachStepId: 'stories',
-          failingIterationIndex: 1,
-          failedAttemptNumber: 2,
-          timestamp: timestamp,
-        ),
       ];
 
       for (final event in events) {

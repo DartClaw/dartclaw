@@ -84,7 +84,10 @@ void main() {
     List<String> rulesFor(List<String> tools, {List<String> roots = const ['/work', '/artifacts']}) =>
         ClaudeSettingsBuilder.allowRulesForCanonicalTools(tools, writableRoots: roots);
 
-    test('shell maps to Bash', () => expect(rulesFor(['shell']), ['Bash']));
+    test(
+      'shell maps to every shell-running tool',
+      () => expect(rulesFor(['shell']), ['Bash', 'Monitor', 'PowerShell']),
+    );
 
     test('file_read maps to Read', () => expect(rulesFor(['file_read']), ['Read']));
 
@@ -122,7 +125,7 @@ void main() {
     test('an unrecognised canonical name yields no rule', () {
       // The CLI must never be widened by a name this mapping does not know;
       // the guard chain stays the inner boundary for it either way.
-      expect(rulesFor(['shell', 'teleport']), ['Bash']);
+      expect(rulesFor(['shell', 'teleport']), rulesFor(['shell']));
     });
 
     test('a step declaring nothing gets an empty allow list, not a wildcard', () {

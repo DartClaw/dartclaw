@@ -9,9 +9,11 @@ import 'package:dartclaw_core/dartclaw_core.dart'
         ChannelManager,
         ChannelMessage,
         ChannelResponse,
+        ChannelClaims,
         ChannelRunApprovalHandler,
         DmAccessController,
         MentionGating,
+        ThreadParticipation,
         ThreadedNotifications,
         chunkText,
         resolveRecipientId,
@@ -33,7 +35,6 @@ import 'slack_threaded_notifications.dart';
 import 'slack_web_api_client.dart';
 import 'socket_mode_client.dart';
 
-const _maxTrackedThreads = 2000;
 const _maxTrackedSlashCommands = 200;
 
 final _slackIdPattern = RegExp(r'^[UWCGD][A-Z0-9]+$');
@@ -82,16 +83,13 @@ class SlackChannel extends Channel {
   String? _botUserId;
   String? _botId;
 
-  /// Whether the bot has posted in, or been mentioned into, a thread; a missing
-  /// entry is unknown and asks Slack once. Insertion-ordered, bounded.
-  final Map<String, bool> _participation = {};
-  final Map<String, Future<bool>> _participationChecks = {};
+  late final _threads = ThreadParticipation(_askSlackWhetherBotParticipates);
 
   /// `response_url` per slash-command message id, so the handler's reply can
   /// answer the command. Insertion-ordered, bounded.
   final Map<String, Uri> _slashResponseUrls = {};
 
-  late final _threadedNotifications = SlackThreadedNotifications(api: api, noteParticipation: _noteParticipation);
+  late final _threadedNotifications = SlackThreadedNotifications(api: api, noteParticipation: _threads.note);
 
   @override
   ThreadedNotifications? get threadedNotifications => _threadedNotifications;
@@ -214,14 +212,16 @@ class SlackChannel extends Channel {
         return;
       }
       final threadTs = response.metadata[threadIdMetadataKey] as String?;
-      await api.postMessage(
+      final ts = await api.postMessage(
         channel: recipientJid,
         text: response.text,
         threadTs: threadTs,
         canDeliver: () => response.mayDeliver,
       );
-      if (threadTs != null) _noteParticipation(recipientJid, threadTs);
+      ChannelClaims.received(ts);
+      if (threadTs != null) _threads.note(recipientJid, threadTs);
     } on SlackApiException catch (error) {
+      if (error.statusCode == 200 && error.errorCode != null) ChannelClaims.rejected();
       // The chunk is dropped; the session transcript still holds the reply, and later chunks are still tried.
       _log.warning('Dropping a Slack reply to $recipientJid: $error');
     }
@@ -292,7 +292,7 @@ class SlackChannel extends Channel {
     final eventType = event['type'];
     switch (eventType) {
       case 'message':
-        await _handleMessage(Map<String, dynamic>.from(event));
+        await _handleMessage(Map<String, dynamic>.from(event), envelope.payload['event_id']);
       case 'app_mention':
         // The same message also arrives as a `message` event, which alone carries `files`.
         _log.fine('Ignoring an app_mention event; its message event is the one processed');
@@ -301,7 +301,7 @@ class SlackChannel extends Channel {
     }
   }
 
-  Future<void> _handleMessage(Map<String, dynamic> event) async {
+  Future<void> _handleMessage(Map<String, dynamic> event, Object? eventId) async {
     final subtype = event['subtype'];
     if (!_conversationalSubtypes.contains(subtype)) {
       _log.fine('Ignoring Slack message subtype "$subtype"');
@@ -341,17 +341,20 @@ class SlackChannel extends Channel {
         threadIdMetadataKey: threadTs ?? ts,
         'senderDisplayName': ?displayName,
         'messageTs': ts,
+        if (eventId is String) 'eventId': eventId,
       },
       attachments: attachments,
     );
 
     final unnamed = build(null);
-    var decision = _evaluate(unnamed, mentionGating: mentionGating);
-    if (decision == ChannelInboundDecision.mentionRequired &&
-        isThreadReply &&
-        await _botParticipates(channel, threadTs)) {
-      decision = _evaluate(unnamed, mentionGating: null);
-    }
+    final decision = await _threads.evaluate(
+      unnamed,
+      dmAccess: dmAccess,
+      mentionGating: mentionGating,
+      groupAccess: config.groupAccess,
+      groupAllowlist: config.groupIds,
+      isReply: isThreadReply,
+    );
 
     // Only a sender the gate lets through, or asks to pair, is worth a users.info call.
     final named = switch (decision) {
@@ -361,7 +364,6 @@ class SlackChannel extends Channel {
     final message = build(named);
     if (!await _admit(decision, message, displayName: named)) return;
 
-    if (!isDm) _noteParticipation(channel, threadTs ?? ts);
     if (files.isEmpty) {
       channelManager.handleInboundMessage(message);
       return;
@@ -426,7 +428,13 @@ class SlackChannel extends Channel {
     );
 
     // A slash command names this app explicitly, so only access gating applies.
-    final decision = _evaluate(message, mentionGating: null);
+    final decision = ChannelInboundGate.evaluate(
+      message,
+      dmAccess: dmAccess,
+      mentionGating: null,
+      groupAccess: config.groupAccess,
+      groupAllowlist: config.groupIds,
+    );
     if (!await _admit(decision, message, displayName: null)) return;
 
     final url = responseUrl is String ? Uri.tryParse(responseUrl) : null;
@@ -438,15 +446,6 @@ class SlackChannel extends Channel {
     }
     channelManager.handleInboundMessage(message);
   }
-
-  ChannelInboundDecision _evaluate(ChannelMessage message, {required MentionGating? mentionGating}) =>
-      ChannelInboundGate.evaluate(
-        message,
-        dmAccess: dmAccess,
-        mentionGating: mentionGating,
-        groupAccess: config.groupAccess,
-        groupAllowlist: config.groupIds,
-      );
 
   /// Whether [decision] admits [message]; a refusal is logged, and a DM that
   /// needs pairing is answered with its code.
@@ -481,42 +480,18 @@ class SlackChannel extends Channel {
     return false;
   }
 
-  /// Whether the bot already took part in the thread [threadTs] of [channel].
-  ///
-  /// Answered from memory when known, else by asking Slack once: the answer, yes
-  /// or no, is remembered, and mentions and replies by the bot overwrite a no.
-  Future<bool> _botParticipates(String channel, String threadTs) {
-    final key = '$channel:$threadTs';
-    final known = _participation[key];
-    if (known != null) return Future.value(known);
-    return _participationChecks[key] ??= _askSlackWhetherBotParticipates(channel, threadTs).whenComplete(() {
-      _participationChecks.remove(key);
-    });
-  }
-
   Future<bool> _askSlackWhetherBotParticipates(String channel, String threadTs) async {
-    var participates = false;
     try {
       final messages = await api.conversationsReplies(channel: channel, threadTs: threadTs);
-      participates = messages.any(
+      return messages.any(
         (message) =>
             (message['user'] != null && message['user'] == _botUserId) ||
             (message['bot_id'] != null && message['bot_id'] == _botId),
       );
     } on SlackApiException catch (error) {
       _log.warning('Could not check bot participation in Slack thread $threadTs of $channel: $error');
+      return false;
     }
-    _rememberParticipation('$channel:$threadTs', participates);
-    return participates;
-  }
-
-  void _noteParticipation(String channel, String threadTs) => _rememberParticipation('$channel:$threadTs', true);
-
-  void _rememberParticipation(String key, bool participates) {
-    _participation
-      ..remove(key)
-      ..[key] = participates;
-    if (_participation.length > _maxTrackedThreads) _participation.remove(_participation.keys.first);
   }
 
   List<String> _mentionedUserIds(Map<String, dynamic> event) {

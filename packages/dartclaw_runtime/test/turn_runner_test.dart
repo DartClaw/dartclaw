@@ -268,6 +268,7 @@ void main() {
     ], source: 'channel');
     final outcome = await settlingRunner.waitForOutcome(session.id, turnId);
     expect(outcome.status, TurnStatus.failed);
+    expect(outcome.failedBeforeDispatch, isFalse);
 
     final followUp = await messages.insertMessage(sessionId: session.id, role: 'user', content: 'active request');
     final reopened = MessageService(baseDir: sessionsDir);
@@ -302,8 +303,8 @@ void main() {
   });
 
   test('daily logs retain complete owner turns and exclude channel and system sessions', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = _buildRunner(
       harness: worker,
       messages: messages,
@@ -463,7 +464,7 @@ void main() {
 
     final dailyLogs = Directory(p.join(workspaceDir, 'memory')).listSync().whereType<File>().toList();
     expect(dailyLogs, hasLength(1));
-    final content = dailyLogs.single.readAsStringSync();
+    final content = dailyLogText(dailyLogs.single);
     expect(content, contains('Main conversation result'));
     expect(content, isNot(contains('Channel conversation result')));
     expect(content, contains(completeSummary));
@@ -545,8 +546,8 @@ void main() {
   });
 
   test('daily log tool serialization truncates adversarial depth, breadth, event count, and bytes', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = dailyLogRunner(memoryFile);
 
     Future<void> runToolTurn(List<ToolUseEvent> toolEvents) async {
@@ -588,7 +589,7 @@ void main() {
     ]);
 
     final dailyLog = Directory(p.join(workspaceDir, 'memory')).listSync().whereType<File>().single;
-    final content = dailyLog.readAsStringSync();
+    final content = dailyLogText(dailyLog);
     expect(content, contains('[truncated: recursion depth]'));
     expect(content, contains('[truncated: collection items]'));
     expect(content, contains('[truncated: tool events]'));
@@ -633,8 +634,8 @@ void main() {
   });
 
   test('daily log entry construction bounds title, user, and result before JSON encoding', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = dailyLogRunner(memoryFile);
     final session = await sessions.createSession(type: SessionType.user);
     await sessions.updateTitle(session.id, '${'\u0000' * (2 * 1024)}TITLE_TAIL_SENTINEL');
@@ -654,7 +655,7 @@ void main() {
     await logRunner.waitForOutcome(session.id, turnId);
 
     final dailyLog = Directory(p.join(workspaceDir, 'memory')).listSync().whereType<File>().single;
-    final content = dailyLog.readAsStringSync();
+    final content = dailyLogText(dailyLog);
     expect(RegExp(RegExp.escape('[truncated: serialized bytes]')).allMatches(content), hasLength(3));
     expect(content, isNot(contains('TITLE_TAIL_SENTINEL')));
     expect(content, isNot(contains('USER_TAIL_SENTINEL')));
@@ -684,7 +685,7 @@ void main() {
     ]);
     await logRunner.waitForOutcome(pemSession.id, pemTurnId);
 
-    final pemContent = dailyLog.readAsStringSync();
+    final pemContent = dailyLogText(dailyLog);
     expect(RegExp(RegExp.escape('[REDACTED]')).allMatches(pemContent).length, greaterThanOrEqualTo(4));
     // Redaction collapses the over-cap PEM to `[REDACTED]`; the entry must still
     // record that bytes were dropped rather than read as a complete value.
@@ -696,8 +697,8 @@ void main() {
   });
 
   test('daily logs skip Web turns whose persisted user message is unavailable', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = dailyLogRunner(memoryFile);
     final session = await sessions.createSession(type: SessionType.user);
     unawaited(() async {
@@ -718,8 +719,8 @@ void main() {
 
   test('daily logging fails closed without session metadata', () async {
     final isolatedWorkspace = p.join(tempDir.path, 'workspace-without-sessions');
-    final memoryFile = MemoryFileService(baseDir: isolatedWorkspace);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: isolatedWorkspace));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = _buildRunner(
       harness: worker,
       messages: messages,
@@ -746,8 +747,8 @@ void main() {
   });
 
   test('daily logging fails closed for an unknown persisted session type', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = dailyLogRunner(memoryFile);
     final session = await sessions.createSession(type: SessionType.user);
     final metadata = File(p.join(sessionsDir, session.id, 'meta.json'));
@@ -768,8 +769,8 @@ void main() {
   });
 
   test('daily logs use the persisted Web message instead of expanded attachment content', () async {
-    final memoryFile = MemoryFileService(baseDir: workspaceDir);
-    addTearDown(memoryFile.dispose);
+    final memoryFile = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
+    addTearDown(memoryFile.corpusService.close);
     final logRunner = dailyLogRunner(memoryFile);
     final session = await sessions.createSession(type: SessionType.user);
     final original = await messages.insertMessage(
@@ -971,9 +972,39 @@ void main() {
     });
   }
 
+  test('an inbound guard block fails the turn before provider dispatch', () async {
+    final guardedRunner = _buildRunner(
+      harness: worker,
+      messages: messages,
+      workspaceDir: workspaceDir,
+      sessions: sessions,
+      turnState: turnState,
+      kvService: kvService,
+      guardChain: GuardChain(
+        guards: [
+          FakeGuard(
+            evaluator: (context) =>
+                context.hookPoint == 'messageReceived' ? GuardVerdict.block('refused prompt') : GuardVerdict.pass(),
+          ),
+        ],
+      ),
+    );
+    final session = await sessions.getOrCreateMainSession();
+
+    final turnId = await guardedRunner.startTurn(session.id, [
+      {'role': 'user', 'content': 'refused prompt'},
+    ]);
+    final outcome = await guardedRunner.waitForOutcome(session.id, turnId);
+
+    expect(outcome.status, TurnStatus.failed);
+    expect(outcome.errorMessage, 'Blocked by guard: refused prompt');
+    expect(worker.turnCallCount, 0);
+    expect(outcome.failedBeforeDispatch, isTrue);
+  });
+
   test('terminal provider error is guard-evaluated before persistence', () async {
     const providerError = 'provider leaked sensitive diagnostic';
-    final improvement = SelfImprovementService(workspaceDir: workspaceDir);
+    final improvement = SelfImprovementService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
     final guardedRunner = _buildRunner(
       harness: worker,
       messages: messages,
@@ -1006,11 +1037,15 @@ void main() {
     final storedAssistant = (await messages.getMessages(session.id)).where((message) => message.role == 'assistant');
 
     expect(outcome.status, TurnStatus.failed);
+    expect(outcome.failedBeforeDispatch, isFalse);
     expect(outcome.errorMessage, contains('Response blocked by guard'));
     expect(storedAssistant.single.content, '[Response blocked by guard: sensitive provider diagnostic]');
     expect(storedAssistant.single.content, isNot(contains(providerError)));
     await improvement.dispose();
-    expect(await improvement.readErrors(), allOf(contains('RESPONSE_BLOCKED'), isNot(contains(providerError))));
+    expect(
+      File(p.join(workspaceDir, 'errors.md')).readAsStringSync(),
+      allOf(contains('RESPONSE_BLOCKED'), isNot(contains(providerError))),
+    );
   });
 
   test('emits turn wait-state events for running and natural completion', () async {
@@ -1535,7 +1570,7 @@ void main() {
 
   test('accepted cancel cleanup failure force-completes and releases the session', () async {
     final failingWorker = FailingCancelCleanupHarness();
-    final selfImprovement = SelfImprovementService(workspaceDir: workspaceDir);
+    final selfImprovement = SelfImprovementService(corpusService: MemoryCorpusService(workspaceDir: workspaceDir));
     addTearDown(failingWorker.dispose);
     addTearDown(selfImprovement.dispose);
     runner = monitoredRunner(failingWorker, selfImprovement: selfImprovement);
@@ -1557,7 +1592,7 @@ void main() {
     expect(runner.activeTurnId(session.id), isNull);
     expect((await runner.waitForOutcome(session.id, turnId)).status, TurnStatus.cancelled);
     expect(await messages.getMessages(session.id), isEmpty);
-    expect(await selfImprovement.readErrors(), isEmpty);
+    expect(File(p.join(workspaceDir, 'errors.md')).existsSync(), isFalse);
 
     final nextReserve = runner.reserveTurn(session.id);
     final nextTurnId = await nextReserve.timeout(const Duration(seconds: 1));

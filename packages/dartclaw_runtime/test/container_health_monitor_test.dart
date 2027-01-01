@@ -61,14 +61,12 @@ void main() {
       await eventBus.dispose();
     });
 
-    test('fires ContainerStartedEvent on unhealthy-to-healthy transition', () async {
+    test('reports a second crash after a container recovers', () async {
       var healthy = false;
       final manager = _makeManager(profileId: 'restricted', isRunning: () => healthy);
       final eventBus = EventBus();
       final crashEvents = <ContainerCrashedEvent>[];
-      final startEvents = <ContainerStartedEvent>[];
       eventBus.on<ContainerCrashedEvent>().listen(crashEvents.add);
-      eventBus.on<ContainerStartedEvent>().listen(startEvents.add);
 
       final monitor = ContainerHealthMonitor(eventBus: eventBus, interval: const Duration(milliseconds: 50))
         ..start()
@@ -81,10 +79,13 @@ void main() {
       // Recover
       healthy = true;
       await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(crashEvents, hasLength(1));
+
+      healthy = false;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       await monitor.stop();
 
-      expect(startEvents, hasLength(1));
-      expect(startEvents.first.profileId, 'restricted');
+      expect(crashEvents, hasLength(2));
 
       await eventBus.dispose();
     });

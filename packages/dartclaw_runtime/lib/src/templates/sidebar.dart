@@ -33,8 +33,7 @@ typedef SidebarData = ({
 /// - [groupChannels]: group channel sessions
 /// - [activeEntries]: user sessions (pre-sorted by updatedAt desc)
 /// - [archivedEntries]: archived sessions (pre-sorted by updatedAt desc)
-/// - [navItems]: the registered pages; `work` items render in the Work group, `system` items in the System menu,
-///   any other group under Extensions
+/// - [navItems]: the registered pages; `work` items render in the Work group, `system` items in the System menu
 /// - [waitingCount]: the Work group's Waiting on you count
 /// - [waitingActive]: marks Waiting on you, rather than Runs, as the current entry
 /// - [navOnly]: omits the conversation list and its controls, for a rail rendered without the session store
@@ -67,7 +66,6 @@ String sidebarTemplate({
   final resolvedTasksEnabled = sidebarData?.tasksEnabled ?? tasksEnabled;
   final resolvedActiveSessionId = sidebarData?.activeSessionId ?? activeSessionId;
   final systemNavItems = navItems.where((item) => item.navGroup == 'system').toList();
-  final extensionNavItems = navItems.where((item) => item.navGroup != 'system' && item.navGroup != 'work').toList();
 
   // A badge repeated on every row carries no discriminating information, so the
   // rail renders provider badges only where the visible rows actually disagree.
@@ -174,10 +172,8 @@ String sidebarTemplate({
       'archiveContainsActive': archiveContainsActive,
       'hasNav': navItems.isNotEmpty,
       'showSystemNav': systemNavItems.isNotEmpty,
-      'showExtensionNav': extensionNavItems.isNotEmpty,
       'systemMenuLabel': systemMenuLabel,
       'systemNavItems': systemNavItems.map(_navEntry).toList(),
-      'extensionNavItems': extensionNavItems.map(_navEntry).toList(),
     },
   );
   // Both must be siblings of <aside class="sidebar">: the rail clips, so a

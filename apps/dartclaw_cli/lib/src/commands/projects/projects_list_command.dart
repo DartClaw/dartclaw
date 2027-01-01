@@ -22,12 +22,13 @@ class ProjectsListCommand extends ConnectedCommand {
       writeLine('No projects found.');
       return;
     }
+    final idWidth = idColumnWidth(projects.map((project) => (project as Map)['id']), 16);
     writeLine(
-      '  ${'ID'.padRight(16)}  ${'NAME'.padRight(18)}  ${'REMOTE'.padRight(28)}  ${'BRANCH'.padRight(12)}  STATUS',
+      '  ${'ID'.padRight(idWidth)}  ${'NAME'.padRight(18)}  ${'REMOTE'.padRight(28)}  ${'BRANCH'.padRight(12)}  STATUS',
     );
     for (final raw in projects) {
       final project = Map<String, dynamic>.from(raw as Map);
-      final id = truncate(project['id']?.toString() ?? '', 16).padRight(16);
+      final id = (project['id']?.toString() ?? '').padRight(idWidth);
       final name = truncate(project['name']?.toString() ?? '', 18).padRight(18);
       final remote = truncate(project['remoteUrl']?.toString() ?? '', 28).padRight(28);
       final branch = (project['defaultBranch']?.toString() ?? '').padRight(12);

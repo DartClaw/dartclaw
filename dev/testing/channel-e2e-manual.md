@@ -29,7 +29,7 @@ A test config is pre-configured at `dev/testing/profiles/channels/data/dartclaw.
 ### Smoke test (one DM)
 
 - [ ] Send a DM from your phone to the paired number
-- [ ] Verify a response arrives (prefix: `*Claude* -- _DartClaw_`)
+- [ ] Verify a response arrives under the instance name (`*DartClaw*`)
 
 **Done.** Hand off to the agent for all remaining WhatsApp E2E tests.
 

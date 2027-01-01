@@ -1,5 +1,18 @@
 /// The stable identity of one record within an evidence source.
 final class EvidenceLocator {
+  /// Leaves room in a PostgreSQL B-tree entry for the vector key and tuple header.
+  /// The escaped public form is ASCII, so its character count is its byte count.
+  static const maxBytes = 2048;
+
+  /// Use the feed's native channel ID grammar. Historical free-form sources
+  /// (such as "slack:eng") have ordinary append and snapshot semantics.
+  static final slackChannelId = RegExp(r'^[CG][A-Z0-9]+$');
+  static bool hostedSlack(String source) => source.startsWith('slack:') && slackChannelId.hasMatch(source.substring(6));
+
+  void validateSize() {
+    if (toString().length > maxBytes) throw const FormatException('evidence locator exceeds $maxBytes bytes');
+  }
+
   /// Creates a locator from the two non-empty identity components.
   const new(this.source, this.externalId) : assert(source != ''), assert(externalId != '');
 

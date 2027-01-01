@@ -24,7 +24,7 @@ class AttachMediaTool implements McpTool {
   @override
   String get description =>
       'Send a file from the workspace to the owner as a media attachment. The path must resolve inside the '
-      'workspace; the recipient is the owner\'s active direct-message sessions and cannot be chosen here.';
+      'workspace; the recipient is the owner\'s active direct-message sessions and cannot be chosen here. Fails when no channel they use can send files.';
 
   @override
   Map<String, dynamic> get inputSchema => toolSchema(
@@ -51,6 +51,15 @@ class AttachMediaTool implements McpTool {
     }
 
     final report = await _delivery.deliverMedia(mediaPath: file.path, caption: args['caption'] as String? ?? '');
+    final cannotSendFiles = [for (final type in report.cannotSendFiles) type.name];
+    if (report.attempted == 0 && cannotSendFiles.isNotEmpty) {
+      return toolError(
+        'channel_cannot_send_files',
+        'The owner is reachable only on channels that cannot send files (${cannotSendFiles.join(', ')}); '
+            'nothing was delivered',
+        {'path': path, 'channels': cannotSendFiles},
+      );
+    }
     if (report.attempted == 0) {
       return toolError('no_recipient', 'No active direct-message session to send to; nothing was delivered', {
         'path': path,
@@ -64,6 +73,10 @@ class AttachMediaTool implements McpTool {
         'attempted': report.attempted,
       });
     }
-    return toolJson({'path': path, 'delivered_to': report.delivered});
+    return toolJson({
+      'path': path,
+      'delivered_to': report.delivered,
+      if (cannotSendFiles.isNotEmpty) 'cannot_send_files': cannotSendFiles,
+    });
   }
 }

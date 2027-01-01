@@ -319,19 +319,6 @@ class BehaviorFileService {
     return parts.join('\n\n');
   }
 
-  /// Whether a fresh onboarding sentinel is available for conversational prompt injection.
-  bool hasFreshOnboardingSentinel({bool logStale = false}) {
-    if (!_workspaceFilesEnabled) return false;
-    final onboardingFile = File(p.join(workspaceDir, 'ONBOARDING.md'));
-    if (!onboardingFile.existsSync()) return false;
-    final age = DateTime.now().difference(onboardingFile.statSync().modified);
-    final isFresh = age.inDays < onboardingExpiryDays;
-    if (!isFresh && logStale) {
-      _logStaleOnboarding(age);
-    }
-    return isFresh;
-  }
-
   /// Returns AGENTS.md content for appending to the system prompt.
   ///
   /// Returns empty string for [PromptScope.restricted] (no workspace identity

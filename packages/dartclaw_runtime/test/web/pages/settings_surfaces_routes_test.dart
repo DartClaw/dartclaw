@@ -12,6 +12,9 @@ import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';
 import 'package:dartclaw_runtime/src/web/pages/settings_page.dart';
 import 'package:dartclaw_runtime/src/web/settings/settings_surface.dart';
+import 'package:dartclaw_slack/dartclaw_slack.dart';
+import 'package:dartclaw_slack/testing.dart';
+import 'package:dartclaw_testing/dartclaw_testing.dart' show RecordingMessageQueue;
 import 'package:dartclaw_whatsapp/dartclaw_whatsapp.dart';
 import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
@@ -287,6 +290,16 @@ void main() {
     final pollBody = await poll.readAsString();
     expect(pollBody, contains('hx-trigger="every 5s"'));
     expect(pollBody, contains('Alice'));
+    // Each approval names its outcome, so the administrator chooses instead of inheriting a default.
+    expect(pollBody, contains('Approve with development access'));
+    expect(pollBody, contains('Approve without'));
+    expect(
+      pollBody,
+      contains(
+        'Development access lets the contact chat and start work on the host; '
+        'without it, or a restricted agent bound to their allowlist row, they cannot chat.',
+      ),
+    );
 
     final confirmed = await page.handler(
       _formRequest('/settings/channels/whatsapp/pairings/confirm', {'code': pairingCode}),
@@ -297,6 +310,18 @@ void main() {
     expect(body, contains('hx-swap-oob="outerHTML:#dm-allowlist-fragment"'));
     expect(body, contains('15551234567@s.whatsapp.net'));
     expect(whatsAppAccess.allowlist, contains('15551234567@s.whatsapp.net'));
+    expect(confirmed.headers['HX-Trigger'], contains('cannot chat'));
+    expect(File(configPath).readAsStringSync(), isNot(contains('development')));
+  });
+
+  test('approving with development access stores the grant', () async {
+    final confirmed = await page.handler(
+      _formRequest('/settings/channels/whatsapp/pairings/confirm', {'code': pairingCode, 'development': 'true'}),
+      context,
+    );
+    expect(confirmed.headers['HX-Trigger'], isNull);
+    expect(await confirmed.readAsString(), contains('15551234567@s.whatsapp.net'));
+    expect(File(configPath).readAsStringSync(), contains('development: true'));
   });
 
   test('guard rules are in the first response and a stale delete is refused without a write', () async {
@@ -384,7 +409,150 @@ void main() {
       expect(await response.readAsString(), expected, reason: path);
     }
   });
+
+  group('Slack', () {
+    late SettingsPage slackPage;
+    late DmAccessController slackAccess;
+    late RecordingMessageQueue queue;
+
+    setUp(() {
+      File(configPath).writeAsStringSync(_slackConfigYaml);
+      queue = RecordingMessageQueue(debounceWindow: Duration.zero);
+      slackAccess = DmAccessController(mode: DmAccessMode.pairing, allowlist: {'U0ALICE'});
+      final slack = SlackChannel(
+        config: const SlackConfig(enabled: true, dmAccess: DmAccessMode.pairing),
+        api: FakeSlackWebApi(),
+        dmAccess: slackAccess,
+        mentionGating: MentionGating(requireMention: true, mentionPatterns: const [], ownJid: ''),
+        channelManager: ChannelManager(
+          queue: queue,
+          config: const ChannelConfig.defaults(),
+          liveScopeConfig: LiveScopeConfig(const SessionScopeConfig.defaults()),
+        ),
+      );
+      final writer = ConfigWriter(configPath: configPath);
+      slackPage = SettingsPage(
+        slackChannel: slack,
+        settingsSurface: SettingsSurface(
+          writer: writer,
+          dataDir: dataDir,
+          runtimeConfig: RuntimeConfig(heartbeatEnabled: false, gitSyncEnabled: false),
+          applyService: ConfigApplyService(writer: writer, validator: const ConfigValidator(), dataDir: dataDir),
+        ),
+        channelAccessService: ChannelAccessService(writer: writer, dataDir: dataDir, slackChannel: slack),
+      );
+      context = PageContext(
+        sessions: sessions,
+        config: DartclawConfig.load(configPath: configPath),
+        sidebarData: () async => _emptySidebarData,
+        restartBannerHtml: () => '',
+        buildNavItems: ({required String activePage}) => const [],
+      );
+    });
+
+    tearDown(() => queue.dispose());
+
+    Future<String> bodyOf(Request request) async {
+      final response = await slackPage.handler(request, context);
+      expect(response.statusCode, 200, reason: '${request.url}');
+      return response.readAsString();
+    }
+
+    Request get(String path) => Request('GET', Uri.parse('http://localhost$path'));
+
+    test('has a settings card and its own page, and its fields leave the WhatsApp page', () async {
+      final settings = await bodyOf(get('/settings'));
+      expect(settings, contains('id="panel-channel-slack"'));
+      expect(settings, contains('href="/settings/channels/slack"'));
+
+      final detail = await bodyOf(get('/settings/channels/slack'));
+      expect(detail, contains('data-channel-type="slack"'));
+      expect(detail, contains('U0ALICE'));
+      expect(detail, contains('C0ENG'));
+      expect(detail, contains('data-field="channels.slack.bot_token_credential"'));
+      expect(detail, isNot(contains('Pairing / Registration')));
+      expect(detail, isNot(contains('QR')));
+      expect(detail, isNot(contains('private-bot-value')));
+      expect(detail, isNot(contains('private-app-value')));
+
+      expect(await bodyOf(get('/settings/channels/whatsapp')), isNot(contains('channels.slack.')));
+    });
+
+    test('shows the defaults in force for fields the config leaves out', () async {
+      final detail = await bodyOf(get('/settings/channels/slack'));
+      expect(detail, matches(RegExp(r'name="channels\.slack\.streaming"[^>]*checked')));
+      expect(detail, contains('value="/integrations/slack"'));
+      expect(detail, matches(RegExp(r'<option value="socket" selected')));
+    });
+
+    test('pairing approval asks for development access and stores the choice', () async {
+      final code = slackAccess.createPairing('U0NEW', displayName: 'Nia')!.code;
+      final poll = await bodyOf(get('/settings/channels/slack/pairings'));
+      expect(poll, contains('Approve with development access'));
+      expect(poll, contains('Approve without'));
+
+      await bodyOf(_formRequest('/settings/channels/slack/pairings/confirm', {'code': code, 'development': 'true'}));
+      expect(slackAccess.allowlist, contains('U0NEW'));
+      expect(File(configPath).readAsStringSync(), contains('development: true'));
+    });
+
+    test('a group entry that is not a Slack channel ID is refused, because it would stop the next start', () async {
+      final before = File(configPath).readAsStringSync();
+      final body = await bodyOf(
+        _formRequest('/settings/channels/slack/group-allowlist/add', {'group_allowlist_entry': '#general'}),
+      );
+      expect(body, contains('must be channel IDs'));
+      expect(File(configPath).readAsStringSync(), before);
+    });
+
+    test('a change Slack could not start with is refused and leaves the file alone', () async {
+      final before = File(configPath).readAsStringSync();
+      final body = await bodyOf(
+        _formRequest('/settings/channels/slack/fields', {
+          'channels.slack.enabled': 'on',
+          'channels.slack.streaming': 'on',
+          'channels.slack.mode': 'events',
+        }),
+      );
+      expect(body, contains('channels.slack.signing_secret_credential: required'));
+      expect(File(configPath).readAsStringSync(), before);
+    });
+
+    test('saving another field keeps structured history feed rows', () async {
+      File(configPath).writeAsStringSync(
+        '$_slackConfigYaml    history_feed:\n      enabled: false\n      channels:\n        - {id: C0ENG, domains: [eng]}\n',
+      );
+      await bodyOf(
+        _formRequest('/settings/channels/slack/fields', {
+          'channels.slack.enabled': 'on',
+          'channels.slack.history_feed.channels': '{id: C0ENG, domains: [eng]}',
+        }),
+      );
+      final saved = File(configPath).readAsStringSync();
+      expect(saved, contains('streaming: false'));
+      expect(saved, contains('- {id: C0ENG, domains: [eng]}'));
+    });
+  });
 }
+
+const _slackConfigYaml = '''
+port: 3000
+host: localhost
+credentials:
+  slack-bot:
+    api_key: xoxb-private-bot-value
+  slack-app:
+    api_key: xapp-private-app-value
+channels:
+  slack:
+    enabled: true
+    bot_token_credential: slack-bot
+    app_token_credential: slack-app
+    dm_access: pairing
+    dm_allowlist: [U0ALICE]
+    group_access: allowlist
+    group_allowlist: [C0ENG]
+''';
 
 Request _formRequest(String path, Map<String, String> fields) => withAdminAuthContext(
   Request(

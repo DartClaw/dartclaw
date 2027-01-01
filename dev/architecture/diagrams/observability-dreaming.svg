@@ -127,10 +127,10 @@
   </a>
   <a href="../observability-operations-architecture.md#daily-dreaming">
     <g class="n k-store solid" id="cursor">
-      <title>The next fire continues after committed progress.</title>
+      <title>PostgreSQL settles the authorized range and cursor together. The scan key only picks the next conversation.</title>
       <rect class="box" x="648" y="240" width="223" height="74" rx="8"/>
-      <text class="name" x="662" y="270">Conversation artifact</text>
-      <text class="sub" x="662" y="291">Review plus completed position</text>
+      <text class="name" x="662" y="270">Scoped findings</text>
+      <text class="sub" x="662" y="291">Review and cursor · one commit</text>
     </g>
   </a>
 </svg>

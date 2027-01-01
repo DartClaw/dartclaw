@@ -3,7 +3,6 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
@@ -16,6 +15,10 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         WorkflowApprovalInteraction,
         WorkflowApprovalPost,
         WorkflowDefinition,
+        WorkflowExecutionSurfaceHold,
+        WorkflowApprovalRefused,
+        WorkflowApprovalExpectation,
+        workflowExecutionSurfaceHoldKey,
         WorkflowRun,
         WorkflowStep,
         WorkflowTaskType,
@@ -25,7 +28,7 @@ import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
-import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
+import '../integration/team_conversations_fixture.dart' show awaitTeamState;
 
 const _gate = 'plan-approval';
 const _injectedDsn = 'postgresql://runtime:PostgresProbeSecretX9@injected.invalid/dartclaw';
@@ -51,6 +54,125 @@ const _definition = WorkflowDefinition(
 void main() {
   setUpAll(initEmbeddedTemplates);
   tearDownAll(resetTemplates);
+
+  test('recovers one authorized gate decision with its feedback', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final proxy = await PostgresWireCut.listen(PostgresCut.commitReply);
+    addTearDown(proxy.close);
+    final backend = await fixture.open(
+      initialize: true,
+      dsn: Uri.parse(fixture.dsn).replace(port: proxy.port).toString(),
+    );
+    final observer = await fixture.observe();
+    final serve = _Serve(fixture, observer);
+    for (final id in ['run-1', 'reject', 'revise', 'surface']) {
+      await serve.hold(id, timeoutDeadline: DateTime.now().add(const Duration(hours: 1)));
+    }
+    final repo = DatabaseWorkflowRunRepository(observer);
+    final deadline = (await repo.getById('revise'))!.contextJson['$_gate.approval.timeout_deadline'];
+    await serve.hold(
+      'revoked',
+      origin: RunOrigin(
+        surface: 'slack',
+        channelType: 'slack',
+        recipientId: 'C0ENG',
+        admittingRow: AllowlistRowRef.parse('channel:slack:group:C0ENG'),
+      ),
+    );
+    final surface = (await repo.getById('surface'))!;
+    await repo.update(
+      surface.copyWith(
+        contextJson: {
+          ...surface.contextJson,
+          workflowExecutionSurfaceHoldKey: WorkflowExecutionSurfaceHold(
+            branch: 'protected',
+            paths: ['config.yaml'],
+            candidate: 'current',
+          ).toJson(),
+        },
+      ),
+    );
+    final runtime = await _build(backend, fixture.root);
+    addTearDown(runtime.shutdown);
+    final workflows = runtime.workflowService;
+    final interaction = (await workflows.issueApprovalInteraction('run-1', _gate))!;
+    await workflows.bindApprovalPost('run-1', nonce: interaction.nonce, post: _post);
+    final request = _approve(interaction);
+    final events = <WorkflowApprovalResolvedEvent>[];
+    final sub = runtime.eventBus.on<WorkflowApprovalResolvedEvent>().listen(events.add);
+    addTearDown(sub.cancel);
+    final before = (await workflows.get('run-1'))!.toJson();
+    await expectLater(workflows.resume('run-1', mayAct: (_) => false), throwsArgumentError);
+    await observer.execute('ALTER TABLE review_feedback RENAME TO hidden_feedback');
+    expect(await _control(runtime).handleApproval(request), isA<ChannelRunApprovalFailed>());
+    await observer.execute('ALTER TABLE hidden_feedback RENAME TO review_feedback');
+    expect((await workflows.get('run-1'))!.toJson(), before);
+    expect(events, isEmpty);
+    proxy.armAfter = 'INSERT INTO review_feedback';
+    final lost = _control(runtime).handleApproval(request);
+    await proxy.intercepted.future.timeout(const Duration(seconds: 10));
+    expect(events, isEmpty);
+    final saved = (await DatabaseWorkflowRunRepository(observer).getById('run-1'))!;
+    expect(saved.status, WorkflowRunStatus.running);
+    expect(WorkflowApprovalInteraction.of(saved)!.resolution!.approved, isTrue);
+    proxy.disconnect();
+    await lost;
+    await runtime.shutdown();
+    final reopened = await _build(await fixture.open(), fixture.root);
+    addTearDown(reopened.shutdown);
+    final control = _control(reopened);
+    expect(await control.handleApproval(request), isA<ChannelRunApprovalResolved>());
+    expect(
+      await control.resumeFromTool('revise', const TurnProvenance.web(sessionKey: 'agent:main:web:synthetic')),
+      isA<RunControlRefused>(),
+    );
+    expect(await control.resumeFromWeb('surface', executionSurfaceCandidate: 'superseded'), isA<RunControlRefused>());
+    expect((await reopened.workflowService.get('surface'))!.status, WorkflowRunStatus.awaitingApproval);
+    final old = (await reopened.workflowService.issueApprovalInteraction('revise', _gate))!;
+    await reopened.workflowService.issueApprovalInteraction('revise', _gate);
+    await expectLater(
+      reopened.workflowService.resume(
+        'revise',
+        expect: WorkflowApprovalExpectation(
+          stepId: _gate,
+          nonce: old.nonce,
+          channelType: _post.channelType,
+          messageId: _post.messageId,
+        ),
+      ),
+      throwsA(isA<WorkflowApprovalRefused>()),
+    );
+    expect((await reopened.workflowService.get('revise'))!.contextJson['$_gate.approval.timeout_deadline'], deadline);
+    expect(await control.resumeFromWeb('revoked'), isA<RunControlRefused>());
+    expect((await reopened.workflowService.get('revoked'))!.status, WorkflowRunStatus.awaitingApproval);
+    expect(await control.cancelFromWeb('reject', feedback: 'stop'), isA<RunControlResolved>());
+    expect((await reopened.workflowService.get('reject'))!.status, WorkflowRunStatus.cancelled);
+    expect(await control.requestChangesFromWeb('revise', feedback: 'again'), isA<RunControlResolved>());
+    final automatic = saved.copyWith(
+      id: 'automatic',
+      currentStepIndex: 1,
+      contextJson: const {
+        '_workflow.approvals': 'auto',
+        'data': {'_workflow.approvals': 'auto'},
+      },
+    );
+    await repo.insert(automatic);
+    await reopened.workflowService.recoverIncompleteRuns();
+    final completed = await awaitGateState(reopened, 'automatic');
+    expect(workflowContextValue(completed, '$_gate.approval.status'), 'approved');
+    final rows = await ReviewFeedbackRepository(observer).list(const ReviewFeedbackFilter());
+    expect(
+      rows.map((row) => (row.runId, row.resolution, row.text, row.revision)),
+      unorderedEquals([
+        ('run-1', ReviewFeedbackResolution.approved, '', null),
+        ('automatic', ReviewFeedbackResolution.approved, '', null),
+        ('reject', ReviewFeedbackResolution.rejected, 'stop', null),
+        ('revise', ReviewFeedbackResolution.changesRequested, 'again', 1),
+      ]),
+    );
+    expect(rows.singleWhere((row) => row.runId == 'run-1').resolver.id, 'U-ADA');
+    expect(rows.singleWhere((row) => row.runId == 'automatic').resolver.kind, ReviewResolverKind.system);
+  });
 
   test('connected resume refuses an unconfirmed stop loaded from PostgreSQL', () async {
     await _withServe((serve) async {
@@ -171,18 +293,7 @@ void main() {
       final workflows = runtime.workflowService;
       final interaction = (await workflows.issueApprovalInteraction('run-1', _gate))!;
       await workflows.bindApprovalPost('run-1', nonce: interaction.nonce, post: _post);
-      final control = WorkflowRunControl(
-        workflows: workflows,
-        configuredNotifications: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
-        isAdmin: (_) => true,
-        channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
-          channelType: channelType,
-          senderId: senderId,
-          displayName: displayName,
-          adminSenders: const [],
-        ),
-        auditLogger: GuardAuditLogger(),
-      );
+      final control = _control(runtime);
       final before = (await workflows.get('run-1'))!.toJson();
 
       await serve.backend.execute('ALTER TABLE review_feedback RENAME TO review_feedback_away');
@@ -213,6 +324,26 @@ void main() {
   });
 }
 
+Future<WorkflowRun> awaitGateState(DartclawRuntime runtime, String id) => awaitTeamState(() async {
+  final run = (await runtime.workflowService.get(id))!;
+  if (!run.status.terminal) return null;
+  expect(run.status, WorkflowRunStatus.completed, reason: run.errorMessage);
+  return run;
+}, 'policy resolution');
+
+WorkflowRunControl _control(DartclawRuntime runtime) => WorkflowRunControl(
+  workflows: runtime.workflowService,
+  configuredNotifications: const WorkflowChatNotificationsConfig(channel: ChannelType.slack, recipient: 'C1'),
+  isAdmin: (_) => true,
+  channelResolver: (channelType, senderId, displayName) => channelReviewResolver(
+    channelType: channelType,
+    senderId: senderId,
+    displayName: displayName,
+    adminSenders: const [],
+  ),
+  auditLogger: GuardAuditLogger(),
+);
+
 ChannelRunApprovalRequest _approve(WorkflowApprovalInteraction interaction) => ChannelRunApprovalRequest(
   action: ChannelRunApprovalAction.approve,
   runId: 'run-1',
@@ -226,34 +357,31 @@ ChannelRunApprovalRequest _approve(WorkflowApprovalInteraction interaction) => C
 );
 
 Future<void> _withServe(Future<void> Function(_Serve serve) body) async {
-  await withPostgresBackend((backend, namespace) async {
-    await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
-    final serve = _Serve(backend, namespace, Directory.systemTemp.createTempSync('workflow_gate_feedback_live_'));
-    try {
-      await body(serve);
-    } finally {
-      await serve.stop();
-      if (serve.dataDir.existsSync()) serve.dataDir.deleteSync(recursive: true);
-    }
-  });
+  final fixture = await TestPostgresInstallation.create(addTearDown);
+  await (await fixture.open(initialize: true)).close();
+  final serve = _Serve(fixture, await fixture.observe());
+  try {
+    await body(serve);
+  } finally {
+    await serve.stop();
+  }
 }
 
-/// `dartclaw serve` on one PostgreSQL namespace, read through [backend], which it never closes.
+/// `dartclaw serve` on one server installation, observed through [backend].
 final class _Serve {
-  new(this.backend, this._namespace, this.dataDir);
+  new(this._fixture, this.backend);
 
+  final TestPostgresInstallation _fixture;
   final PostgresBackend backend;
-  final String _namespace;
-  final Directory dataDir;
   DartclawRuntime? _current;
 
   /// Inserts run [id] of `PROJECT=acme` waiting at the gate, as the executor leaves it.
-  Future<void> hold(String id, {DateTime? timeoutDeadline}) async {
+  Future<void> hold(String id, {DateTime? timeoutDeadline, RunOrigin origin = const RunOrigin(surface: 'api')}) async {
     final now = DateTime.now();
     await DatabaseWorkflowRunRepository(backend).insert(
       WorkflowRun(
         id: id,
-        origin: const RunOrigin(surface: 'api'),
+        origin: origin,
         definitionName: _definition.name,
         status: WorkflowRunStatus.awaitingApproval,
         startedAt: now,
@@ -273,13 +401,8 @@ final class _Serve {
     );
   }
 
-  Future<DartclawRuntime> start() async {
-    final uri = Uri.parse(Platform.environment['DARTCLAW_TEST_POSTGRES_URL']!);
-    final dsn = uri.replace(queryParameters: {...uri.queryParameters, 'sslmode': 'disable'}).toString();
-    // The runtime closes the backend it is handed, so it gets its own on the same namespace.
-    final owned = await PostgresBackend.open(dsn: dsn, poolSize: 3, namespace: _namespace);
-    return _current = await _build(owned, dataDir);
-  }
+  // The runtime closes the backend it is handed, so every start reopens the installation.
+  Future<DartclawRuntime> start() async => _current = await _build(await _fixture.open(), _fixture.root);
 
   Future<void> stop() async {
     final runtime = _current;
@@ -340,7 +463,6 @@ Future<DartclawRuntime> _build(PostgresBackend backend, Directory dataDir) async
     resolvedConfigPath: configFile.path,
     messageRedactor: MessageRedactor(),
     resolvedAssets: const ResolvedAssets.embedded(),
-    postgresInterlockFactory: () => PostgresInterlock(key: 1000000 + Random.secure().nextInt(1000000000)),
     providerAuthPreflight: FakeProviderAuthPreflight(),
   );
 }

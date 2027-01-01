@@ -91,7 +91,6 @@ typedef _RouteMatcher = bool Function(String route);
 /// first matching handler, so the shadowed declaration fails silently.
 final _reservedRoutePatterns = <({String label, String? method, _RouteMatcher matches})>[
   (label: 'POST /settings', method: 'POST', matches: (route) => route == '/settings'),
-  (label: 'POST /pairing/code', method: 'POST', matches: (route) => route == '/pairing/code'),
   (label: 'POST /pairing/disconnect', method: 'POST', matches: (route) => route == '/pairing/disconnect'),
   (
     label: '/health-dashboard/audit',

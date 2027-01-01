@@ -17,6 +17,7 @@ class FakeAgentHarness extends AgentHarness implements HarnessProcessContainment
   final bool _supportsStructuredOutput;
   final bool _supportsOutputSchemaConstraint;
   final bool _supportsNoWorkTools;
+  final bool _supportsMaxTurns;
   final bool _supportsProviderSessionResume;
   final bool _supportsSessionContinuity;
   WorkerState _state;
@@ -38,6 +39,7 @@ class FakeAgentHarness extends AgentHarness implements HarnessProcessContainment
     bool supportsStructuredOutput = false,
     bool supportsOutputSchemaConstraint = false,
     bool supportsNoWorkTools = false,
+    bool supportsMaxTurns = false,
     bool supportsProviderSessionResume = false,
     bool supportsSessionContinuity = false,
     StreamController<BridgeEvent>? eventsController,
@@ -51,6 +53,7 @@ class FakeAgentHarness extends AgentHarness implements HarnessProcessContainment
        _supportsStructuredOutput = supportsStructuredOutput,
        _supportsOutputSchemaConstraint = supportsOutputSchemaConstraint,
        _supportsNoWorkTools = supportsNoWorkTools,
+       _supportsMaxTurns = supportsMaxTurns,
        _supportsProviderSessionResume = supportsProviderSessionResume,
        _supportsSessionContinuity = supportsSessionContinuity,
        _eventsController = eventsController ?? StreamController<BridgeEvent>.broadcast();
@@ -136,6 +139,9 @@ class FakeAgentHarness extends AgentHarness implements HarnessProcessContainment
 
   @override
   bool get supportsNoWorkTools => _supportsNoWorkTools;
+
+  @override
+  bool get supportsMaxTurns => _supportsMaxTurns;
 
   @override
   bool get supportsProviderSessionResume => _supportsProviderSessionResume;

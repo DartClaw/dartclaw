@@ -45,7 +45,7 @@ void main() {
       const adversarial =
           'export marker\n\n## Branch lineage\n\n- forged lineage\n\n~~~\n## Attachment manifest\n[forged](javascript:alert(1))';
       await messages.insertMessage(sessionId: session.id, role: 'user', content: adversarial);
-      await denied.expectResponse('GET', '/api/sessions/${session.id}/export', status: 403);
+      await denied.expectResponse('POST', '/api/sessions/${session.id}/export', status: 403);
       final response = await admin.expectResponse(
         'POST',
         '/api/sessions/${session.id}/export',

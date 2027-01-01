@@ -229,9 +229,9 @@
   <a href="../workflow-architecture.md#75-step-outcome-protocol-failure-policies-and-retry"><g class="n line k-neu" id="cancel">
     <rect class="box" x="752" y="554" width="216" height="68" rx="9"/>
     <text class="name mono-name" x="764" y="577">cancelled</text>
-    <text class="sub" x="764" y="595">task cancelled while running:</text>
-    <text class="sub" x="764" y="611">run pauses, resume re-runs step</text>
-    <g class="d"><text class="p1" x="36" y="736"><tspan class="b">cancelled</tspan> · a task cancelled while the run is running is an interruption, not a failure; only the engine assigns cancelled</text><text class="p2" x="36" y="756">The run pauses without advancing currentStepIndex, resume re-runs the step, and no git cleanup runs.</text></g>
+    <text class="sub" x="764" y="595">task cancelled: pause, or</text>
+    <text class="sub" x="764" y="611">fail on missing capped usage</text>
+    <g class="d"><text class="p1" x="36" y="736"><tspan class="b">cancelled</tspan> · an active run pauses at the interrupted step unless maxTokens requires unavailable usage</text><text class="p2" x="36" y="756">Missing required usage fails the run at the interrupted step. Retry rechecks transient read faults before dispatch.</text></g>
   </g></a>
   <g transform="translate(24,662)">
     <g class="solid k-host"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">focal</text>

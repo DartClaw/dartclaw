@@ -6,7 +6,7 @@ import 'dart:isolate';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' hide TurnManager, TurnRunner;
-import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show reconcileThreadBindings, wireRunNotifications;
+import 'package:dartclaw_runtime/src/runtime/service_wiring.dart' show reconcileRunThreads, wireRunNotifications;
 import 'package:dartclaw_runtime/src/task/workflow_run_notification_subscriber.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart' hide TurnManager, TurnRunner;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
@@ -35,7 +35,7 @@ Never _unexpectedExit(int code) => throw StateError('Unexpected exit($code)');
 
 void main() {
   late Directory tempDir;
-  late ThreadBindingStore store;
+  late RunThreadBindingStore store;
   late EventBus eventBus;
   late InMemoryWorkflowRunRepository repository;
   late List<LogRecord> logs;
@@ -43,7 +43,7 @@ void main() {
 
   setUp(() async {
     tempDir = Directory.systemTemp.createTempSync('service_wiring_run_notifications_');
-    store = ThreadBindingStore(File('${tempDir.path}/thread-bindings.json'));
+    store = RunThreadBindingStore(File('${tempDir.path}/thread-bindings.json'));
     await store.load();
     eventBus = EventBus();
     repository = InMemoryWorkflowRunRepository();
@@ -88,12 +88,10 @@ void main() {
     await subscriber?.settled();
   }
 
-  DartclawConfig configWith({WorkflowChatNotificationsConfig? chatNotifications, bool threadBinding = false}) =>
-      DartclawConfig(
-        workflow: WorkflowConfig(chatNotifications: chatNotifications),
-        features: FeaturesConfig(threadBinding: ThreadBindingFeatureConfig(enabled: threadBinding)),
-        server: const ServerConfig(baseUrl: 'https://dartclaw.example'),
-      );
+  DartclawConfig configWith({WorkflowChatNotificationsConfig? chatNotifications}) => DartclawConfig(
+    workflow: WorkflowConfig(chatNotifications: chatNotifications),
+    server: const ServerConfig(baseUrl: 'https://dartclaw.example'),
+  );
 
   ChannelManager managerOf(List<Channel> channels) {
     final manager = ChannelManager(queue: RecordingMessageQueue(), config: const ChannelConfig.defaults());
@@ -170,7 +168,7 @@ void main() {
       expect(WorkflowApprovalInteraction.of(savedRun), isNull);
     });
 
-    test('chat_notifications alone gives every run its own thread and run binding, and no task binding', () async {
+    test('chat_notifications gives every run its own thread and run binding', () async {
       final threads = FakeThreadedNotifications();
       final channel = FakeChannel(type: ChannelType.slack, ownsAllJids: true, threadedNotifications: threads);
       final subscriber = wireRunNotifications(
@@ -196,9 +194,6 @@ void main() {
       ]);
       expect(store.lookupByRun('run-a'), hasLength(1));
       expect(store.lookupByRun('run-b'), hasLength(1));
-      expect([
-        for (final run in ['run-a', 'run-b']) ...store.lookupByRun(run).map((b) => b.kind),
-      ], everyElement(ThreadBindingKind.run));
       expect(channel.sentMessages, isEmpty);
     });
 
@@ -307,49 +302,33 @@ void main() {
     });
   });
 
-  group('reconcileThreadBindings', () {
-    test('keeps the threads of active runs and tasks and drops terminal, unknown and finished ones', () async {
-      final tasks = TaskService(InMemoryTaskRepository());
-      addTearDown(tasks.dispose);
-      await tasks.create(id: 'task-active', title: 'Active', description: 'Active', autoStart: true);
-      await tasks.transition('task-active', TaskStatus.running);
-      await tasks.create(id: 'task-done', title: 'Done', description: 'Done', autoStart: true);
-      await tasks.transition('task-done', TaskStatus.running);
-      await tasks.transition('task-done', TaskStatus.failed);
-      await addRun('run-active');
-      await addRun('run-done', status: WorkflowRunStatus.completed);
-      final workflows = WorkflowService.lifecycleOnly(
-        repository: repository,
-        taskService: tasks,
-        messageService: MessageService(baseDir: p.join(tempDir.path, 'sessions')),
-        eventBus: eventBus,
-        kvService: KvService(filePath: p.join(tempDir.path, 'kv.json')),
-        dataDir: tempDir.path,
-      );
-      final now = DateTime.now();
-      Future<void> bindRun(String id) => store.create(
-        ThreadBinding.run(channelType: 'slack', threadId: 'C1:$id', runId: id, createdAt: now, lastActivity: now),
-      );
-      Future<void> bindTask(String id) => store.create(
-        ThreadBinding.task(channelType: 'slack', threadId: 'C1:$id', taskId: id, createdAt: now, lastActivity: now),
-      );
-      await Future.wait([
-        bindRun('run-active'),
-        bindRun('run-done'),
-        bindRun('run-unknown'),
-        bindTask('task-active'),
-        bindTask('task-done'),
-      ]);
+  test('reconcileRunThreads keeps the threads of active runs and drops finished and unknown ones', () async {
+    final tasks = TaskService(InMemoryTaskRepository());
+    addTearDown(tasks.dispose);
+    await addRun('run-active');
+    await addRun('run-waiting', status: WorkflowRunStatus.awaitingApproval);
+    await addRun('run-done', status: WorkflowRunStatus.completed);
+    final workflows = WorkflowService.lifecycleOnly(
+      repository: repository,
+      taskService: tasks,
+      messageService: MessageService(baseDir: p.join(tempDir.path, 'sessions')),
+      eventBus: eventBus,
+      kvService: KvService(filePath: p.join(tempDir.path, 'kv.json')),
+      dataDir: tempDir.path,
+    );
+    for (final id in ['run-active', 'run-waiting', 'run-done', 'run-unknown']) {
+      await store.create(RunThreadBinding(channelType: 'slack', threadId: 'C1:$id', runId: id));
+    }
 
-      final pruned = await reconcileThreadBindings(store, tasks: tasks, workflows: workflows);
+    await reconcileRunThreads(store, workflows: workflows);
 
-      expect(pruned, 3, reason: 'a finished run, an unknown run and a finished task');
-      expect(store.lookupByRun('run-active'), hasLength(1));
-      expect(store.lookupByTask('task-active'), hasLength(1));
-      expect(store.lookupByRun('run-done'), isEmpty);
-      expect(store.lookupByRun('run-unknown'), isEmpty);
-      expect(store.lookupByTask('task-done'), isEmpty);
-    });
+    expect(
+      [
+        for (final id in ['run-active', 'run-waiting', 'run-done', 'run-unknown'])
+          if (store.lookupByRun(id).isNotEmpty) id,
+      ],
+      ['run-active', 'run-waiting'],
+    );
   });
 
   group('the assembled runtime', () {
@@ -413,7 +392,6 @@ void main() {
         port: 3000,
         harnessFactory: factory,
         taskBackendFactory: (_) async => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
         taskRepositoryFactory: (_) => InMemoryTaskRepository(),
         workflowRunRepositoryFactory: (_) => runs,
         resolvedConfigPath: p.join(tempDir.path, 'dartclaw.yaml'),

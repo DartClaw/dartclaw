@@ -838,8 +838,12 @@ final class _UnavailableGraph extends TemporalKnowledgeGraphService {
   new(super.backend);
 
   @override
-  Future<List<KnowledgeFact>> researchFacts(String question, {required int limit, DomainLabels? anyLabelOf}) async =>
-      throw StateError('graph unavailable');
+  Future<List<KnowledgeFact>> researchFacts(
+    String question, {
+    required int limit,
+    DomainLabels? anyLabelOf,
+    DateTime? asOf,
+  }) async => throw StateError('graph unavailable');
 
   @override
   Future<KnowledgeFact?> factById(int id, {DomainLabels? anyLabelOf}) async => throw StateError('graph unavailable');

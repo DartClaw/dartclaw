@@ -28,6 +28,7 @@ import 'package:dartclaw_runtime/src/execution_policy_resolver.dart';
 import 'package:dartclaw_runtime/src/knowledge/knowledge_read_authority.dart';
 import 'package:dartclaw_runtime/src/mcp/citation_packet.dart';
 import 'package:dartclaw_runtime/src/mcp/context_engine_profile.dart';
+import 'package:dartclaw_runtime/src/mcp/context_research_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/kg_tools.dart';
 import 'package:dartclaw_runtime/src/mcp/live_citation_source_resolver.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_caller_origin.dart';
@@ -38,7 +39,7 @@ import 'package:dartclaw_runtime/src/task/delegated_turn_provenance.dart';
 import 'package:dartclaw_runtime/src/memory/live_memory_source_resolver.dart';
 import 'package:dartclaw_runtime/src/memory_handlers.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart'
-    show FakeAgentHarness, FakeChannel, FakeTurnManager, seedCanonicalMemory;
+    show FakeAgentHarness, FakeChannel, FakeTurnManager, TestPostgresInstallation, seedCanonicalMemory;
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show DatabaseWorkflowRunRepository, WorkflowRun;
 import 'package:dartclaw_workflow/testing.dart' show FakeProviderAuthPreflight;
 import 'package:path/path.dart' as p;
@@ -75,207 +76,89 @@ final _clients = [_open, _eng, _none];
 
 void main() {
   publicationPostgresCases();
-  test('dispatched Slack turns read the graph as each admitting row and respect restart-only changes', () async {
-    await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      final kg = TemporalKnowledgeGraphService(backend);
-      for (final label in ['eng', 'sales', 'public', 'unlabelled']) {
-        await _add(kg, 'release', label, label == 'unlabelled' ? [] : [label]);
-      }
-      final dir = Directory.systemTemp.createTempSync('channel_graph_reads_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-
-      DartclawConfig load(String groupDomain) => DartclawConfig(
-        server: ServerConfig(dataDir: dir.path),
-        gateway: const GatewayConfig(authMode: 'token', token: _gatewayToken),
-        agent: const AgentConfig(definitions: [_restrictedEngineeringAgent]),
-        container: const ContainerConfig(enabled: true),
-        channels: ChannelConfig(
-          channelConfigs: {
-            'slack': {
-              'enabled': true,
-              'group_access': 'open',
-              'group_allowlist': [
-                {
-                  'id': 'C0ENG',
-                  'agent': 'eng-helper',
-                  'domains': [groupDomain],
-                },
-              ],
-              'dm_allowlist': [
-                {'id': 'U0ANA', 'development': true},
-                {
-                  'id': 'U0BOB',
-                  'agent': 'eng-helper',
-                  'domains': ['sales'],
-                },
-              ],
-            },
-          },
-          debounceWindow: Duration.zero,
-        ),
+  test('an uncited revision or revoked admitting row blocks packets and restored links', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    final owner = await fixture.open(initialize: true);
+    final graph = TemporalKnowledgeGraphService(owner);
+    final older = await _add(graph, 'release', 'uncited withdrawn marker', ['eng']);
+    final cited = await _add(graph, 'release', 'corrected date', ['eng']);
+    await _add(graph, 'release', 'forbidden stronger match', ['sales']);
+    const row = AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG');
+    final turn = TurnProvenance.channel(channelType: row.channelType, sessionKey: 'fixture', admittingRow: row);
+    final caller = McpCallerContext(authorityId: 'agent:main', sourceEvent: 'test', turn: turn);
+    var enabled = true;
+    KnowledgeReadAuthority authority(TemporalKnowledgeGraphService kg) => KnowledgeReadAuthority(
+      kg: kg,
+      mcpClients: _clients,
+      readerRowAllowed: (ref) => ref != row || enabled,
+      allowlistRows: GroupConfigResolver.fromChannelEntries({
+        ChannelType.slack: [
+          GroupEntry(id: row.rowId, domains: _labels(['eng'])),
+        ],
+      }),
+    );
+    final reads = authority(graph);
+    final links = <String>[];
+    Future<ToolResult> research(Future<void> Function() interrupt) async {
+      final tool = ContextResearchTool(
+        authority: reads,
+        scopeResolver: (_) async => const ContextResearchScope.sharedOnly(),
+        synthesisToolless: true,
+        sourceLinker: (_, locator, reader) {
+          links.add(locator);
+          return createSourceLinkToken(layer: 'kg', locator: locator, reader: reader.id, key: _gatewayToken);
+        },
+        synthesizer: ContextResearchSynthesizer.fromText((request) async {
+          expect(request.candidates.map((item) => item.sourceRef.locator), unorderedEquals(['$cited', '$older']));
+          await interrupt();
+          return jsonEncode({
+            'statements': [
+              {
+                'text': 'private synthesized release marker',
+                'sourceRefs': [
+                  {'layer': 'kg', 'locator': '$cited', 'role': 'kg'},
+                ],
+              },
+            ],
+          });
+        }),
       );
+      return tool.callWithContext({'query': 'release'}, caller);
+    }
 
-      final config = load('eng');
-      final notifier = ConfigNotifier(config);
-      final edited = load('sales');
-      final eventBus = EventBus();
-      final turns = RecordingChannelTurnManager();
-      final wired = await wireTestChannels(
-        config,
-        runtimeCwd: dir.path,
-        eventBus: eventBus,
-        turnManagerGetter: () => turns,
-        configNotifier: notifier,
-        buildAgentBinder: () => ChannelAgentBinder(
-          agents: {for (final agent in config.agent.definitions) agent.id: agent},
-          policyResolver: ExecutionPolicyResolver(
-            config: config,
-            availableContainerProfiles: const {'restricted', ExecutionPolicyResolver.neutralContainerProfile},
-          ),
-          defaultProviderId: 'claude',
-          behavior: BehaviorFileService(workspaceDir: config.workspaceDir),
-        ),
-      );
-      final manager = wired.channels.channelManager!;
-      final channel = FakeChannel(type: ChannelType.slack, ownsAllJids: true);
-      manager.registerChannel(channel);
-      try {
-        final mcp = _handler(kg, rows: wired.channels.allowlistRows);
-
-        Future<String> reply(String sender, {String? group}) async {
-          final replies = channel.sentMessages.length;
-          manager.handleInboundMessage(
-            ChannelMessage(channelType: ChannelType.slack, senderJid: sender, groupJid: group, text: 'Read release'),
-          );
-          final deadline = DateTime.now().add(const Duration(seconds: 3));
-          while (channel.sentMessages.length == replies) {
-            if (DateTime.now().isAfter(deadline)) fail('No reply for $sender in $group');
-            await pumpEventQueue();
-          }
-          return channel.sentMessages.last.$2.text;
-        }
-
-        Future<TurnProvenance> dispatch(String sender, {String? group, bool bound = false}) async {
-          expect(await reply(sender, group: group), 'reply');
-          if (bound) expect(turns.reserved.last.agentName, 'eng-helper');
-          return (bound ? turns.reserved.last.provenance : turns.started.last.provenance)!;
-        }
-
-        Future<String> read(McpProtocolHandler handler, TurnProvenance turn, String tool) async {
-          final caller = McpCaller(
-            identity: () => const McpCallerIdentity(authorityId: 'channel-worker'),
-            turn: () => turn,
-          );
-          return _toolText((await handler.forCaller(caller).handleRequest(_request(tool, 'release')))!);
-        }
-
-        final eng = await dispatch('U0ANA', group: 'C0ENG', bound: true);
-        final ana = await dispatch('U0ANA');
-        final bob = await dispatch('U0BOB', bound: true);
-        expect(await reply('U0ANA', group: 'C0OPEN'), contains('requires development: true'));
-        expect(turns.started, hasLength(1));
-        expect(turns.reserved, hasLength(2));
-        expect(eng.admittingRow?.id, 'channel:slack:group:C0ENG');
-        expect(ana.admittingRow?.id, 'channel:slack:dm:U0ANA');
-        expect(bob.admittingRow?.id, 'channel:slack:dm:U0BOB');
-        for (final tool in ['kg_query', 'kg_timeline']) {
-          final owner = _toolText(
-            (await mcp.forCaller(McpCaller.deployment).handleRequest(_request(tool, 'release')))!,
-          );
-          expect(await read(mcp, ana, tool), owner);
-          expect(_values(await read(mcp, eng, tool), tool), tool == 'kg_query' ? ['public', 'eng'] : ['eng', 'public']);
-          expect(
-            _values(await read(mcp, bob, tool), tool),
-            tool == 'kg_query' ? ['public', 'sales'] : ['sales', 'public'],
-          );
-        }
-
-        notifier.reload(edited);
-        expect(notifier.restartRequiredSections, contains('channels'));
-        final afterReload = await dispatch('U0ANA', group: 'C0ENG', bound: true);
-        expect(_values(await read(mcp, afterReload, 'kg_query'), 'kg_query'), ['public', 'eng']);
-
-        final restarted = await wireTestChannels(edited, runtimeCwd: dir.path, eventBus: eventBus);
-        try {
-          final mcpAfterRestart = _handler(kg, rows: restarted.channels.allowlistRows);
-          expect(_values(await read(mcpAfterRestart, afterReload, 'kg_query'), 'kg_query'), ['public', 'sales']);
-        } finally {
-          await restarted.channels.channelManager?.dispose();
-          await restarted.storage.messages.dispose();
-          await restarted.storage.dispose();
-        }
-      } finally {
-        await manager.dispose();
-        await turns.executions.dispose();
-        await wired.storage.messages.dispose();
-        await wired.storage.dispose();
-        await eventBus.dispose();
-      }
-    });
+    final original = await research(() async {});
+    expect(original, isA<ToolResultText>());
+    final result = jsonDecode((original as ToolResultText).content) as Map;
+    final ref = ((result['packet'] as Map)['sourceList'] as List).single as Map;
+    final target = validateSourceLinkToken(ref['url'] as String, key: _gatewayToken)!;
+    expect(await reads.openSourceLink(target), isA<FactSourceLinkRecord>());
+    expect(links.removeLast(), '$cited');
+    for (final mutate in [
+      () async {
+        await graph.invalidate(id: older, invalidatedAt: '2026-03-01', reason: 'superseded');
+      },
+      () async {
+        enabled = false;
+      },
+    ]) {
+      final denied = await research(mutate);
+      expect(denied, isA<ToolResultError>());
+      expect((denied as ToolResultError).message, 'Error: context_research inputs could not be verified');
+      expect(links, isEmpty);
+    }
+    expect(await reads.openSourceLink(target), isNull);
+    await owner.close();
+    final restored = await fixture.database('restored', source: fixture.dsn);
+    final replacement = authority(TemporalKnowledgeGraphService(await fixture.open(dsn: restored)));
+    expect(await replacement.openSourceLink(target), isNull);
+    expect(
+      await replacement.openSourceLink((layer: 'kg', locator: '$cited', reader: mcpClientPrincipal(_eng.name))),
+      isA<FactSourceLinkRecord>(),
+    );
+    expect(await replacement.factById(caller: caller, tool: 'context_research', id: cited), isNull);
   });
 
-  test('channel matrix resolves each admitted row by channel and kind before reading', () async {
-    await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      final kg = TemporalKnowledgeGraphService(backend);
-      for (final (value, labels) in [
-        ('eng', ['eng']),
-        ('sales', ['sales']),
-        ('eng-sales', ['eng', 'sales']),
-        ('public', ['public']),
-        ('unlabelled', <String>[]),
-      ]) {
-        await _add(kg, 'release', value, labels);
-      }
-      final mcp = _handler(
-        kg,
-        rows: GroupConfigResolver.fromChannelEntries(
-          {
-            ChannelType.slack: [
-              GroupEntry(id: 'C0ENG', domains: _labels(['eng'])),
-            ],
-            ChannelType.signal: const [GroupEntry(id: 'group')],
-          },
-          dms: {
-            ChannelType.whatsapp: const [GroupEntry(id: '+46700000001', domains: DomainLabels.empty)],
-            ChannelType.googlechat: [
-              GroupEntry(id: 'users/7', domains: _labels(['sales'])),
-            ],
-          },
-        ),
-      );
-      for (final (ref, descending, ascending) in [
-        (
-          const AllowlistRowRef(ChannelType.slack, AllowlistKind.group, 'C0ENG'),
-          ['public', 'eng-sales', 'eng'],
-          ['eng', 'eng-sales', 'public'],
-        ),
-        (const AllowlistRowRef(ChannelType.whatsapp, AllowlistKind.dm, '+46700000001'), ['public'], ['public']),
-        (
-          const AllowlistRowRef(ChannelType.signal, AllowlistKind.group, 'group'),
-          ['unlabelled', 'public', 'eng-sales', 'sales', 'eng'],
-          ['eng', 'sales', 'eng-sales', 'public', 'unlabelled'],
-        ),
-        (
-          const AllowlistRowRef(ChannelType.googlechat, AllowlistKind.dm, 'users/7'),
-          ['public', 'eng-sales', 'sales'],
-          ['sales', 'eng-sales', 'public'],
-        ),
-      ]) {
-        final turn = TurnProvenance.channel(channelType: ref.channelType, sessionKey: 'fixture', admittingRow: ref);
-        final caller = McpCaller(
-          identity: () => const McpCallerIdentity(authorityId: 'worker'),
-          turn: () => turn,
-        );
-        final view = mcp.forCaller(caller);
-        for (final (tool, expected) in [('kg_query', descending), ('kg_timeline', ascending)]) {
-          final text = _toolText((await view.handleRequest(_request(tool, 'release')))!);
-          expect(_values(text, tool), expected, reason: '${ref.id} / $tool');
-        }
-      }
-    });
-  });
+  _channelReaderCases();
 
   Future<void> delegatedChannelGraphReaderMatrix() async {
     await withPostgresBackend((backend, _) async {
@@ -976,7 +859,7 @@ steps:
           );
           await runtime.shutdown();
           running = false;
-          await _proveSourceLinkReaderRemoval(build, config, namespace, issued);
+          await _proveSourceLinkReaderRemoval(build, config, await reopenPostgresBackend(backend, namespace), issued);
           return;
         }
         final publicOnly = await dispatch('channel:slack:group:C0NONE', group: 'C0NONE');
@@ -1217,7 +1100,6 @@ steps:
 
   Future<void> graphReaderMatrix() async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final kg = TemporalKnowledgeGraphService(backend);
       for (final (value, labels) in [
         ('eng', ['eng']),
@@ -1330,38 +1212,6 @@ steps:
     expect({
       for (final row in matrix) ...row.evidencePaths,
     }, unorderedEquals({'memory_search', 'memory_read', 'context_research', 'LiveCitationSourceResolver'}));
-  });
-
-  test('transition preserves unlabelled facts for the owner and open clients', () async {
-    await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      // Released 0.30 already has domain labels and evidence tables.
-      await backend.execute('ALTER TABLE prompt_job_runs DROP COLUMN details');
-      await backend.execute('ALTER TABLE kg_facts DROP COLUMN publication_witness');
-      await backend.execute("""
-        INSERT INTO kg_facts (id, entity, predicate, value, valid_from, source)
-        VALUES (11, 'release', 'status', 'first', '2026-01-01T00:00:00.000Z', 'fixture'),
-               (12, 'release', 'status', 'second', '2026-01-01T00:00:00.000Z', 'fixture')
-      """);
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
-      await PostgresSchemaGate.validateCurrent(backend, databaseIdentity: backend.databaseIdentity);
-
-      final kg = TemporalKnowledgeGraphService(backend);
-      final handler = _handler(kg);
-      final facts = await kg.timeline(entity: 'release');
-      expect(facts.map((fact) => fact.id), [11, 12]);
-      expect(facts.map((fact) => fact.domains.values), [[], []]);
-      for (final (caller, expected) in [
-        (McpCaller.deployment, ['first', 'second']),
-        (_caller(_open), ['first', 'second']),
-        (_caller(_eng), <String>[]),
-        (_caller(_none), <String>[]),
-      ]) {
-        const tool = 'kg_timeline';
-        final text = _toolText((await handler.forCaller(caller).handleRequest(_request(tool, 'release')))!);
-        expect(_values(text, tool), expected, reason: caller.identity()!.authorityId);
-      }
-    });
   });
 }
 

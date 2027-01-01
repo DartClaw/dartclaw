@@ -14,12 +14,6 @@ void main() {
     });
   });
 
-  group('CloneStrategy', () {
-    test('has expected values', () {
-      expect(CloneStrategy.values.map((e) => e.name), containsAll(['shallow', 'full', 'sparse']));
-    });
-  });
-
   group('PrStrategy', () {
     test('fromYaml parses hyphenated forms', () {
       expect(PrStrategy.fromYaml('branch-only'), equals(PrStrategy.branchOnly));

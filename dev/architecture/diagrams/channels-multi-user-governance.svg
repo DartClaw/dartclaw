@@ -76,7 +76,6 @@
     svg:has(#gated:hover) .edges :is(.f-gated,.t-gated) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#origin:hover) .edges :is(.f-origin,.t-origin) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#notif:hover) .edges :is(.f-notif,.t-notif) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#bind:hover) .edges :is(.f-bind,.t-bind) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
   </style>
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -96,7 +95,7 @@
   <text class="lede" x="24" y="80">Limits sit between a shared space and the task system, in this order; admin_senders decides who may command and review.</text>
 
   <g class="k-sec"><rect class="band" x="24" y="172" width="512" height="526" rx="14"/><text class="kick" x="40" y="194">GOVERNANCE · IN PIPELINE ORDER</text></g>
-  <g class="k-host"><rect class="band" x="640" y="214" width="336" height="434" rx="14"/><text class="kick" x="656" y="236">TASK SYSTEM</text></g>
+  <g class="k-host"><rect class="band" x="640" y="214" width="336" height="326" rx="14"/><text class="kick" x="656" y="236">TASK SYSTEM</text></g>
 
   <g class="edges">
     <g class="e main f-part t-gate"><path d="M280,148 V204"/><text class="el" x="288" y="166" text-anchor="start">ChannelMessage</text></g>
@@ -109,7 +108,6 @@
     <g class="e  f-admin t-gated"><path d="M808,192 V248"/><text class="el" x="816" y="232" text-anchor="start">admin-only</text></g>
     <g class="e  f-model t-origin"><path d="M520,634 H604 V392 H654"/><text class="el" x="524" y="627" text-anchor="start">task_create</text></g>
     <g class="e  f-origin t-notif"><path d="M808,428 V450"/><text class="el" x="816" y="444" text-anchor="start">where to post</text></g>
-    <g class="e  f-notif t-bind"><path d="M808,524 V546"/><text class="el" x="816" y="540" text-anchor="start">opens task-&lt;id&gt;</text></g>
   </g>
 
   <a href="../channel-messaging-architecture.md#9-multi-user-channels-crowd-coding"><g class="n tint k-chan" id="part">
@@ -138,7 +136,7 @@
     <rect class="box" x="40" y="366" width="480" height="56" rx="9"/>
     <g class="step"><circle cx="60" cy="394.0" r="10"/><text x="60" y="398.0">3</text></g>
     <text class="name mono-name" x="78" y="385">ReservedCommandHandler</text>
-    <text class="sub" x="78" y="401">/stop /pause /resume /bind /unbind: admin-only</text>
+    <text class="sub" x="78" y="401">/stop /pause /resume: admin-only</text>
     <g class="chip k-neu"><rect x="434" y="373" width="76" height="16" rx="8"/><text x="441" y="385">→ consumed</text></g>
     <g class="d"><text class="p1" x="36" y="790"><tspan class="b">ReservedCommandHandler</tspan> · matches the exact command only and bypasses both pause queueing and rate limiting</text><text class="p2" x="36" y="810">A non-admin refusal sends the reply and writes one AuditEntry (guard ReservedCommand, hook channel_command); admin commands write none.</text></g>
   </g></a>
@@ -195,14 +193,6 @@
     <text class="sub" x="668" y="493">posts status changes to the origin</text>
     <text class="sub" x="668" y="509">thread or recipient</text>
     <g class="d"><text class="p1" x="36" y="790"><tspan class="b">TaskNotificationSubscriber</tspan> · posts on queued to running, running to review, review to accepted or rejected, and running to failed</text><text class="p2" x="36" y="810">A channel with ThreadedNotifications renders natively, one without gets plain sendMessage; a delivery never throws into its caller.</text></g>
-  </g></a>
-  <a href="../channel-messaging-architecture.md#5-thread-binding"><g class="n tint k-host" id="bind">
-    <rect class="box" x="656" y="548" width="304" height="84" rx="9"/>
-    <text class="name" x="668" y="571">thread binding</text>
-    <text class="sub" x="668" y="589">optional: features.thread_binding.enabled</text>
-    <text class="sub" x="668" y="605">gives channel replies the task ID</text>
-    <text class="sub" x="668" y="621">bound at first post, /bind or task_bind</text>
-    <g class="d"><text class="p1" x="36" y="790"><tspan class="b">thread binding</tspan> · supplies the task ID as context when the channel turn dispatches</text><text class="p2" x="36" y="810">The binding is removed when the task reaches a terminal state or sits idle past idle_timeout_minutes (default 60).</text></g>
   </g></a>
   <g transform="translate(24,716)">
     <g class="tint k-chan"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">participants</text>

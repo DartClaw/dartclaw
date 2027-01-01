@@ -90,19 +90,19 @@ function toastContainer() {
 
 function removeToast(toast) {
   if (!toast || !toast.parentNode || toast.classList.contains('removing')) return;
-  if (toast.dataset.sourceRef) persistentToasts.delete(toast.dataset.sourceRef);
   toast.classList.add('removing');
   toast.addEventListener('animationend', () => toast.remove(), { once: true });
 }
 
+// The toast of each source whose outage is open. A dismissed toast keeps its
+// entry, so the source stays quiet until it recovers.
 const persistentToasts = new Map();
 
 export function showToast(type, message, options = {}) {
   const container = toastContainer();
   const sourceRef = typeof options.sourceRef === 'string' ? options.sourceRef : null;
   if (options.recovered && sourceRef) {
-    const existing = persistentToasts.get(sourceRef);
-    if (existing) removeToast(existing);
+    removeToast(persistentToasts.get(sourceRef));
     persistentToasts.delete(sourceRef);
     return;
   }
@@ -111,6 +111,7 @@ export function showToast(type, message, options = {}) {
   toast.className = 'toast toast-' + sanitizeClassToken(type, 'info');
   toast.innerHTML =
     '<span>' + escapeHtml(message) + '</span>' +
+    (options.link ? '<a href="' + escapeHtml(options.link.href) + '">' + escapeHtml(options.link.label) + '</a>' : '') +
     '<button class="toast-dismiss" aria-label="Dismiss" data-icon="x"></button>';
   toast.querySelector('.toast-dismiss')?.addEventListener('click', () => removeToast(toast));
   container.appendChild(toast);
@@ -118,9 +119,9 @@ export function showToast(type, message, options = {}) {
     toast.dataset.sourceRef = sourceRef;
     persistentToasts.set(sourceRef, toast);
   }
-  while (container.children.length > TOAST_MAX) {
-    removeToast(container.firstElementChild);
-  }
+  // An outage notice stays until its source recovers, so only passing toasts make room.
+  const shown = Array.from(container.children).filter((item) => !item.classList.contains('removing'));
+  if (shown.length > TOAST_MAX) removeToast(shown.find((item) => !item.dataset.sourceRef && item !== toast));
   if (!options.persistent) setTimeout(() => removeToast(toast), TOAST_DURATION);
 }
 
@@ -622,25 +623,6 @@ let restartBannerDismissed = false;
 function setRestartBannerVisible(banner, visible) {
   banner.toggleAttribute('hidden', !visible);
   banner.toggleAttribute('inert', !visible);
-}
-
-/// Applies [pendingFields] to the banner.
-///
-/// An empty list is the cleared state: it blanks the field list, re-hides the
-/// node and resets dismissal, so a later independent pending set can surface.
-export function reconcileRestartBanner(pendingFields) {
-  const banner = document.getElementById('restart-banner');
-  const fields = document.getElementById('restart-banner-fields');
-  if (!banner || !fields) return;
-  const names = (Array.isArray(pendingFields) ? pendingFields : []).filter(Boolean);
-  if (!names.length) {
-    restartBannerDismissed = false;
-    fields.textContent = '';
-    setRestartBannerVisible(banner, false);
-    return;
-  }
-  fields.textContent = names.join(', ');
-  setRestartBannerVisible(banner, !restartBannerDismissed);
 }
 
 export function dismissRestartBanner() {

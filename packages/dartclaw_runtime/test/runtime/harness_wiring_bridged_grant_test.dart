@@ -34,7 +34,7 @@ Never _unexpectedExit(int code) {
 const _memoryMcpTools = {'memory_apply', 'memory_observe', 'memory_search', 'memory_read'};
 
 /// The tools this story registers on the guarded dispatch seam.
-const _taskMcpTools = {'task_create', 'task_review', 'task_list', 'review_list', 'task_bind', 'task_unbind'};
+const _taskMcpTools = {'task_create', 'task_review', 'task_list', 'review_list'};
 
 /// The orchestration and content tools. A reviewed widening: they carry
 /// canonical entries so the containerized lane reaches exactly what the host

@@ -1,13 +1,12 @@
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 /// Describes which top-level sidebar feature groups should render.
-typedef SidebarFeatureVisibility = ({bool showChannels, bool showMemory, bool showScheduling, bool showTasks});
+typedef SidebarFeatureVisibility = ({bool showChannels, bool showMemory, bool showScheduling});
 
 /// Computes sidebar [SidebarFeatureVisibility] from active services and configured channels.
 SidebarFeatureVisibility computeSidebarFeatureVisibility({
   DartclawConfig? config,
   required bool hasChannels,
-  bool hasTaskService = false,
   bool hasMemoryReviews = false,
   List<Map<String, dynamic>> schedulingJobs = const [],
 }) {
@@ -17,30 +16,28 @@ SidebarFeatureVisibility computeSidebarFeatureVisibility({
       (config?.scheduling.taskDefinitions.isNotEmpty ?? false);
 
   if (config == null) {
-    return (
-      showChannels: hasChannels,
-      showMemory: hasMemoryReviews,
-      showScheduling: showScheduling,
-      showTasks: hasTaskService,
-    );
+    return (showChannels: hasChannels, showMemory: hasMemoryReviews, showScheduling: showScheduling);
   }
 
-  final configuredChannels = _hasConfiguredChannels(config);
-  final configuredPubSub = _hasConfiguredGoogleChatPubSub(config);
-  final configuredTasks = _hasConfiguredTaskEntryPoints(config);
-  final operationalFeaturesActive = configuredChannels || configuredPubSub || configuredTasks;
+  final operationalFeaturesActive =
+      _hasConfiguredChannels(config) ||
+      _hasConfiguredGoogleChatPubSub(config) ||
+      config.container.enabled ||
+      config.scheduling.taskDefinitions.isNotEmpty;
 
   return (
     showChannels: hasChannels,
     showMemory: operationalFeaturesActive || hasMemoryReviews,
     showScheduling: showScheduling,
-    showTasks: configuredTasks,
   );
 }
 
 bool _hasConfiguredChannels(DartclawConfig config) {
   final channels = config.channels.channelConfigs;
-  return _isEnabled(channels['whatsapp']) || _isEnabled(channels['signal']) || _isEnabled(channels['google_chat']);
+  return _isEnabled(channels['whatsapp']) ||
+      _isEnabled(channels['signal']) ||
+      _isEnabled(channels['google_chat']) ||
+      _isEnabled(channels['slack']);
 }
 
 bool _hasConfiguredGoogleChatPubSub(DartclawConfig config) {
@@ -50,10 +47,6 @@ bool _hasConfiguredGoogleChatPubSub(DartclawConfig config) {
   final projectId = pubsub['project_id'];
   final subscription = pubsub['subscription'];
   return projectId is String && projectId.isNotEmpty && subscription is String && subscription.isNotEmpty;
-}
-
-bool _hasConfiguredTaskEntryPoints(DartclawConfig config) {
-  return config.container.enabled || config.scheduling.taskDefinitions.isNotEmpty || _hasConfiguredChannels(config);
 }
 
 bool _isEnabled(Map<String, dynamic>? rawConfig) => rawConfig?['enabled'] == true;

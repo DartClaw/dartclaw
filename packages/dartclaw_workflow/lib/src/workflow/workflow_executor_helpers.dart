@@ -67,14 +67,12 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     final passes = _gateEvaluator.evaluate(expr, context);
     if (passes) return null;
 
-    final now = DateTime.now();
     final outcomeKey = 'step.${step.id}.outcome';
     final reasonKey = 'step.${step.id}.outcome.reason';
     final skipped = <String, dynamic>{outcomeKey: 'skipped', reasonKey: expr, '${step.id}.tokenCount': 0};
     context.merge(skipped);
 
     WorkflowExecutor._log.info("Workflow '${run.id}': step '${step.id}' skipped: entryGate='$expr' evaluated false");
-    _eventBus.fire(StepSkippedEvent(runId: run.id, stepId: step.id, reason: expr, timestamp: now));
 
     return _checkpointLock.withLock(() async {
       final latest = await _repository.getById(run.id) ?? run;
@@ -340,15 +338,11 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
 
   /// The project checkout of the run, or the default workspace root when the
   /// project resolves to none.
-  Future<String?> _resolveProjectCheckoutRoot(WorkflowDefinition definition, WorkflowContext context) async {
-    // _resolveWorkflowProjectTemplate yields null for an unset optional project
-    // variable (standalone/inline), so an empty/absent project id falls through
-    // to the default workspace root rather than failing the run.
-    return _projectCheckoutRoot(_resolveWorkflowProjectTemplate(definition.project, context));
-  }
+  Future<String?> _resolveProjectCheckoutRoot(WorkflowDefinition definition, WorkflowContext context) =>
+      _projectCheckoutRoot(_templateEngine.resolveProjectId(definition.project, context));
 
   Future<String?> _projectCheckoutRoot(String? projectId) async {
-    if (projectId == null || projectId.isEmpty) return _normalizedDefaultWorkspaceRoot();
+    if (projectId == null) return _normalizedDefaultWorkspaceRoot();
 
     final localPath = (await _projectService?.get(projectId))?.localPath.trim();
     if (localPath != null && localPath.isNotEmpty) return localPath;
@@ -477,63 +471,112 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     return null;
   }
 
-  Future<WorkflowRun?> _reconcilePendingAccounting(WorkflowRun run, WorkflowContext context) async {
-    final taskId = run.contextJson['_accounting.pendingTaskId'];
-    final stepId = run.contextJson['_accounting.pendingStepId'];
-    if (taskId is! String || stepId is! String) return run;
-    final task = await _taskService.get(taskId);
-    if (task == null) {
-      await _failRun(run, "Workflow accounting unavailable: settled task '$taskId' cannot be read.");
+  Future<WorkflowRun?> _reconcilePendingAccounting(
+    WorkflowRun run,
+    WorkflowContext context,
+    WorkflowDefinition definition,
+  ) async {
+    // Older group checkpoints saved only one receipt, so they cannot prove which siblings settled.
+    final scope = run.contextJson['_accounting.pendingScope'];
+    if (scope == 'foreach' || scope == 'parallel') {
+      await _failRun(
+        run,
+        'Workflow accounting unavailable: incompatible $scope checkpoint. '
+        'Retry with the version that created the run before upgrading.',
+      );
       return null;
     }
-    final usage = await _readStepTokenCount(task);
-    if (usage.readError) {
-      await _failRun(run, "Workflow accounting unavailable: session usage for settled task '$taskId' cannot be read.");
-      return null;
+    final pending = run.contextJson[_pendingForeach] as List?;
+    final cursor = run.executionCursor;
+    final receipts =
+        pending ??
+        [
+          {
+            'taskId': run.contextJson['_accounting.pendingTaskId'],
+            'stepId': run.contextJson['_accounting.pendingStepId'],
+            'known': run.contextJson['_accounting.pendingKnownTokens'],
+          },
+        ];
+    var additional = 0;
+    var complete = run.contextJson['_accounting.baseComplete'] as bool? ?? run.tokenUsageComplete;
+    void restoreSuccess(WorkflowContext target, String key, Task task) {
+      target['$key.status'] = task.status.name;
+      target.remove('$key.error');
+      target.remove('step.$key.outcome.reason');
     }
-    final knownBefore = run.contextJson['_accounting.pendingKnownTokens'] as int? ?? 0;
-    final baseComplete = run.contextJson['_accounting.baseComplete'] as bool? ?? run.tokenUsageComplete;
-    final scope = run.contextJson['_accounting.pendingScope'] as String?;
-    context['$stepId.tokenCount'] = baseComplete && usage.complete ? knownBefore + usage.knownTokens : null;
-    var nextCursor = run.executionCursor;
-    if (scope == 'foreach' && baseComplete && usage.complete) {
-      final controllerId = run.contextJson['_accounting.pendingControllerId'] as String?;
-      final iterationIndex = run.contextJson['_accounting.pendingIterationIndex'] as int?;
-      final contextKey = run.contextJson['_accounting.pendingContextKey'] as String?;
-      if (controllerId != null && iterationIndex != null && contextKey != null) {
-        context[contextKey] = knownBefore + usage.knownTokens;
-        if (run.contextJson['_accounting.pendingTaskSucceeded'] == true) {
-          context['$stepId[$iterationIndex].status'] = 'accepted';
-          final completed = _completedForeachSubStepIds(context, controllerId, iterationIndex)..add(stepId);
-          _writeCompletedForeachSubStepIds(context, controllerId, iterationIndex, completed);
-          final cursor = run.executionCursor;
-          if (cursor != null) {
-            final slots = List<dynamic>.from(cursor.resultSlots);
-            if (iterationIndex < slots.length) slots[iterationIndex] = null;
-            // The controller cancelled these items before dispatch when accounting stopped it.
-            final accountingCancelled = cursor.cancelledIndices.where((index) {
-              if (index >= slots.length) return false;
-              final slot = slots[index];
-              return slot is Map && slot['message'] == 'Cancelled: budget exhausted';
-            }).toSet();
-            for (final index in accountingCancelled) {
-              slots[index] = null;
-            }
-            nextCursor = WorkflowExecutionCursor.foreach(
-              stepId: cursor.nodeId,
-              stepIndex: cursor.stepIndex,
-              totalItems: cursor.totalItems ?? 0,
-              completedIndices: cursor.completedIndices
-                  .where((index) => index != iterationIndex && !accountingCancelled.contains(index))
-                  .toList(),
-              failedIndices: cursor.failedIndices.where((index) => index != iterationIndex).toList(),
-              cancelledIndices: cursor.cancelledIndices.where((index) => !accountingCancelled.contains(index)).toList(),
-              resultSlots: slots,
-              completedSubStepIdsByIndex: _completedForeachSubStepsByIndex(context, controllerId),
-            );
-          }
+
+    for (final row in receipts.cast<Map<String, dynamic>>()) {
+      final taskId = row['taskId'] as String;
+      final stepId = row['stepId'] as String;
+      final task = await _taskService.get(taskId);
+      if (task == null) {
+        await _failRun(run, "Workflow accounting unavailable: settled task '$taskId' cannot be read.");
+        return null;
+      }
+      final usage = await _readStepTokenCount(task);
+      if (usage.readError) {
+        await _failRun(
+          run,
+          "Workflow accounting unavailable: session usage for settled task '$taskId' cannot be read.",
+        );
+        return null;
+      }
+      additional += usage.knownTokens;
+      complete = complete && usage.complete;
+      final tokens = usage.complete ? (row['known'] as int) + usage.knownTokens : null;
+      if (pending == null) {
+        context['$stepId.tokenCount'] = tokens;
+        if (tokens != null && context['step.$stepId.outcome'] == 'succeeded') restoreSuccess(context, stepId, task);
+        continue;
+      }
+      if (tokens == null) continue;
+      final controllerId = cursor!.nodeId;
+      final index = row['index'] as int;
+      final child = '$stepId[$index]';
+      final loopBase = _nestedLoopKeyBase(stepId, controllerId, index);
+      context.remove('$controllerId.tokenCount');
+      if (context['$loopBase.tokens'] is int) {
+        // The loop cursor already points to the interrupted body step or past a settled one.
+        context['$loopBase.tokens'] = tokens;
+        // The exit gate reads the body step, whose charge excludes earlier steps and rounds.
+        final bodyId = row['bodyStepId'] as String;
+        final snapshot = WorkflowContext(data: context['$loopBase.iterData'] as Map<String, dynamic>);
+        snapshot['$bodyId.tokenCount'] = (row['bodyKnown'] as int) + usage.knownTokens;
+        if (row['succeeded'] == true) restoreSuccess(snapshot, bodyId, task);
+        context['$loopBase.iterData'] = snapshot.data;
+        context.remove('$child.tokenCount');
+      } else {
+        context['$child.tokenCount'] = tokens;
+        if (row['succeeded'] == true) {
+          restoreSuccess(context, child, task);
+          final completed = _completedForeachSubStepIds(context, controllerId, index)..add(stepId);
+          _writeCompletedForeachSubStepIds(context, controllerId, index, completed);
         }
       }
+    }
+    var nextCursor = cursor;
+    if (pending != null) {
+      // A restart before the join must also charge settled siblings and prior attempts before the budget check.
+      final controller = definition.steps[cursor!.stepIndex];
+      final scope = workflow_budget_monitor.foreachScopeConsumedTokens(
+        context.data,
+        foreachStepId: controller.id,
+        childStepIds: controller.foreachSteps!,
+      );
+      final committed = run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0;
+      if (scope > committed + additional) additional = scope - committed;
+      // A permanent gap in a different sibling still blocks the run.
+      complete = complete && !_hasIncompleteForeachUsage(context);
+      nextCursor = WorkflowExecutionCursor.foreach(
+        stepId: cursor.nodeId,
+        stepIndex: cursor.stepIndex,
+        totalItems: cursor.totalItems!,
+        completedIndices: cursor.completedIndices,
+        failedIndices: cursor.failedIndices,
+        cancelledIndices: cursor.cancelledIndices,
+        resultSlots: cursor.resultSlots,
+        completedSubStepIdsByIndex: _completedForeachSubStepsByIndex(context, cursor.nodeId),
+      );
     }
     final contextJson = {
       for (final entry in run.contextJson.entries)
@@ -541,26 +584,13 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
           entry.key: entry.value,
       ...context.toJson(),
     };
-    if (scope == 'foreach') {
+    if (pending != null) {
       contextJson['_accounting.foreachCommittedTokens'] =
-          (run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0) + usage.knownTokens;
-    }
-    var nextStepIndex = run.currentStepIndex;
-    if (scope == 'parallel' && baseComplete && usage.complete) {
-      final failedIds = (contextJson['_parallel.failed.stepIds'] as List?)?.whereType<String>().toList() ?? [];
-      if (run.contextJson['_accounting.pendingTaskSucceeded'] == true) failedIds.remove(stepId);
-      if (failedIds.isEmpty) {
-        contextJson.remove('_parallel.failed.stepIds');
-        contextJson.remove('_parallel.current.stepIds');
-        nextStepIndex = run.contextJson['_accounting.pendingNextStepIndex'] as int? ?? run.currentStepIndex;
-      } else {
-        contextJson['_parallel.failed.stepIds'] = failedIds;
-      }
+          (run.contextJson['_accounting.foreachCommittedTokens'] as int? ?? 0) + additional;
     }
     final updated = run.copyWith(
-      totalTokens: run.totalTokens + usage.knownTokens,
-      tokenUsageComplete: baseComplete && usage.complete,
-      currentStepIndex: nextStepIndex,
+      totalTokens: run.totalTokens + additional,
+      tokenUsageComplete: complete,
       executionCursor: nextCursor,
       contextJson: contextJson,
       updatedAt: DateTime.now(),
@@ -568,6 +598,27 @@ extension WorkflowExecutorHelpers on WorkflowExecutor {
     await _persistRunAndContext(updated);
     return updated;
   }
+
+  void _fireStepOutcome(
+    WorkflowRun run,
+    StepOutcome result, {
+    required int stepIndex,
+    required int totalSteps,
+    String? displayScope,
+    String? reason,
+  }) => _fireStepCompletedEvent(
+    run: run,
+    step: result.step,
+    stepIndex: stepIndex,
+    totalSteps: totalSteps,
+    taskId: result.task?.id ?? '',
+    success: result.success,
+    outcome: result.outcome,
+    reason: reason ?? result.outcomeReason ?? result.error,
+    tokenCount: result.tokenCount,
+    tokenUsageComplete: result.tokenUsageComplete,
+    displayScope: displayScope,
+  );
 
   void _fireStepCompletedEvent({
     required WorkflowRun run,

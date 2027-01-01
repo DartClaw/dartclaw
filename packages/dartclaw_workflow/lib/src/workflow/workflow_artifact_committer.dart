@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' show ProjectService, Task;
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show StorageException;
 
 import 'workflow_definition.dart'
     show OutputConfig, OutputFormat, WorkflowDefinition, WorkflowGitArtifactsStrategy, WorkflowStep;
@@ -12,6 +13,10 @@ import 'package:path/path.dart' as p;
 import 'step_config_policy.dart' as step_config_policy;
 import 'produced_artifact_resolver.dart';
 import 'workflow_context.dart';
+import 'workflow_run_repository.dart';
+import 'workflow_context_persistence.dart';
+import 'workflow_effect_result.dart';
+
 import 'workflow_git_port.dart';
 import 'workflow_run_paths.dart';
 import 'workflow_template_engine.dart';
@@ -24,6 +29,7 @@ const _artifactCommitAuthorEmail = 'workflow@dartclaw.local';
 /// Policy inputs needed to commit path artifacts after a successful step.
 final class ArtifactCommitPolicy {
   final WorkflowRun run;
+  final WorkflowRunRepository? repository;
   final WorkflowDefinition definition;
   final WorkflowStep step;
   final WorkflowContext context;
@@ -35,6 +41,7 @@ final class ArtifactCommitPolicy {
 
   const new({
     required this.run,
+    this.repository,
     required this.definition,
     required this.step,
     required this.context,
@@ -49,33 +56,19 @@ final class ArtifactCommitPolicy {
 /// Outcome of an artifact auto-commit attempt.
 final class ArtifactCommitResult {
   final List<String> committedPaths;
-
-  /// Paths the committer produced but did not commit (no-op or failure detail).
-  ///
-  /// Diagnostic only: run control flow keys off [failed]/[fatal]/[failureReason],
-  /// never off this list. It records which produced artifacts were skipped (no
-  /// staged change) or named in a failure (missing at HEAD, unsafe path) so a
-  /// test or operator can attribute the no-commit. Do not gate behavior on it.
-  final List<String> skippedPaths;
   final String? commitSha;
   final String? failureReason;
   final bool fatal;
 
-  const new _({
-    this.committedPaths = const <String>[],
-    this.skippedPaths = const <String>[],
-    this.commitSha,
-    this.failureReason,
-    this.fatal = false,
-  });
+  const new _({this.committedPaths = const <String>[], this.commitSha, this.failureReason, this.fatal = false});
 
-  const new skipped({List<String> skippedPaths = const <String>[]}) : this._(skippedPaths: skippedPaths);
+  const new skipped() : this._();
 
   const new committed({required List<String> committedPaths, required String commitSha})
     : this._(committedPaths: committedPaths, commitSha: commitSha);
 
-  const new failed({required String failureReason, List<String> skippedPaths = const <String>[], required bool fatal})
-    : this._(failureReason: failureReason, skippedPaths: skippedPaths, fatal: fatal);
+  const new failed({required String failureReason, required bool fatal})
+    : this._(failureReason: failureReason, fatal: fatal);
 
   bool get failed => failureReason != null;
 }
@@ -112,11 +105,7 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
   if (git == null) {
     final reason = "artifact-commit: no WorkflowGitPort configured for step '${step.id}'";
     _log.warning(reason);
-    return ArtifactCommitResult.failed(
-      failureReason: reason,
-      skippedPaths: preliminaryArtifacts.requiredPaths,
-      fatal: failureIsFatal,
-    );
+    return ArtifactCommitResult.failed(failureReason: reason, fatal: failureIsFatal);
   }
 
   final ResolvedArtifactProject? resolved;
@@ -133,11 +122,7 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
   } on FormatException catch (e) {
     final reason = "artifact-commit: invalid project id for step '${step.id}': ${e.message}";
     _log.warning(reason);
-    return ArtifactCommitResult.failed(
-      failureReason: reason,
-      skippedPaths: preliminaryArtifacts.requiredPaths,
-      fatal: failureIsFatal,
-    );
+    return ArtifactCommitResult.failed(failureReason: reason, fatal: failureIsFatal);
   }
   if (resolved == null) {
     _log.warning(
@@ -147,7 +132,6 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
     );
     return ArtifactCommitResult.failed(
       failureReason: "artifact-commit: no project id resolved for step '${step.id}'",
-      skippedPaths: preliminaryArtifacts.requiredPaths,
       fatal: failureIsFatal,
     );
   }
@@ -164,7 +148,6 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
     );
     return ArtifactCommitResult.failed(
       failureReason: "artifact-commit: directory '$checkoutDir' does not exist",
-      skippedPaths: preliminaryArtifacts.requiredPaths,
       fatal: failureIsFatal,
     );
   }
@@ -182,11 +165,7 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
   } on FormatException catch (e) {
     final reason = "artifact-commit: unsafe produced artifact path for step '${step.id}': ${e.message}";
     _log.warning(reason);
-    return ArtifactCommitResult.failed(
-      failureReason: reason,
-      skippedPaths: preliminaryArtifacts.requiredPaths,
-      fatal: failureIsFatal,
-    );
+    return ArtifactCommitResult.failed(failureReason: reason, fatal: failureIsFatal);
   }
   if (producedPaths.isEmpty) return const ArtifactCommitResult.skipped();
 
@@ -202,17 +181,10 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
       .trim();
   final commitMessage = resolvedMessage.isEmpty ? 'chore(workflow): ${step.id} artifacts' : resolvedMessage;
 
-  try {
+  Future<Map<String, dynamic>> stageAndCommit(String? _) async {
     await git.add(checkoutDir, producedPaths, projectDir: projectDir);
     final staged = await git.diffNameOnly(checkoutDir, projectDir: projectDir, cached: true);
-    if (staged.isEmpty) {
-      final missingAtHead = await _pathsMissingAtHead(git, checkoutDir, producedPaths, projectDir: projectDir);
-      if (missingAtHead.isNotEmpty) {
-        return _missingAtHeadFailure(missingAtHead, stepId: step.id, fatal: failureIsFatal);
-      }
-      _log.info("artifact-commit: no staged changes in '$checkoutDir' after step '${step.id}' – skipping commit");
-      return ArtifactCommitResult.skipped(skippedPaths: producedPaths);
-    }
+    if (staged.isEmpty) return {};
     final commit = await git.commit(
       checkoutDir,
       projectDir: projectDir,
@@ -220,30 +192,48 @@ Future<ArtifactCommitResult> maybeCommitStepArtifacts(ArtifactCommitPolicy polic
       authorName: _artifactCommitAuthorName,
       authorEmail: _artifactCommitAuthorEmail,
     );
-    _log.info(
-      "artifact-commit: committed ${staged.length} file(s) in '$checkoutDir' "
-      "after step '${step.id}' with message '$commitMessage'",
-    );
+    return {'sha': commit.sha, 'staged': staged};
+  }
+
+  try {
+    final result =
+        await policy.repository?.dispatch(policy.run.id, 'commit:${policy.task.id}', [
+          projectDir,
+          checkoutDir,
+          producedPaths,
+          commitMessage,
+        ], stageAndCommit) ??
+        await stageAndCommit(null);
     final missingAtHead = await _pathsMissingAtHead(git, checkoutDir, producedPaths, projectDir: projectDir);
     if (missingAtHead.isNotEmpty) {
       return _missingAtHeadFailure(missingAtHead, stepId: step.id, fatal: failureIsFatal);
     }
-    return ArtifactCommitResult.committed(committedPaths: staged, commitSha: commit.sha);
+    final receipt = WorkflowEffectResult.commit(result);
+    if (receipt == null) return const ArtifactCommitResult.skipped();
+    final (:staged, :sha) = receipt;
+    _log.info(
+      "artifact-commit: committed ${staged.length} file(s) in '$checkoutDir' "
+      "after step '${step.id}' with message '$commitMessage'",
+    );
+    return ArtifactCommitResult.committed(committedPaths: staged, commitSha: sha);
+  } on StorageException {
+    rethrow;
   } on WorkflowGitException catch (e) {
     final reason = "artifact-commit: ${e.message} in '$checkoutDir'";
     _log.warning('$reason: ${e.stderr.isNotEmpty ? e.stderr : e.stdout}');
-    return ArtifactCommitResult.failed(failureReason: reason, skippedPaths: producedPaths, fatal: failureIsFatal);
+    return ArtifactCommitResult.failed(failureReason: reason, fatal: failureIsFatal);
   } catch (e) {
+    if (policy.repository?.effects != null) rethrow;
     final reason = "artifact-commit: unexpected error for step '${step.id}' in '$checkoutDir': $e";
     _log.warning(reason);
-    return ArtifactCommitResult.failed(failureReason: reason, skippedPaths: producedPaths, fatal: failureIsFatal);
+    return ArtifactCommitResult.failed(failureReason: reason, fatal: failureIsFatal);
   }
 }
 
 ArtifactCommitResult _missingAtHeadFailure(List<String> missingPaths, {required String stepId, required bool fatal}) {
   final reason = "artifact-commit: required artifacts missing at HEAD for step '$stepId': $missingPaths";
   _log.warning(reason);
-  return ArtifactCommitResult.failed(failureReason: reason, skippedPaths: missingPaths, fatal: fatal);
+  return ArtifactCommitResult.failed(failureReason: reason, fatal: fatal);
 }
 
 String _runtimeArtifactsRoot(ArtifactCommitPolicy policy) =>
@@ -306,8 +296,8 @@ Future<ResolvedArtifactProject?> resolveArtifactCommitProject({
   required WorkflowTemplateEngine templateEngine,
 }) async {
   final projectId =
-      _resolveArtifactProjectTemplate(strategy.project, context, templateEngine) ??
-      _resolveArtifactProjectTemplate(definition.project, context, templateEngine);
+      templateEngine.resolveProjectId(strategy.project, context) ??
+      templateEngine.resolveProjectId(definition.project, context);
   if (projectId == null) return null;
   if (!_validProjectId.hasMatch(projectId)) {
     throw FormatException('project id "$projectId" must match [A-Za-z0-9._-]+');
@@ -319,23 +309,6 @@ Future<ResolvedArtifactProject?> resolveArtifactCommitProject({
 }
 
 final _validProjectId = RegExp(r'^[A-Za-z0-9._-]+$');
-
-String? _resolveArtifactProjectTemplate(
-  String? template,
-  WorkflowContext context,
-  WorkflowTemplateEngine templateEngine,
-) {
-  if (template == null) return null;
-  final String resolved;
-  try {
-    resolved = templateEngine.resolve(template, context).trim();
-  } on ArgumentError {
-    // An unset optional project variable (standalone/inline) means "no commit
-    // target", not a failure — matches the project/session-binding resolver.
-    return null;
-  }
-  return resolved.isEmpty ? null : resolved;
-}
 
 /// Resolved artifact-commit target project.
 final class ResolvedArtifactProject {

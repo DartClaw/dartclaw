@@ -6,6 +6,7 @@ import 'package:dartclaw_core/dartclaw_core.dart' show FileExecutionStore, forma
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart' show FileWorkflowRunRepository, workflowRunProjectId;
 
+import '../cli_command.dart' show idColumnWidth;
 import '../cli_global_options.dart' show globalOptionString;
 import '../config_loader.dart';
 import 'workflow_connected_command.dart';
@@ -81,10 +82,11 @@ class WorkflowRunsCommand extends WorkflowConnectedCommand {
       writeLine('No workflow runs found.');
       return;
     }
-    writeLine('  ${'ID'.padRight(12)}  ${'DEFINITION'.padRight(24)}  ${'STATUS'.padRight(10)}  STARTED');
+    final idWidth = idColumnWidth(runs.map((run) => (run as Map)['id']), 12);
+    writeLine('  ${'ID'.padRight(idWidth)}  ${'DEFINITION'.padRight(24)}  ${'STATUS'.padRight(10)}  STARTED');
     for (final raw in runs) {
       final run = Map<String, dynamic>.from(raw as Map);
-      final id = truncate(run['id']?.toString() ?? '', 12, suffix: '...').padRight(12);
+      final id = (run['id']?.toString() ?? '').padRight(idWidth);
       final definition = truncate(run['definitionName']?.toString() ?? '', 24, suffix: '...').padRight(24);
       final status = (run['status']?.toString() ?? '').padRight(10);
       final started = formatLocalDateTime(run['startedAt']?.toString());

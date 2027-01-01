@@ -1,13 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
 
 import '../api/sse_broadcast.dart';
+import '../execution_coordinator.dart' show WorkerCreationException;
+import '../governance/budget_exhausted_exception.dart';
 import 'delivery.dart';
 import 'scheduled_job.dart';
 
@@ -37,7 +37,7 @@ DeliveryService _defaultDeliveryService(SessionService sessions) {
   );
 }
 
-/// Thrown when a scheduled turn fails.
+/// Thrown when a scheduled turn fails and its fire may be retried.
 class ScheduleTurnFailureException implements Exception {
   final String message;
   final Object? cause;
@@ -65,6 +65,10 @@ typedef LoadedScheduleEntry = ({String id, String? cronExpression, bool paused})
 /// polluting user chat. Uses single-shot [Timer] + reschedule pattern
 /// to handle variable cron intervals and timer drift.
 class ScheduleService {
+  final PostgresInterlock? writer;
+  final ScheduleFires? fires;
+  // A timer installed by a config edit starts a new fire, independent of the editing request.
+  final _schedulerZone = Zone.current;
   final TurnManager _turns;
   final SessionService _sessions;
   final List<ScheduledJob> _jobs;
@@ -73,7 +77,7 @@ class ScheduleService {
   final ExecutionPolicy? _workerPolicy;
   final Timer Function(Duration duration, void Function() callback) _timerFactory;
   final DateTime Function() _now;
-  final Future<void> Function(String jobId)? _onOneTimeComplete;
+  final Future<void> Function(String jobId, String definition)? _onOneTimeComplete;
   final PromptJobRunRepository? _runRecords;
   final Set<String> _reservedJobIds;
 
@@ -81,10 +85,13 @@ class ScheduleService {
   final _auditStops = <String, Completer<void>>{};
   final Set<String> _running = {};
   final Set<String> _paused = {};
+  Set<String> _pendingDefinitions;
   bool _started = false;
   final EventBus? _eventBus;
 
   new({
+    this.writer,
+    this.fires,
     required TurnManager turns,
     required SessionService sessions,
     required List<ScheduledJob> jobs,
@@ -94,10 +101,12 @@ class ScheduleService {
     ExecutionPolicy? workerPolicy,
     Timer Function(Duration duration, void Function() callback)? timerFactory,
     DateTime Function()? now,
-    Future<void> Function(String jobId)? onOneTimeComplete,
+    Future<void> Function(String jobId, String definition)? onOneTimeComplete,
     PromptJobRunRepository? runRecords,
     Set<String> reservedJobIds = const {},
+    Set<String> outstandingDefinitions = const {},
   }) : _turns = turns,
+       _pendingDefinitions = outstandingDefinitions,
        _sessions = sessions,
        _jobs = _withoutShadowedBuiltIns(jobs, reservedJobIds),
        _delivery = delivery ?? _defaultDeliveryService(sessions),
@@ -126,6 +135,23 @@ class ScheduleService {
       loadable.add(job);
     }
     return loadable;
+  }
+
+  /// Definitions still needed for delivery or operator disposition.
+  static Future<Set<String>> pendingDefinitions(ScheduleFires? ledger) async => {
+    if (ledger != null)
+      for (final fire in await ledger.outstanding()) fire.definition,
+  };
+
+  /// Retire a one-time definition consumed before the last configuration write.
+  Future<void> removeSpentJobs() async {
+    final ledger = fires;
+    if (ledger == null) return;
+    for (final job in [..._jobs]) {
+      if (job.scheduleType != ScheduleType.once || !await ledger.isSpent(job.definition)) continue;
+      _unloadConfigJob(job.id);
+      await _onOneTimeComplete?.call(job.id, job.definition);
+    }
   }
 
   /// Schedule all jobs. Calculates next fire time for each and sets timers.
@@ -233,7 +259,8 @@ class ScheduleService {
   /// state; one that is gone is unloaded — timer cancelled, pause state dropped,
   /// and an in-flight fire left to finish without re-arming. An id a built-in
   /// already owns is refused, so a hand-edited collision cannot shadow it.
-  void replaceConfigJobs(List<ScheduledJob> jobs) {
+  void replaceConfigJobs(List<ScheduledJob> jobs, {Set<String> outstandingDefinitions = const {}}) {
+    _pendingDefinitions = outstandingDefinitions;
     final builtIns = builtInJobIds;
     final incoming = <String, ScheduledJob>{
       for (final job in jobs)
@@ -269,21 +296,7 @@ class ScheduleService {
   ///
   /// Covers every field a `scheduling.jobs` entry can set, so a job the write
   /// did not touch keeps its armed timer and any change at all re-arms.
-  static bool _sameDefinition(ScheduledJob a, ScheduledJob b) =>
-      a.scheduleType == b.scheduleType &&
-      a.cronExpression?.expression == b.cronExpression?.expression &&
-      a.intervalMinutes == b.intervalMinutes &&
-      a.onceAt == b.onceAt &&
-      a.prompt == b.prompt &&
-      a.deliveryMode == b.deliveryMode &&
-      a.webhookUrl == b.webhookUrl &&
-      a.retryAttempts == b.retryAttempts &&
-      a.retryDelaySeconds == b.retryDelaySeconds &&
-      a.jobType == b.jobType &&
-      a.model == b.model &&
-      a.effort == b.effort &&
-      a.taskDefinition == b.taskDefinition &&
-      a.shellDefinition == b.shellDefinition;
+  static bool _sameDefinition(ScheduledJob a, ScheduledJob b) => a.definition == b.definition;
 
   ScheduledJob? _loadedJob(String id) {
     for (final job in _jobs) {
@@ -292,10 +305,17 @@ class ScheduleService {
     return null;
   }
 
-  /// Whether a job with [id] is registered.
-  ///
-  /// Pause, resume and run-now silently no-op for an unregistered id, so a
-  /// caller that must refuse instead has to ask first.
+  /// Only loaded recurring definitions own a reusable route. Pausing keeps the definition.
+  Set<String> get activeJobIds => {
+    for (final job in _jobs)
+      if (job.canRotate) job.sessionJobId,
+  };
+
+  Future<bool> canRotate(String key) async =>
+      !(await fires?.protects(key) ?? false) &&
+      _jobs.any((job) => job.canRotate && job.sessionKey == key && !_running.contains(job.id));
+
+  /// Whether this scheduler has a loaded definition for [id].
   bool hasJob(String id) => _jobs.any((job) => job.id == id);
 
   /// Starts a runnable prompt or shell job without changing its schedule or
@@ -305,6 +325,7 @@ class ScheduleService {
   /// `auto-task-*` jobs are config-declared callback jobs too, and admitting
   /// those would make every scheduled task on-demand runnable.
   RunScheduledJobResult runJobNow(String id) {
+    writer?.checkAdmission();
     if (!_started) return RunScheduledJobResult.notFound;
 
     ScheduledJob? job;
@@ -318,27 +339,14 @@ class ScheduleService {
     if (!_running.add(id)) return RunScheduledJobResult.alreadyRunning;
 
     unawaited(
-      _executeNow(job).catchError((Object error, StackTrace stackTrace) {
+      _runScheduled(job, manual: true).catchError((Object error, StackTrace stackTrace) {
         _log.severe('Job "$id": on-demand execution failed unexpectedly', error, stackTrace);
       }),
     );
     return RunScheduledJobResult.started;
   }
 
-  Future<void> _executeNow(ScheduledJob job) async {
-    _log.info('Job "${job.id}": executing on demand');
-    try {
-      await _executeWithRetry(job);
-    } finally {
-      _running.remove(job.id);
-      // An on-demand run of a one-time job *is* its fire — there is no second
-      // instant to keep it loaded for.
-      _completeOneTime(job);
-    }
-  }
-
-  /// A one-time job has had its fire, whatever the outcome: unload it and drop
-  /// its `scheduling.jobs` entry.
+  /// Unload a completed or expired one-time definition and drop its matching configuration.
   ///
   /// Every disposition arrives here — a completed fire, one whose retries are
   /// exhausted, one the running-guard skipped, an on-demand run, and an instant
@@ -354,7 +362,7 @@ class ScheduleService {
     final removeEntry = _onOneTimeComplete;
     if (removeEntry == null) return;
     unawaited(
-      removeEntry(job.id).catchError((Object error, StackTrace stackTrace) {
+      removeEntry(job.id, job.definition).catchError((Object error, StackTrace stackTrace) {
         _log.severe('Job "${job.id}": removing the spent one-time entry failed', error, stackTrace);
       }),
     );
@@ -406,6 +414,7 @@ class ScheduleService {
           return;
         }
         if (at.isBefore(now)) {
+          if (_pendingDefinitions.contains(job.definition)) return;
           _log.warning('Job "${job.id}": one-time schedule at $at is in the past — skipping');
           _completeOneTime(job);
           return;
@@ -426,12 +435,22 @@ class ScheduleService {
         return;
       }
       _timers.remove(job.id);
-      unawaited(_executeJob(job, scheduledFor: guardBoundary ? fireAt : null));
+      _schedulerZone.run(() => unawaited(_executeJob(job, scheduledFor: guardBoundary ? fireAt : null)));
     });
     _timers[job.id] = (timer: timer, fireAt: fireAt);
   }
 
   Future<void> _executeJob(ScheduledJob job, {DateTime? scheduledFor}) async {
+    final gate = writer;
+    if (gate != null && !gate.isReady) {
+      // A refused one-shot has no run to settle. Completing it would delete its configuration.
+      if (job.scheduleType == ScheduleType.once && scheduledFor != null && _started) {
+        _armTimer(job, scheduledFor, gate.checkInterval, guardBoundary: true);
+      } else {
+        _reschedule(job, completedCronBoundary: scheduledFor);
+      }
+      return;
+    }
     if (_paused.contains(job.id)) {
       _log.info('Job "${job.id}": paused — skipping fire');
       _completeOneTime(job);
@@ -446,17 +465,113 @@ class ScheduleService {
     _running.add(job.id);
     _log.info('Job "${job.id}": executing');
 
-    try {
+    await _runScheduled(job, scheduledFor: scheduledFor);
+  }
+
+  /// Whether the fire kept its writer admission to the end.
+  Future<bool> _admitFire(ScheduledJob job, {ScheduleFire? queued}) async {
+    final owner = writer;
+    if (owner == null) {
       await _executeWithRetry(job);
-    } finally {
-      _running.remove(job.id);
-      _reschedule(job, completedCronBoundary: scheduledFor);
+      return true;
+    }
+    return owner.admit(() async {
+      try {
+        await _executeWithRetry(job, queued: queued);
+      } on StorageConnectionException {
+        if (owner.canDispatch) rethrow;
+      }
+      return owner.canDispatch;
+    });
+  }
+
+  /// Only a queued boundary may continue after restart. A restored hold
+  /// requires a separate disposition even when the matching timer is due.
+  Future<void> recoverQueued() async {
+    if (fires == null) return;
+    for (final fire in await fires!.outstanding()) {
+      final job = _loadedJob(fire.jobId);
+      if (fire.state != 'queued' ||
+          job == null ||
+          job.definition != fire.definition ||
+          !_started ||
+          _paused.contains(job.id) ||
+          !_running.add(job.id)) {
+        continue;
+      }
+      _timers.remove(job.id)?.timer.cancel();
+      _schedulerZone.run(() => unawaited(_runScheduled(job, queued: fire)));
     }
   }
 
-  Future<void> _executeWithRetry(ScheduledJob job) async {
+  Future<void> _runScheduled(
+    ScheduledJob job, {
+    DateTime? scheduledFor,
+    ScheduleFire? queued,
+    bool manual = false,
+  }) async {
+    var admitted = true;
+    try {
+      admitted = await _admitFire(job, queued: queued);
+    } finally {
+      _running.remove(job.id);
+      // A refused or held one-shot still needs its original definition for recovery.
+      if (job.scheduleType == ScheduleType.once) {
+        await _retireIfSpent(job);
+        // Losing the writer while waiting for a worker leaves the fire queued, and nothing else retries a one-shot.
+        if (!admitted && _started && identical(_loadedJob(job.id), job)) {
+          final delay = writer!.checkInterval;
+          _timers.remove(job.id)?.timer.cancel();
+          _armTimer(job, _now().add(delay), delay, guardBoundary: true);
+        }
+      } else if (!manual) {
+        _reschedule(job, completedCronBoundary: scheduledFor);
+      }
+    }
+  }
+
+  Future<void> _retireIfSpent(ScheduledJob job) async {
+    if (job.scheduleType != ScheduleType.once) return;
+    if (fires != null && (writer?.isReady == false || !await fires!.isSpent(job.definition))) return;
+    _completeOneTime(job);
+  }
+
+  /// Explicitly resume an offline-cleared fire against the unchanged, loaded definition.
+  Future<void> resumeFire(ScheduleFire expected) async {
+    final job = _loadedJob(expected.jobId);
+    if (job == null || job.definition != expected.definition || _paused.contains(job.id) || !_running.add(job.id)) {
+      throw StateError('Schedule changed or unavailable');
+    }
+    try {
+      await writer!.admit(() async {
+        await fires!.resume(expected);
+        await _executeWithRetry(job);
+        await _retireIfSpent(job);
+      });
+    } finally {
+      _running.remove(job.id);
+    }
+  }
+
+  Future<void> _executeWithRetry(ScheduledJob job, {ScheduleFire? queued}) async {
+    final ledger = fires;
+    if (queued != null && await ledger!.inspect(queued.id) != queued) return;
+    final id =
+        queued?.id ??
+        await ledger?.enqueue(
+          jobId: job.id,
+          definition: job.definition,
+          destination: job.destination,
+          sessionKey: job.sessionKey,
+          once: job.scheduleType == ScheduleType.once,
+        );
+    if (ledger != null && id == null) return;
+    if (id != null && (await ledger!.inspect(id))!.phase == 'delivery') {
+      await _send(job, id, null);
+      return;
+    }
     final runRecords = _runRecords;
-    final record = runRecords == null ? null : _FireRecord(job.id, runRecords, _now);
+    final record = runRecords == null ? null : _FireRecord(job.id, runRecords, _now, id);
     if (job.auditedFire case final fire?) {
       final stopped = _auditStops[job.id] = Completer<void>();
       try {
@@ -465,7 +580,12 @@ class ScheduleService {
           return;
         }
         if (stopped.isCompleted) return;
+        writer?.checkAdmission();
+        if (id != null) await ledger!.claim(id, 'execution');
+        writer?.checkAdmission();
         final details = await fire(stopped.future);
+        writer?.checkAdmission();
+        if (id != null) await ledger!.executed(id, details.outcome.name);
         await record.finish(null, details: details);
         _log.info('Job "${job.id}": ${details.outcome.name}, ${details.reviewed} reviewed, ${details.calls} calls');
       } finally {
@@ -478,9 +598,12 @@ class ScheduleService {
 
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        final result = await _runJobTurn(job, record);
+        writer?.checkAdmission();
+        final result = await _runJobTurn(job, record, id);
+        writer?.checkAdmission();
         if (result == null) {
           _log.fine('Job "${job.id}": nothing to run this fire — skipping');
+          if (id != null) await ledger!.settleUnsent(id, 'skipped');
           await record?.finish(lastError);
           return;
         }
@@ -490,11 +613,40 @@ class ScheduleService {
         // session is open. Prompt-job responses are not logged – they are model
         // output the operator routed deliberately.
         if (job.onExecute != null) _log.info('Job "${job.id}": result\n$result');
-        await _delivery.deliver(mode: job.deliveryMode, jobId: job.id, result: result, webhookUrl: job.webhookUrl);
-        _log.info('Job "${job.id}": completed (attempt $attempt/$maxAttempts)');
+        if (id != null) {
+          await ledger!.executed(
+            id,
+            record?.attemptId ?? id,
+            deliver: job.deliveryMode == DeliveryMode.none ? null : result,
+          );
+        }
         await record?.finish(null);
+        if (job.deliveryMode != DeliveryMode.none || ledger == null) await _send(job, id, result);
+        _log.info('Job "${job.id}": completed (attempt $attempt/$maxAttempts)');
         return;
       } catch (e) {
+        if (writer?.canDispatch == false) return;
+        if (id != null && e is StorageException) rethrow;
+        if (id != null) {
+          final fire = await ledger!.inspect(id);
+          if (fire?.phase == 'delivery') return;
+          if (fire?.state == 'claimed') {
+            if (e is ScheduleTurnFailureException) {
+              if (attempt < maxAttempts) {
+                await ledger.retry(id);
+              } else {
+                await ledger.executed(id, 'failed');
+              }
+            } else {
+              await ledger.interrupt(id);
+              lastError = e;
+              break;
+            }
+          } else if (e is ScheduleTurnFailureException && attempt == maxAttempts) {
+            await ledger.settleUnsent(id, 'failed');
+            await record?.begin();
+          }
+        }
         lastError = e;
         _log.severe('Job "${job.id}": attempt $attempt/$maxAttempts failed: $e');
         if (attempt < maxAttempts) {
@@ -516,15 +668,43 @@ class ScheduleService {
     );
   }
 
+  Future<void> _send(ScheduledJob job, String? id, String? result) async {
+    // A delivery recovered after a restart reaches its run only through the record.
+    final sessionId = id == null ? null : (await _runRecords?.getById(id))?.sessionId;
+    if (id != null) result = await fires!.claim(id, 'delivery');
+    writer?.checkAdmission();
+    try {
+      final outcome = await _delivery.deliver(
+        mode: job.deliveryMode,
+        jobId: job.id,
+        result: result!,
+        webhookUrl: job.webhookUrl,
+        sessionId: sessionId,
+      );
+      if (outcome == DeliveryOutcome.undelivered) {
+        _log.warning('Job "${job.id}": nobody received the result. No web page was open and no DM was active');
+      }
+      if (id != null) {
+        await switch (outcome) {
+          DeliveryOutcome.delivered => fires!.delivered(id),
+          DeliveryOutcome.undelivered => fires!.undelivered(id),
+          DeliveryOutcome.uncertain => fires!.interrupt(id),
+        };
+      }
+    } on Object {
+      if (id == null || writer?.canDispatch == false) rethrow;
+      await fires!.interrupt(id);
+      _log.warning('Delivery uncertain for fire $id');
+    }
+  }
+
   /// Runs one attempt; [record] is the fire's run record, present only for a prompt job with a run-record store.
-  Future<String?> _runJobTurn(ScheduledJob job, _FireRecord? record) async {
+  Future<String?> _runJobTurn(ScheduledJob job, _FireRecord? record, String? id) async {
     // Built-in callback jobs run directly — no agent turn needed.
     if (job.onExecute != null) {
-      await _sessions.getOrCreateByKey(
-        SessionKey.cronSession(jobId: _sessionJobId(job)),
-        type: SessionType.cron,
-        workspace: job.workspace,
-      );
+      await _sessions.getOrCreateByKey(job.sessionKey, type: SessionType.cron, workspace: job.workspace);
+      if (id != null) await fires!.claim(id, 'execution');
+      writer?.checkAdmission();
       return job.onExecute!();
     }
 
@@ -535,12 +715,9 @@ class ScheduleService {
       if (resolved == null) return null;
       prompt = resolved;
     }
-    await record?.begin();
-
-    final sessionJobId = _sessionJobId(job);
     final sessionKey = job.perFireSession
-        ? SessionKey.cronSession(jobId: '$sessionJobId:${DateTime.now().toUtc().toIso8601String()}')
-        : SessionKey.cronSession(jobId: sessionJobId);
+        ? SessionKey.cronSession(jobId: '${job.sessionJobId}:${DateTime.now().toUtc().toIso8601String()}')
+        : job.sessionKey;
 
     // Create isolated session for this cron job
     final session = await _sessions.getOrCreateByKey(
@@ -551,7 +728,7 @@ class ScheduleService {
       executionMode: _workerProviderId == null ? null : _workerPolicy?.mode,
       workspace: job.workspace,
     );
-    record?.sessionId = session.id;
+    record?.ready(session.id);
 
     Future<void> Function()? release;
     if (job.composePrompt case final compose?) {
@@ -561,24 +738,59 @@ class ScheduleService {
     }
 
     try {
-      final turnId = await _turns.startTurn(
-        session.id,
-        [
-          {'role': 'user', 'content': prompt},
-        ],
-        source: 'cron',
-        agentName: 'cron:${job.id}',
-        model: job.model,
-        effort: job.effort,
-        allowedTools: job.allowedTools,
-        promptScope: PromptScope.task,
-        provenance: TurnProvenance.cron(jobId: job.id),
-      );
+      writer?.checkAdmission();
+      final agentName = 'cron:${job.id}';
+      final String turnId;
+      try {
+        // Can wait for a free worker, so the fire stays queued until this returns.
+        turnId = await _turns.reserveTurn(
+          session.id,
+          agentName: agentName,
+          model: job.model,
+          effort: job.effort,
+          allowedTools: job.allowedTools,
+          promptScope: PromptScope.task,
+          provenance: TurnProvenance.cron(jobId: job.id),
+        );
+      } on Object catch (error) {
+        // Without a ledger no later run can reuse this fire's id, so every failed start is recorded.
+        if (id == null) await record?.begin();
+        if (error
+            case BusyTurnException() ||
+                BudgetExhaustedException() ||
+                LoopDetectedException() ||
+                WorkerCreationException()) {
+          throw ScheduleTurnFailureException('Turn refused', cause: error);
+        }
+        rethrow;
+      }
+      try {
+        writer?.checkAdmission();
+        if (id != null) await fires!.claim(id, 'execution', sessionKey: sessionKey);
+        await record?.begin();
+        writer?.checkAdmission();
+        _turns.executeTurn(
+          session.id,
+          turnId,
+          [
+            {'role': 'user', 'content': prompt},
+          ],
+          source: 'cron',
+          agentName: agentName,
+        );
+      } on Object {
+        _turns.releaseTurn(session.id, turnId);
+        rethrow;
+      }
+      record?.attemptId = turnId;
       final outcome = await _turns.waitForOutcome(session.id, turnId);
       record?.addTokens(outcome);
 
-      if (outcome.status == TurnStatus.failed) {
-        throw ScheduleTurnFailureException('Turn failed: ${outcome.errorMessage ?? "unknown error"}');
+      if (outcome.status != TurnStatus.completed) {
+        final message = 'Turn ${outcome.status.name}: ${outcome.errorMessage ?? "unknown error"}';
+        // A failed or stopped provider can lose both its response and the tool events.
+        if (id != null && !outcome.failedBeforeDispatch) throw StateError(message);
+        throw ScheduleTurnFailureException(message);
       }
 
       return outcome.responseText ?? '';
@@ -607,40 +819,45 @@ class ScheduleService {
   }
 }
 
-String _sessionJobId(ScheduledJob job) {
-  final workspace = job.workspace;
-  if (workspace == null) return job.id;
-  final binding = '${workspace.storagePrincipal}\u0000${workspace.directory}';
-  return '${job.id}:workspace-${sha256.convert(utf8.encode(binding))}';
-}
-
 /// One prompt-job fire's run record, carried across its attempts.
 ///
 /// A write that throws is logged and dropped: bookkeeping never changes how the fire runs, is delivered or alerts.
 final class _FireRecord {
-  new(this._jobId, this._repository, this._now);
+  new(this._jobId, this._repository, this._now, this._id);
+  final String? _id;
+  String? attemptId;
 
   final String _jobId;
   final PromptJobRunRepository _repository;
   final DateTime Function() _now;
   PromptJobRun? _started;
+  DateTime? _readyAt;
   String? sessionId;
   var _inputTokens = 0;
   var _outputTokens = 0;
   var _cacheReadTokens = 0;
   var _cacheWriteTokens = 0;
 
-  /// Stores the `running` record the first time an attempt has a prompt to run.
+  /// Marks an attempt that has a prompt to run; the first one is when the run started, any wait for a worker included.
+  void ready(String session) {
+    sessionId = session;
+    _readyAt ??= _now();
+  }
+
+  /// Stores the `running` record once.
   Future<bool> begin() async {
     if (_started != null) return true;
     final run = _started = PromptJobRun(
-      id: const Uuid().v4(),
+      id: _id ?? const Uuid().v4(),
       jobId: _jobId,
-      startedAt: _now(),
+      startedAt: _readyAt ?? _now(),
       status: PromptJobRunStatus.running,
     );
     try {
-      await _repository.insert(run);
+      if (!await _repository.store(run)) {
+        _started = null;
+        _log.warning('Job "$_jobId": run record ${run.id} is already completed');
+      }
     } on Object catch (error) {
       _started = null;
       _log.warning('Job "$_jobId": could not store its run record: $error');

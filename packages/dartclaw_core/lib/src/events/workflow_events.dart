@@ -22,8 +22,6 @@ sealed class WorkflowLifecycleEvent extends DartclawEvent {
       'approval_requested' || 'workflow_approval_requested' => WorkflowApprovalRequestedEvent.fromJson(json),
       'approval_resolved' || 'workflow_approval_resolved' => WorkflowApprovalResolvedEvent.fromJson(json),
       'map_step_completed' => MapStepCompletedEvent.fromJson(json),
-      'workflow_serialization_enacted' => WorkflowSerializationEnactedEvent.fromJson(json),
-      'step_skipped' => StepSkippedEvent.fromJson(json),
       _ => throw FormatException('Unknown workflow lifecycle event type "$type"'),
     };
   }
@@ -195,19 +193,6 @@ final class WorkflowCliTurnProgressEvent({
   String toString() =>
       'WorkflowCliTurnProgressEvent(task: $taskId, provider: $provider, '
       'turn: $turnIndex, cumulative: $cumulativeTokens)';
-}
-
-final class WorkflowCliStallEvent({
-  required final String provider,
-  required final String stepName,
-  required final Duration silentDuration,
-  required final String action,
-
-  @override required final DateTime timestamp,
-}) extends DartclawEvent {
-  @override
-  String toString() =>
-      'WorkflowCliStallEvent(provider: $provider, step: $stepName, silentDuration: $silentDuration, action: $action)';
 }
 
 /// Fired when all steps in a parallel group complete (success or partial failure).
@@ -578,90 +563,6 @@ final class MapStepCompletedEvent({
       'MapStepCompletedEvent(run: $runId, step: $stepId, '
       'total: $totalIterations, ok: $successCount, fail: $failureCount, '
       'blocked: $blockedCount, cancelled: $cancelledCount, tokens: $totalTokens)';
-}
-
-/// Fired once per workflow run when a merge-conflict escalation first triggers
-/// serialize-remaining mode for any foreach step — parallel execution of that
-/// step is halted and remaining iterations will run serially.
-///
-/// Exactly one event is emitted per run: if multiple foreach
-/// steps in the same run each escalate, only the first emits this event;
-/// subsequent steps still enter serial mode but do not re-emit. The
-/// [foreachStepId] field identifies the step that triggered the run-level
-/// transition.
-// NOT_ALERTABLE: workflow governance telemetry — surfaced via SSE only
-final class WorkflowSerializationEnactedEvent({
-  @override required final String runId,
-
-  /// Identifier of the foreach step that entered serial mode.
-  required final String foreachStepId,
-
-  /// Zero-based index of the iteration whose merge conflict triggered escalation.
-  required final int failingIterationIndex,
-
-  /// Attempt number (1-based) of the failing merge attempt.
-  required final int failedAttemptNumber,
-
-  @override required final DateTime timestamp,
-}) extends WorkflowLifecycleEvent {
-  factory fromJson(Map<String, dynamic> json) => WorkflowSerializationEnactedEvent(
-    runId: _requiredString(json, 'runId'),
-    foreachStepId: _requiredString(json, 'foreachStepId'),
-    failingIterationIndex: _requiredInt(json, 'failingIterationIndex'),
-    failedAttemptNumber: _requiredInt(json, 'failedAttemptNumber'),
-    timestamp: _timestampFromJson(json),
-  );
-
-  @override
-  Map<String, dynamic> toJson() => _workflowEventJson({
-    'type': 'workflow_serialization_enacted',
-    'runId': runId,
-    'foreachStepId': foreachStepId,
-    'failingIterationIndex': failingIterationIndex,
-    'failedAttemptNumber': failedAttemptNumber,
-    'timestamp': timestamp.toIso8601String(),
-  });
-
-  @override
-  String toString() =>
-      'WorkflowSerializationEnactedEvent(run: $runId, step: $foreachStepId, '
-      'failingIter: $failingIterationIndex, attempt: $failedAttemptNumber)';
-}
-
-/// Fired when a workflow step is skipped because its [entryGate] expression
-/// evaluated false.
-///
-/// The cursor advances past the step without pausing the run.
-// NOT_ALERTABLE: workflow control-flow telemetry — surfaced via SSE only
-final class StepSkippedEvent({
-  @override required final String runId,
-
-  /// Identifier of the skipped step.
-  required final String stepId,
-
-  /// The entryGate expression that evaluated false.
-  required final String reason,
-
-  @override required final DateTime timestamp,
-}) extends WorkflowLifecycleEvent {
-  factory fromJson(Map<String, dynamic> json) => StepSkippedEvent(
-    runId: _requiredString(json, 'runId'),
-    stepId: _requiredString(json, 'stepId'),
-    reason: _requiredString(json, 'reason'),
-    timestamp: _timestampFromJson(json),
-  );
-
-  @override
-  Map<String, dynamic> toJson() => _workflowEventJson({
-    'type': 'step_skipped',
-    'runId': runId,
-    'stepId': stepId,
-    'reason': reason,
-    'timestamp': timestamp.toIso8601String(),
-  });
-
-  @override
-  String toString() => 'StepSkippedEvent(run: $runId, step: $stepId, reason: "$reason")';
 }
 
 Map<String, dynamic> _workflowEventJson(Map<String, dynamic> values) => {

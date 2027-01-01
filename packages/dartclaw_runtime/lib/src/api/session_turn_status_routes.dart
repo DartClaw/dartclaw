@@ -16,7 +16,6 @@ final _log = Logger('SessionTurnStatusRoutes');
 /// Registers the stuck-turn status and early-cancel turn endpoints on [router].
 ///
 /// Routes registered (operator/admin only):
-/// - `POST /api/sessions/<id>/turn/stop` — cancels the active turn if cancellable.
 /// - `GET /api/sessions/<id>/turn-status` — returns the turn-status snapshot.
 /// - `POST /api/sessions/<id>/turns/<turnId>/cancel` — cancels a specific turn by id.
 void registerSessionTurnStatusRoutes(
@@ -26,41 +25,6 @@ void registerSessionTurnStatusRoutes(
   required ConversationService conversation,
   required SessionMutationCoordinator sessionMutations,
 }) {
-  // POST /api/sessions/<id>/turn/stop
-  router.post('/api/sessions/<id>/turn/stop', (Request request, String id) async {
-    try {
-      if (!requestHasAdminAccess(request)) {
-        return errorResponse(403, 'TURN_CANCEL_FORBIDDEN', 'Turn cancel requires operator/admin access');
-      }
-      final session = await sessions.getSession(id);
-      if (session == null) {
-        return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
-      }
-      final snapshot = turns.turnStatus(id);
-      final turnId = snapshot.turnId;
-      if (turnId == null) {
-        return errorResponse(404, 'TURN_NOT_FOUND', 'Turn not found');
-      }
-      if (!snapshot.canCancel) {
-        return errorResponse(409, 'TURN_NOT_CANCELLABLE', 'Turn is not cancellable');
-      }
-      if (session.type != SessionType.user && session.type != SessionType.main) {
-        await sessionMutations.run(id, () => turns.cancelTurnById(id, turnId, TurnCancelReason.operatorCancel));
-        final state = await sessions.getConversationState(id);
-        return jsonResponse(200, {'status': 'stopped', 'conversation_revision': state.revision});
-      }
-      final state = await conversation.stop(sessionId: id, turnId: turnId);
-      return jsonResponse(200, {'status': 'stopped', 'conversation_revision': state.revision});
-    } on ConversationMutationException catch (e) {
-      return errorResponse(e.statusCode, e.code, e.message);
-    } on TurnCancelException catch (e) {
-      return errorResponse(e.statusCode, e.code, e.message);
-    } catch (e) {
-      _log.warning('Failed to stop turn for $id: $e', e);
-      return errorResponse(500, 'INTERNAL_ERROR', 'Failed to stop turn');
-    }
-  });
-
   // GET /api/sessions/<id>/turn-status
   router.get('/api/sessions/<id>/turn-status', (Request request, String id) async {
     try {

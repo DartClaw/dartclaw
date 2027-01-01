@@ -17,7 +17,6 @@ Map<String, dynamic> sampleStatus({
   int learningsCap = 50,
   String prunerStatus = 'active',
   List<Map<String, dynamic>> prunerHistory = const [],
-  int undatedCount = 0,
   List<Map<String, dynamic>> categories = const [],
   List<Map<String, dynamic>> recentLogs = const [],
   int logFileCount = 0,
@@ -34,13 +33,12 @@ Map<String, dynamic> sampleStatus({
     'archiveMd': {'entryCount': archivedCount, 'sizeBytes': 1024},
     'errorsMd': {'entryCount': errorsCount, 'cap': errorsCap, 'sizeBytes': 512},
     'learningsMd': {'entryCount': learningsCount, 'cap': learningsCap, 'sizeBytes': 256},
-    'search': {'backend': 'postgresql', 'depth': 10, 'indexEntries': 20, 'indexArchived': 5},
+    'search': {'backend': 'postgresql', 'indexEntries': 20, 'indexArchived': 5},
     'pruner': {
       'status': prunerStatus,
       'schedule': '0 3 * * *',
       'archiveAfterDays': 90,
       'nextRun': '2026-03-05T03:00:00.000Z',
-      'undatedCount': undatedCount,
       'history': prunerHistory,
     },
     'dailyLogs': {'fileCount': logFileCount, 'totalSizeBytes': 2048, 'recent': recentLogs},
@@ -141,11 +139,12 @@ void main() {
     });
 
     test('pruner history renders table rows', () {
+      final timestamp = DateTime(2000, 3, 1, 12).toUtc().toIso8601String();
       final html = memoryDashboardTemplate(
         status: sampleStatus(
           prunerHistory: [
             {
-              'timestamp': '2026-03-01T03:00:00.000Z',
+              'timestamp': timestamp,
               'entriesArchived': 3,
               'duplicatesRemoved': 1,
               'entriesRemaining': 10,
@@ -163,9 +162,9 @@ void main() {
       // Run data, in the product's one timestamp format rather than the raw
       // YYYY-MM-DD this template used to print on its own. The ISO survives
       // only as the hover disclosure, never as the rendered cell text.
-      expect(html, contains('>1 Mar</td>'));
-      expect(html, isNot(contains('>2026-03-01</td>')));
-      expect(html, contains('title="2026-03-01T03:00:00.000Z"'));
+      expect(html, contains('>1 Mar 2000</td>'));
+      expect(html, isNot(contains('>2000-03-01</td>')));
+      expect(html, contains('title="$timestamp"'));
     });
 
     test('empty daily logs shows empty state', () {
@@ -212,17 +211,6 @@ void main() {
 
         expect(html, contains(expectedClass), reason: 'Expected $expectedClass for status $status');
       }
-    });
-
-    test('undated entries warning shown when undated > 0', () {
-      final html = memoryDashboardTemplate(
-        status: sampleStatus(undatedCount: 3),
-        sidebarData: emptySidebarData(),
-        navItems: emptyNavItems,
-        workspacePath: '/tmp',
-      );
-
-      expect(html, contains('never archived'));
     });
 
     test('category breakdown rendered when categories present', () {
@@ -605,7 +593,7 @@ void main() {
 
     test('Search card never republishes stale derived rows as active', () {
       final status = sampleStatus()
-        ..['search'] = {'backend': 'postgresql', 'depth': 10, 'indexEntries': 987, 'indexArchived': 654}
+        ..['search'] = {'backend': 'postgresql', 'indexEntries': 987, 'indexArchived': 654}
         ..['index'] = {'state': 'rebuilding', 'derivedChunkCount': null};
 
       final html = memoryDashboardTemplate(
@@ -624,7 +612,7 @@ void main() {
           .allMatches(searchCard)
           .map((match) => match.group(1))
           .toList();
-      expect(rowLabels, ['Backend', 'Search depth', 'Index entries']);
+      expect(rowLabels, ['Backend', 'Index entries']);
     });
 
     // S06: the retired lifecycle must leave no card an operator could still act on.

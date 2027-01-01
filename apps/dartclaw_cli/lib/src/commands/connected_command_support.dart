@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart' show ArgResults;
+import 'package:args/command_runner.dart' show Command, UsageException;
 import 'package:dartclaw_client/dartclaw_client.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_core/dartclaw_core.dart' show formatLocalDateTime;
@@ -13,6 +14,7 @@ import 'cli_global_options.dart';
 import 'cli_command.dart';
 import 'config_loader.dart';
 
+export 'cli_command.dart' show idColumnWidth;
 export 'cli_global_options.dart' show globalOptionString;
 
 /// Base class for CLI commands that talk to the DartClaw server.
@@ -36,6 +38,19 @@ abstract class ConnectedCommand extends CliCommand {
   @protected
   Future<void> runConnected(Future<void> Function(DartclawApiClient client) body) =>
       runCliConnected(client(), body, stderrLine: stderrLine, exitFn: exitFn);
+}
+
+/// Parses the `--limit` [command] was given, or null without one.
+///
+/// Throws [UsageException] for anything but a non-negative integer.
+int? parseLimitOption(Command<void> command) {
+  final raw = command.argResults!['limit'] as String?;
+  if (raw == null) return null;
+  final limit = int.tryParse(raw);
+  if (limit == null || limit < 0) {
+    throw UsageException('--limit must be a non-negative integer, got "$raw".', command.usage);
+  }
+  return limit;
 }
 
 bool confirmDestructive({

@@ -421,11 +421,6 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
   background: var(--bg-chrome);
 }
 
-.sidebar-extension-nav {
-  max-height: min(32dvh, 280px);
-  overflow-y: auto;
-}
-
 .sidebar-system-menu {
   border-top: var(--border);
 }
@@ -1787,12 +1782,9 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
 /* Neutral badge for disabled / unavailable / not-applicable. Deliberately has
    no hue: borrowing --warning would report a degraded system where there is
    only a switched-off one. Static — see § Status vocabulary, motion is rationed
-   to "working" and "needs you". The paired dot stays --idle; there is no
-   --muted dot.
-
-   Text sits on --fg-sub1, not --fg-sub0: at the badge's caption size the muted
-   tier lands at 4.1:1 on its own tint in light theme, under the AA floor.
-   Neutrality is what makes this read as muted — not lightness. */
+   to "working" and "needs you". The paired dot is --muted when the thing is
+   switched off, --idle when it is only inactive. Neutrality is what makes this
+   read as muted — not lightness, so the text stays on --fg-sub1. */
 .status-badge-muted {
   color: var(--fg-sub1);
   background: color-mix(in srgb, var(--fg-sub0) 5%, var(--bg-base));
@@ -2043,6 +2035,7 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
 .toast-warning::before { -webkit-mask-image: var(--icon-triangle-alert); mask-image: var(--icon-triangle-alert); }
 .toast-info::before    { -webkit-mask-image: var(--icon-info);           mask-image: var(--icon-info); }
 
+.toast a { white-space: nowrap; }
 .toast .toast-dismiss {
   margin-left: auto;
   cursor: pointer;
@@ -2881,6 +2874,16 @@ button.chip[aria-pressed="true"] {
 .pop .palette-item--active,
 .custom-select-menu .palette-item:focus { background: var(--bg-surface1); }
 .custom-select-menu .palette-item:hover:not(:focus) { background: transparent; }
+/* An unavailable row stays focusable and wraps its reason under the label, at
+   a readable tier: the reason is the one thing the row still has to say. */
+.palette-item[aria-disabled="true"] { cursor: default; padding-block: var(--sp-1); }
+.pop .palette-item[aria-disabled="true"]:hover { background: transparent; }
+.palette-item[aria-disabled="true"] .palette-item-label { color: var(--fg-overlay); }
+.palette-item[aria-disabled="true"] .palette-item-context {
+  grid-column: 2 / -1;
+  color: var(--fg-sub0);
+  white-space: normal;
+}
 .pop-sep { height: 1px; margin: var(--sp-1) 0; background: color-mix(in srgb, var(--bg-surface1) 55%, transparent); }
 .pop-head {
   display: flex; align-items: center; gap: var(--sp-2);

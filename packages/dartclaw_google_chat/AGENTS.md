@@ -3,8 +3,9 @@
 **Role**: Google Chat channel adapter — REST client, signed webhook ingress, Pub/Sub pull and Workspace Events subscription lifecycle. No sidecar binary. Entry point: `GoogleChatChannel`; outbound: `GoogleChatRestClient` + `ChatCardBuilder`; inbound: `GoogleChatWebhookHandler` or `PubSubClient` + `CloudEventAdapter`; subscription lifecycle: `WorkspaceEventsManager`.
 
 ## Shape
+- The installed queue sends settled answers through `ChannelClaims`. Preserve the message resource name and native thread in both ingress paths. A missing receiver ID after a claimed write blocks a second send.
 - **Outbound**: agent reply → `markdownToGoogleChat()` → balanced native-markup chunking (max 4000) → `GoogleChatRestClient` per-space write queue → `chat.googleapis.com/v1` → Google Chat. `replyPrivately` sets `privateMessageViewer` to the authenticated message's sender and requires the original thread, including on retries.
-- **Inbound** has two paths that converge: synchronous webhook (`GoogleChatWebhookHandler` after `GoogleChatJwtVerifier`) OR async Pub/Sub (`PubSubClient` pull loop → `CloudEventAdapter` → sealed `AdapterResult`) — both run `ChannelInboundGate` (webhook: `_refuseByInboundGate`; Pub/Sub: `GoogleChatSpaceEventsWiring._admitted`, mention stage off) and pass through `MessageDeduplicator` (in core) → `ChannelMessage` → `ChannelManager` → `ChannelTaskBridge`.
+- **Inbound** has two paths that converge: synchronous webhook (`GoogleChatWebhookHandler` after `GoogleChatJwtVerifier`) OR async Pub/Sub (`PubSubClient` pull loop → `CloudEventAdapter` → sealed `AdapterResult`) — both admit through `GoogleChatChannel.threads` (core's `ThreadParticipation` over `ChannelInboundGate`; webhook: `_refuseByInboundGate`; Pub/Sub: `GoogleChatSpaceEventsWiring._admitted`) and pass through `MessageDeduplicator` (in core) → `ChannelMessage` → `ChannelManager` → `ChannelTaskBridge`.
 - **Subscription lifecycle**: `WorkspaceEventsManager.reconcile()` creates/recovers expired Workspace Events subs at startup; renewal fires at 75 % of TTL; full-data subs require user-OAuth (not service-account).
 
 ## Boundaries
@@ -26,20 +27,23 @@
 ## Gotchas
 - Workspace Events subscription TTLs: 4h for full-data, 7d for name-only. Renewal fires at **75%** of TTL (`_renewalFraction = 0.75`), not at expiry. `reconcile()` recreates expired subs at startup; 409 `ALREADY_EXISTS` is recoverable by fetching the existing sub.
 - `PubSubClient` is pull-based with default 2s interval, max 100 msgs/pull, exponential backoff capped at 32s, degrades after 5 consecutive errors, gives up after 10. Yields to the timer queue every iteration — do not introduce `await Future.delayed(Duration.zero)` patterns or microtask-only awaits in the loop (causes microtask starvation; see `dev/LEARNINGS.md`).
-- `GoogleChatChannel.sendMessage` has subtle placeholder/quote-reply logic: typing placeholder + native quote can't both apply (Chat API has no PATCH for `quotedMessageMetadata`) — code sends a new quoted message and deletes the placeholder, falling back to editing if quoting 403/400s. Don't simplify without preserving the "deleted by author" avoidance.
+- Every Chat send uses the service account, so there is no native quoted reply: Google refuses `quotedMessageMetadata` without user auth. `quote_reply: sender` prefixes text instead.
+- An edited typing placeholder becomes the reply. Never delete it: Chat leaves a permanent "deleted by its author" line.
 - Reactions silently latch off after the first 403 / insufficient-scope response (`addReaction` returns `null`). Test flows that depend on reactions must reset that latch.
 - `ownsJid()` is `jid.startsWith('spaces/')` — Chat resource names, not JIDs. Don't add `@` heuristics.
-- `QuoteReplyMode.native` excludes `DM` **and** `GROUP_CHAT` (API limitation); `sender` excludes only `DM`. Maintain the distinction in `_withSenderAttribution` / `_nativeQuotedMessageName`.
-- `GoogleChatWebhookHandler` runs `_refuseByInboundGate` — the one call site of `ChannelInboundGate` in this
-  package — before **both** slash-command dispatch (`MESSAGE` and `APP_COMMAND`) and message dispatch. Adding a
+- `GoogleChatWebhookHandler` runs `_refuseByInboundGate` before **both** slash-command dispatch (`MESSAGE` and `APP_COMMAND`) and message dispatch. Adding a
   new inbound event that acts on a sender's behalf means routing it through that helper, not a second check.
-  `mentionRequired` is its only exempt outcome, and only for a parsed slash command. The Pub/Sub path gates in
-  `GoogleChatSpaceEventsWiring._admitted` with `mentionGating: null` — un-mentioned traffic is what Space Events
-  exist to deliver — and drops (acks) refused traffic rather than nacking it.
+  Only the mention stage is ever skipped: for a parsed slash command, and for every space message while `bot_user`
+  is unset, since Chat sends the webhook only messages that address the app.
+- The Pub/Sub path gates in `GoogleChatSpaceEventsWiring._admitted`, acks refused traffic, and deduplicates only after
+  admission: a refused copy that marked the name as seen would lose the webhook copy of the same mention.
+- A space message needs a mention or a thread the bot takes part in. Sends and admissions note the thread on
+  `GoogleChatChannel.threads`; the `tookPartInThread` lookup the runtime supplies answers after a restart from the stored
+  conversation or run thread, with no Google API call.
 - `resolveSpaceType` in `google_chat_utils.dart` is the one space-kind resolver for both ingress paths. Its
   fallback fails closed to `DM`; `CloudEventAdapter` passes `fallback: 'SPACE'` because subscriptions exist only
   for named spaces. Do not re-derive the space kind from `space['type']` / `space['spaceType']` anywhere else.
-- Bot-message filtering happens in `CloudEventAdapter` against `_botUser` (e.g., `users/BOT_ID`). When changing the bot identity, also update `GoogleChatConfig.botUser` — they must match.
+- Bot-message filtering happens in `CloudEventAdapter` against `_botUser` (e.g., `users/BOT_ID`), and mentions are matched against the same id. When changing the bot identity, also update `GoogleChatConfig.botUser` — they must match.
 
 ## Testing
 - `test/pubsub_client_test.dart` injects a `delay` override — never sleep in real time.
@@ -50,7 +54,7 @@
 
 ## Key files
 - `lib/dartclaw_google_chat.dart` — barrel.
-- `lib/src/google_chat_channel.dart` — `Channel` impl, placeholder/reaction tracking, quote-reply logic.
+- `lib/src/google_chat_channel.dart` — `Channel` impl, placeholder/reaction tracking, sender attribution.
 - `lib/src/google_chat_threaded_notifications.dart` — the `ThreadedNotifications` capability (`GoogleChatChannel.threadedNotifications`): reads the canonical `threadId` from both ingress paths and checks it against the destination space, renders task and run cards through `ChatCardBuilder`, owns the one card-then-plain-text threaded send (`threadKey` for a new thread, server `threadName` for an existing one), and `edit` (patches the card via `editCardMessage`, so a resolved post loses its buttons; a text-only response is refused). A send returns a `ThreadedPost` only when the API names both message and thread, and its `messageId` is the message `name` a click on that card reports.
 - `lib/src/chat_card_builder.dart` — Cards v2 builders; `taskNotification` and `runNotification` are siblings (the run card carries buttons only when given `actions`; both share `_actionButton`).
 - `lib/src/google_chat_webhook.dart` / `google_chat_jwt_verifier.dart` — synchronous ingress and Google JWT verification. `_handleCardClicked` routes `task_accept`/`task_reject` to `ChannelReviewHandler` with the clicking `user.name` and channel type (the runtime gates and audits; no nonce) and `run_approve`/`run_reject`/`run_request_changes`/`run_request_changes_submit` to the injected `ChannelRunApprovalHandler`; the adapter only parses the click and answers the clicker, the runtime owns the gate, nonce and audit. Request changes is a dialog: the button (`OPEN_DIALOG`) arrives as `CARD_CLICKED` with `dialogEventType` `REQUEST_DIALOG` and is asked through `checkRequestChanges`; a permitted sender gets a dialog (`requestChangesDialog`: multiline `feedback` input and a submit button carrying run, step, nonce and post), anyone else a dialog holding only the refusal (`messageDialog`) so no one types into a refused form. `SUBMIT_DIALOG` carries the text at `common.formInputs.feedback.stringInputs.value[0]`, passed verbatim as `requestChanges` feedback; success closes with `actionStatus` `OK`, any refusal or failure answers `INVALID_ARGUMENT` with `userFacingMessage`. Both dialog events must be flagged `isDialogEvent` with the matching `dialogEventType` or they are ignored. Two assumptions only a live space confirms: the dialog stays open and shows `userFacingMessage` on `INVALID_ARGUMENT`, and a `SUBMIT_DIALOG` event carries `message.name`; the dialog's submit button also echoes the post it was opened from (`postMessageId` parameter, read when the event has no message) so the handler's post check never depends on it; the add-on payload normalizer forwards `isDialogEvent`/`dialogEventType` from `buttonClickedPayload` on the same assumption, and replies stay in the HTTP-endpoint shape.

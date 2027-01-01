@@ -23,6 +23,7 @@ import '../runtime/channel_wiring_test_support.dart';
 const _space = 'spaces/TEAM';
 const _threadOne = '$_space/threads/ONE';
 const _threadTwo = '$_space/threads/TWO';
+const _bot = 'users/999';
 const _alexOne = 'users/123';
 const _alexTwo = 'users/456';
 const _label = 'Alex';
@@ -44,7 +45,13 @@ void main() {
     await state.delete(recursive: true);
   });
 
-  Future<_ChatRuntime> restart({bool rejectDelivery = false, bool typing = false, int debounceMs = 0}) async {
+  Future<_ChatRuntime> restart({
+    bool rejectDelivery = false,
+    bool typing = false,
+    int debounceMs = 0,
+    bool requireMention = false,
+    String groupScope = 'shared',
+  }) async {
     await opened?.close();
     return opened = await _ChatRuntime.open(
       state,
@@ -52,8 +59,43 @@ void main() {
       rejectDelivery: rejectDelivery,
       typing: typing,
       debounceMs: debounceMs,
+      requireMention: requireMention,
+      groupScope: groupScope,
     );
   }
+
+  for (final groupScope in ['shared', 'per-member']) {
+    test('a mention-gated thread keeps taking replies from anyone after a restart ($groupScope)', () async {
+      var runtime = await restart(requireMention: true, groupScope: groupScope);
+      await runtime.exchange(id: 'mention', sender: _alexOne, thread: _threadOne, reply: 'answer', mention: true);
+
+      runtime = await restart(requireMention: true, groupScope: groupScope);
+      expect(await runtime.event(id: 'other', sender: _alexTwo, thread: _threadTwo, text: 'not for the bot'), isTrue);
+      final reply = await runtime.exchange(
+        id: 'reply',
+        sender: _alexTwo,
+        thread: _threadOne,
+        text: 'and then?',
+        reply: 'more',
+        viaEvents: true,
+      );
+
+      expect(reply.request, contains('and then?'));
+      final keys = (await runtime.storage.sessions.listSessions(type: SessionType.channel)).map((s) => s.channelKey!);
+      expect(keys.map((key) => SessionKey.parse(key).channelThreadId).toSet(), {_threadOne});
+    });
+  }
+
+  test('a thread that holds a run takes unmentioned replies after a restart', () async {
+    final store = RunThreadBindingStore(File('${state.path}/thread-bindings.json'));
+    await store.create(const RunThreadBinding(channelType: 'googlechat', threadId: _threadOne, runId: 'run-1'));
+
+    final runtime = await restart(requireMention: true);
+    await runtime.event(id: 'other', sender: _alexOne, thread: _threadTwo, text: 'not for the bot');
+    await runtime.exchange(id: 'reply', sender: _alexOne, thread: _threadOne, reply: 'answer', viaEvents: true);
+
+    expect(runtime.provider.requests, hasLength(1));
+  });
 
   test('a coalesced Google Chat turn owns one typing placeholder', () async {
     final runtime = await restart(typing: true, debounceMs: 200);
@@ -186,14 +228,10 @@ void main() {
     await runtime.exchange(id: 'valid-thread', sender: _alexOne, thread: _threadOne, reply: 'cannot deliver');
     await runtime.close();
     opened = null;
-    expect(replies, hasLength(2));
-    for (final reply in replies) {
-      expect(reply.url.path, '/v1/$_space/messages');
-      expect(_capturedThread(reply), _threadOne);
-      expect(reply.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_OR_FAIL');
-    }
-    expect(_body(replies.first)['quotedMessageMetadata'], isNotNull);
-    expect(_body(replies.last)['quotedMessageMetadata'], isNull);
+    final reply = replies.single;
+    expect(reply.url.path, '/v1/$_space/messages');
+    expect(_capturedThread(reply), _threadOne);
+    expect(reply.url.queryParameters['messageReplyOption'], 'REPLY_MESSAGE_OR_FAIL');
   });
 
   test('excludes a retained blocked exchange from cold input', () async {
@@ -384,12 +422,20 @@ class _ChatRuntime(
     required bool rejectDelivery,
     required bool typing,
     required int debounceMs,
+    required bool requireMention,
+    required String groupScope,
   }) async {
     final config = loadDartclawConfig(
       configPath: 'dartclaw.yaml',
       fileReader: (path) => path == 'dartclaw.yaml'
           ? '''
 data_dir: ${state.path}
+sessions:
+  group_scope: $groupScope
+workflow:
+  chat_notifications:
+    channel: googlechat
+    recipient: $_space
 channels:
   debounce_window_ms: $debounceMs
   google_chat:
@@ -398,9 +444,9 @@ channels:
     group_allowlist:
       - id: $_space
         development: true
-    require_mention: false
+    bot_user: $_bot
+    require_mention: $requireMention
     typing_indicator: ${typing ? 'message' : 'disabled'}
-    ${rejectDelivery ? 'quote_reply: native' : ''}
 '''
           : null,
       env: {'HOME': state.path},
@@ -445,16 +491,22 @@ channels:
         if (request.method == 'PATCH' && request.url.path.endsWith('/reply-3')) {
           return http.Response('removed placeholder', 404);
         }
-        if (rejectDelivery) {
-          return _body(request).containsKey('quotedMessageMetadata')
-              ? http.Response('quote forbidden', 403)
-              : http.Response('unknown thread', 404);
-        }
+        if (rejectDelivery) return http.Response('unknown thread', 404);
         return http.Response(jsonEncode({'name': '$_space/messages/reply-${replies.length}'}), 200);
       }),
       delay: (_) async {},
     );
-    final channel = GoogleChatChannel(config: googleConfig, restClient: rest);
+    final gating = MentionGating(
+      requireMention: googleConfig.requireMention,
+      mentionPatterns: const [],
+      ownJid: googleConfig.botUser!,
+    );
+    final channel = GoogleChatChannel(
+      config: googleConfig,
+      restClient: rest,
+      mentionGating: gating,
+      tookPartInThread: wired.channels.tookPartInGoogleChatThread,
+    );
     manager.registerChannel(channel);
     final dedup = MessageDeduplicator();
     final webhook = GoogleChatWebhookHandler(
@@ -462,6 +514,7 @@ channels:
       channelManager: manager,
       jwtVerifier: FakeGoogleJwtVerifier(onVerify: (header) async => header == 'Bearer synthetic-token'),
       config: googleConfig,
+      mentionGating: gating,
       deduplicator: dedup,
     );
     final transport = MockClient((request) async => throw StateError('Unexpected background request'));
@@ -491,6 +544,7 @@ channels:
     required String? thread,
     required String text,
     String? attachment,
+    bool mention = false,
   }) => webhook.handle(
     Request(
       'POST',
@@ -500,7 +554,7 @@ channels:
         'type': 'MESSAGE',
         'space': _spaceResource,
         'user': {'name': sender, 'displayName': _label},
-        'message': _messageResource(id, sender, thread, text, attachment),
+        'message': _messageResource(id, sender, thread, text, attachment, mention),
       }),
     ),
   );
@@ -511,12 +565,15 @@ channels:
     required String? thread,
     required String text,
     String? attachment,
+    bool mention = false,
   }) => events.processMessage(
     ReceivedMessage(
       ackId: id,
       messageId: id,
       publishTime: '2026-12-15T13:00:00Z',
-      data: base64Encode(utf8.encode(jsonEncode({'message': _messageResource(id, sender, thread, text, attachment)}))),
+      data: base64Encode(
+        utf8.encode(jsonEncode({'message': _messageResource(id, sender, thread, text, attachment, mention)})),
+      ),
       attributes: {'ce-type': 'google.workspace.chat.message.v1.created'},
     ),
   );
@@ -529,7 +586,17 @@ channels:
     String? thread,
     String text,
     String? attachment,
+    bool mention,
   ) => {
+    if (mention)
+      'annotations': [
+        {
+          'type': 'USER_MENTION',
+          'userMention': {
+            'user': {'name': _bot},
+          },
+        },
+      ],
     'name': '$_space/messages/$id',
     'space': _spaceResource,
     'sender': {'name': sender, 'type': 'HUMAN', 'displayName': _label},
@@ -553,15 +620,26 @@ channels:
     required String reply,
     bool viaEvents = false,
     String? attachment,
+    bool mention = false,
   }) async {
     final received = provider.requests.length;
     final replyCount = replies.length;
     final content = text ?? 'request $id';
     if (viaEvents) {
-      expect(await event(id: id, sender: sender, thread: thread, text: content, attachment: attachment), isTrue);
+      expect(
+        await event(id: id, sender: sender, thread: thread, text: content, attachment: attachment, mention: mention),
+        isTrue,
+      );
     } else {
       expect(
-        (await post(id: id, sender: sender, thread: thread, text: content, attachment: attachment)).statusCode,
+        (await post(
+          id: id,
+          sender: sender,
+          thread: thread,
+          text: content,
+          attachment: attachment,
+          mention: mention,
+        )).statusCode,
         200,
       );
     }

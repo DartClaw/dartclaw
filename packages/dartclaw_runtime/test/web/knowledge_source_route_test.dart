@@ -221,9 +221,9 @@ void main() {
           }),
         ),
       );
-      Future<Map<String, String>> mint() async {
+      Future<Map<String, String>> mint({String? asOf}) async {
         final result = await research.callWithContext(
-          {'query': 'release'},
+          {'query': 'release', 'as_of': ?asOf},
           const McpCallerContext(
             authorityId: 'mcp-client:eng',
             sourceEvent: 'test',
@@ -273,18 +273,22 @@ void main() {
       expect(await sessions.getSession(origin.id), isNull);
       issueAt = DateTime.now();
       final corrected = await mint();
-      expect(corrected.keys, containsAll(['$monday', '$thursday']));
-      final history = await handler(get(oldFact));
-      expect(history.statusCode, 200);
-      expect(
-        await history.readAsString(),
-        allOf(contains('Monday'), contains('Invalidated'), isNot(contains('PRIVATE-THREAD'))),
-      );
+      final prior = await mint(asOf: '2026-01-02');
+      expect(corrected.keys, ['$thursday']);
+      expect(prior.keys, ['$monday']);
+      for (final token in [oldFact, prior['$monday']]) {
+        final history = await handler(get(token));
+        expect(history.statusCode, 200);
+        expect(
+          await history.readAsString(),
+          allOf(contains('Monday'), contains('Invalidated'), isNot(contains('PRIVATE-THREAD'))),
+        );
+      }
       final current = await handler(get(corrected['$thursday']));
       expect(current.statusCode, 200);
       expect(await current.readAsString(), allOf(contains('Thursday'), isNot(contains(origin.id))));
       final restarted = sourceHandler(gatewayToken: key);
-      for (final token in [oldFact, corrected['$thursday']]) {
+      for (final token in [oldFact, prior['$monday'], corrected['$thursday']]) {
         final revoked = await restarted(get(token));
         expect(revoked.statusCode, 404);
         expect(await revoked.readAsString(), refusal);

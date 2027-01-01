@@ -43,10 +43,12 @@
         </div>
       </div>
 
+      <tl:block tl:if="${hasServiceCards}">
       <h2 class="section-title">Services</h2>
       <div class="card-grid">
         <tl:block tl:utext="${cardsHtml}"><!-- service info cards --></tl:block>
       </div>
+      </tl:block>
 
       </div>
 

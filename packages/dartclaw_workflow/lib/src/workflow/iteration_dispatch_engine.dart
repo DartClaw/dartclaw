@@ -131,36 +131,19 @@ final class _IterationDispatchEngine {
 }
 
 /// Rehydrates [mapCtx] from a persisted [cursor].
-///
-/// Returns a [WorkflowLegacyIterationStateFailure] instead of restoring when a
-/// failed slot carries no discriminator this release recognises: such a slot
-/// may be a promotion conflict, and restoring it as an ordinary failure would
-/// silently make its dependents permanently undispatchable. Nothing is mutated
-/// on that path, so the persisted cursor still describes where the run stopped.
-WorkflowLegacyIterationStateFailure? restoreIterationProgress(
+void restoreIterationProgress(
   MapStepContext mapCtx,
   Set<String> completedIds,
   WorkflowExecutionCursor? cursor, {
-  required String stepId,
   required WorkflowExecutionCursorNodeType nodeType,
   required int collectionLength,
   bool markFailedAndCancelledItemsReady = true,
 }) {
-  if (cursor == null || cursor.nodeType != nodeType) return null;
+  if (cursor == null || cursor.nodeType != nodeType) return;
 
   final safeResultSlots = _sizedResultSlots(cursor.resultSlots, collectionLength);
   final failed = cursor.failedIndices.toSet();
   final cancelled = cursor.cancelledIndices.toSet();
-  final scan = _restoredFailedSlots(
-    cursor,
-    safeResultSlots,
-    failed: failed,
-    cancelled: cancelled,
-    collectionLength: collectionLength,
-  );
-  final legacyIndex = scan.legacyIndex;
-  if (legacyIndex != null) return _legacyIterationStateFailure(stepId, legacyIndex);
-  final restoredFailures = scan.failures;
 
   for (final index in cursor.completedIndices) {
     if (index < 0 || index >= collectionLength) continue;
@@ -169,8 +152,8 @@ WorkflowLegacyIterationStateFailure? restoreIterationProgress(
     final isCancelled = cancelled.contains(index);
     if (isCancelled) {
       mapCtx.recordCancelled(index, WorkflowIterationCancelled(_restoredIterationCancellationMessage(slotValue)));
-    } else if (_restoresAsFailure(index, failed: failed, cancelled: cancelled, collectionLength: collectionLength)) {
-      final restoredFailure = restoredFailures[index]!;
+    } else if (isFailed) {
+      final restoredFailure = _restoredIterationFailure(slotValue);
       if (restoredFailure is WorkflowPromotionConflictFailure) {
         continue;
       }
@@ -184,43 +167,7 @@ WorkflowLegacyIterationStateFailure? restoreIterationProgress(
       completedIds.add(itemId);
     }
   }
-  return null;
 }
-
-/// Rebuilds the typed failure of every failed slot the cursor carries.
-///
-/// A non-null `legacyIndex` names the first slot whose discriminator this
-/// release does not recognise; the caller fails the resume rather than
-/// restoring it, and nothing has been mutated by then.
-({Map<int, WorkflowFailure> failures, int? legacyIndex}) _restoredFailedSlots(
-  WorkflowExecutionCursor cursor,
-  List<dynamic> safeResultSlots, {
-  required Set<int> failed,
-  required Set<int> cancelled,
-  required int collectionLength,
-}) {
-  final failures = <int, WorkflowFailure>{};
-  for (final index in cursor.completedIndices) {
-    if (!_restoresAsFailure(index, failed: failed, cancelled: cancelled, collectionLength: collectionLength)) continue;
-    final restored = _restoredIterationFailure(safeResultSlots[index]);
-    if (restored == null) return (failures: failures, legacyIndex: index);
-    failures[index] = restored;
-  }
-  return (failures: failures, legacyIndex: null);
-}
-
-/// The one index filter the pre-scan and the restore loop share.
-///
-/// Cancellation wins over failure, as it does everywhere else in the engine.
-/// Written once because the restore loop consumes the pre-scan's map under a
-/// non-null assertion: two filters that drifted apart would crash mid-restore,
-/// after earlier indices had already been recorded.
-bool _restoresAsFailure(
-  int index, {
-  required Set<int> failed,
-  required Set<int> cancelled,
-  required int collectionLength,
-}) => index >= 0 && index < collectionLength && failed.contains(index) && !cancelled.contains(index);
 
 List<dynamic> _sizedResultSlots(List<dynamic> resultSlots, int collectionLength) {
   final sized = resultSlots.isEmpty ? List<dynamic>.filled(collectionLength, null) : List<dynamic>.from(resultSlots);
@@ -232,18 +179,11 @@ List<dynamic> _sizedResultSlots(List<dynamic> resultSlots, int collectionLength)
   return sized;
 }
 
-WorkflowLegacyIterationStateFailure _legacyIterationStateFailure(String stepId, int index) =>
-    WorkflowLegacyIterationStateFailure(
-      "Foreach step '$stepId' cannot resume: iteration $index was recorded by a release with a different "
-      'workflow failure vocabulary, so its promotion-conflict recovery path cannot be reconstructed. '
-      'Start a fresh run.',
-    );
-
-WorkflowFailure? _restoredIterationFailure(dynamic slotValue) {
-  if (slotValue is! Map) return null;
-  final message = slotValue['message'];
+WorkflowFailure _restoredIterationFailure(dynamic slotValue) {
+  final slot = slotValue is Map ? slotValue : const <String, dynamic>{};
+  final message = slot['message'];
   return workflowFailureFromPersisted(
-    slotValue[MapStepContext.kindKey],
+    slot[MapStepContext.kindKey],
     message is String ? message : 'Failed before restart',
   );
 }
@@ -271,7 +211,6 @@ final class _SerializeRemainingState {
     required this.phase,
     required this.iterIndex,
     required this.failedAttemptNumber,
-    required this.eventEmitted,
     this.settleDeadlineIso,
   });
 
@@ -281,7 +220,6 @@ final class _SerializeRemainingState {
   final _SerializeRemainingPhase phase;
   final int iterIndex;
   final int failedAttemptNumber;
-  final bool eventEmitted;
   final String? settleDeadlineIso;
 
   static _SerializeRemainingState? read(WorkflowContext context, {String? stepId}) {
@@ -292,33 +230,24 @@ final class _SerializeRemainingState {
       final phase = _SerializeRemainingPhase.parse(raw['phase']);
       final iterIndex = raw['iterIndex'];
       final failedAttemptNumber = raw['failedAttemptNumber'];
-      final eventEmitted = raw['eventEmitted'];
       if (phase == null || iterIndex is! int || failedAttemptNumber is! int) return null;
       return _SerializeRemainingState(
         stepId: rawStepId,
         phase: phase,
         iterIndex: iterIndex,
         failedAttemptNumber: failedAttemptNumber,
-        eventEmitted: eventEmitted == true,
         settleDeadlineIso: raw['settleDeadlineIso'] is String ? raw['settleDeadlineIso'] as String : null,
       );
     }
     return null;
   }
 
-  _SerializeRemainingState copyWith({
-    _SerializeRemainingPhase? phase,
-    int? iterIndex,
-    int? failedAttemptNumber,
-    bool? eventEmitted,
-    String? settleDeadlineIso,
-  }) => _SerializeRemainingState(
+  _SerializeRemainingState drained() => _SerializeRemainingState(
     stepId: stepId,
-    phase: phase ?? this.phase,
-    iterIndex: iterIndex ?? this.iterIndex,
-    failedAttemptNumber: failedAttemptNumber ?? this.failedAttemptNumber,
-    eventEmitted: eventEmitted ?? this.eventEmitted,
-    settleDeadlineIso: settleDeadlineIso ?? this.settleDeadlineIso,
+    phase: _SerializeRemainingPhase.drained,
+    iterIndex: iterIndex,
+    failedAttemptNumber: failedAttemptNumber,
+    settleDeadlineIso: settleDeadlineIso,
   );
 
   void writeTo(WorkflowContext context) {
@@ -327,7 +256,6 @@ final class _SerializeRemainingState {
       'phase': phase.name,
       'iterIndex': iterIndex,
       'failedAttemptNumber': failedAttemptNumber,
-      'eventEmitted': eventEmitted,
       if (settleDeadlineIso != null) 'settleDeadlineIso': settleDeadlineIso,
     };
   }

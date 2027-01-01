@@ -1,7 +1,7 @@
 part of 'dartclaw_event.dart';
 
 /// Fired when authentication fails on a gateway, login, or webhook surface.
-// NOT_ALERTABLE: auth telemetry — tracked in audit logs and metrics
+// NOT_ALERTABLE: recorded in the guard audit log
 final class FailedAuthEvent extends DartclawEvent {
   /// Surface that emitted the authentication failure.
   final String source;

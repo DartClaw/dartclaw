@@ -56,8 +56,20 @@ enum ConfigFieldType {
 /// Sealed so a consumer that renders or validates an entry can switch
 /// exhaustively instead of matching on the owning field's path.
 sealed class ConfigEntryShape {
+  /// Whether an entry may carry keys the shape does not declare.
+  ///
+  /// Open only where the owning parser keeps every key it does not name.
+  final bool isOpen;
+
   /// Creates a [ConfigEntryShape] value.
-  const new();
+  const new({this.isOpen = false});
+
+  /// The keys of [entry] this shape neither declares nor leaves open, as paths
+  /// relative to the entry in document order.
+  ///
+  /// Both the load sweep and `ConfigValidator` refuse an entry key on this
+  /// answer alone.
+  Iterable<String> undeclaredKeys(Object? entry) => const [];
 }
 
 /// One entry is a map of named fields, keyed by their dotted path relative to
@@ -70,7 +82,30 @@ final class ObjectEntry extends ConfigEntryShape {
   final List<String> requiredFields;
 
   /// Creates an [ObjectEntry] value.
-  const new({required this.fields, this.requiredFields = const []});
+  const new({required this.fields, this.requiredFields = const [], super.isOpen});
+
+  @override
+  Iterable<String> undeclaredKeys(Object? entry) => entry is Map ? _undeclaredBelow(entry, '') : const [];
+
+  Iterable<String> _undeclaredBelow(Map<Object?, Object?> map, String parent) sync* {
+    for (final MapEntry(:key, :value) in map.entries) {
+      final path = parent.isEmpty ? '$key' : '$parent.$key';
+      final isSection = fields.keys.any((field) => field.startsWith('$path.'));
+      final field = fields[path];
+      if (field == null && !isSection) {
+        if (!isOpen) yield path;
+      } else if (isSection && value is Map) {
+        yield* _undeclaredBelow(value, path);
+      } else if (field?.entry case final nested?) {
+        final nestedEntries = value is List
+            ? [for (final (index, element) in value.indexed) ('$path[$index]', element)]
+            : [(path, value)];
+        for (final (nestedPath, nestedEntry) in nestedEntries) {
+          yield* nested.undeclaredKeys(nestedEntry).map((undeclared) => '$nestedPath.$undeclared');
+        }
+      }
+    }
+  }
 }
 
 /// One entry is a single value rather than a map — e.g. `alerts.routes`, whose
@@ -92,7 +127,9 @@ final class OpaqueEntry extends ConfigEntryShape {
   final String reason;
 
   /// Creates an [OpaqueEntry] value.
-  const new({required this.reason}) : assert(reason != '', 'An opaque entry must state its reason');
+  const new({required this.reason})
+    : assert(reason != '', 'An opaque entry must state its reason'),
+      super(isOpen: true);
 }
 
 /// Metadata describing one field *inside* an entry shape.
@@ -181,6 +218,9 @@ enum LegacyKeyMatch {
 /// tell the operator.
 class ToleratedLegacyKey {
   /// Dot-separated YAML path this row tolerates.
+  ///
+  /// `*` stands for any entry of an entry-shaped field, so
+  /// `agent.agents.*.max_concurrent` covers the key in every agent.
   final String path;
 
   /// How far the tolerance reaches.
@@ -251,6 +291,10 @@ class FieldMeta {
   /// [yamlPath].
   final ConfigEntryShape? entry;
 
+  /// For [ConfigFieldType.objectMap]: whether the entry keys are provider IDs,
+  /// which the loader compares through `ProviderIdentity.normalize`.
+  final bool providerKeyed;
+
   /// Creates a [FieldMeta] value.
   const new({
     required this.yamlPath,
@@ -264,7 +308,9 @@ class FieldMeta {
     this.max,
     this.allowedValues,
     this.entry,
+    this.providerKeyed = false,
   }) : assert(description != '', 'Every field must carry a description'),
+       assert(!providerKeyed || type == ConfigFieldType.objectMap, 'Only an objectMap field has entry keys'),
        assert(alsoAccepts != type, 'An alternative type must differ from the declared one'),
        assert(
          entry == null || (min == null && max == null && allowedValues == null),
@@ -300,6 +346,8 @@ abstract final class ConfigMeta {
   /// YAML paths the loader still accepts for a migration advisory but never
   /// exposes as fields, keyed by path.
   ///
+  /// A `*` row covers one key inside every entry of the field before it.
+  ///
   /// These are deliberately *not* [fields] entries: they are unsettable and
   /// must not be schema-emitted. The load sweep that rejects an undescribed key
   /// consults this set too, so a config DartClaw once shipped keeps booting.
@@ -310,6 +358,11 @@ abstract final class ConfigMeta {
   /// and a companion gate pins every row to a CHANGELOG deprecation entry, so
   /// a deferred break stays announced rather than becoming permanent silence.
   static const Map<String, ToleratedLegacyKey> toleratedLegacyKeys = {
+    'sessions.maintenance.max_disk_mb': ToleratedLegacyKey(
+      path: 'sessions.maintenance.max_disk_mb',
+      match: LegacyKeyMatch.exact,
+      replacement: 'Remove sessions.maintenance.max_disk_mb. Archive size never authorizes deletion.',
+    ),
     'database.backend': ToleratedLegacyKey(
       path: 'database.backend',
       match: LegacyKeyMatch.exact,
@@ -320,6 +373,18 @@ abstract final class ConfigMeta {
       path: 'search.qmd',
       match: LegacyKeyMatch.subtree,
       replacement: 'Remove search.qmd; search supports lexical and explicit hybrid modes.',
+    ),
+    'search.default_depth': ToleratedLegacyKey(
+      path: 'search.default_depth',
+      match: LegacyKeyMatch.exact,
+      replacement: 'Ignoring search.default_depth, which never changed a search.',
+    ),
+    'usage': ToleratedLegacyKey(
+      path: 'usage',
+      match: LegacyKeyMatch.subtree,
+      replacement:
+          'Ignoring removed usage config; the usage log file is gone. Set a daily token limit with '
+          'governance.budget.daily_tokens.',
     ),
     'channels.whatsapp.task_trigger': ToleratedLegacyKey(
       path: 'channels.whatsapp.task_trigger',
@@ -335,6 +400,27 @@ abstract final class ConfigMeta {
       path: 'channels.google_chat.task_trigger',
       match: LegacyKeyMatch.subtree,
       replacement: 'Removed channels.google_chat.task_trigger block; create tasks with task_create.',
+    ),
+    'channels.google_chat.max_chunk_size': ToleratedLegacyKey(
+      path: 'channels.google_chat.max_chunk_size',
+      match: LegacyKeyMatch.exact,
+      replacement: 'Ignoring channels.google_chat.max_chunk_size; Google Chat replies always split at 4000 characters.',
+    ),
+    'channels.google_chat.mention_patterns': ToleratedLegacyKey(
+      path: 'channels.google_chat.mention_patterns',
+      match: LegacyKeyMatch.subtree,
+      replacement:
+          'Ignoring channels.google_chat.mention_patterns; Google Chat itself marks a message that names the bot.',
+    ),
+    'channels.google_chat.response_prefix': ToleratedLegacyKey(
+      path: 'channels.google_chat.response_prefix',
+      match: LegacyKeyMatch.exact,
+      replacement: 'Ignoring channels.google_chat.response_prefix; Google Chat replies carry no prefix.',
+    ),
+    'channels.signal.response_prefix': ToleratedLegacyKey(
+      path: 'channels.signal.response_prefix',
+      match: LegacyKeyMatch.exact,
+      replacement: 'Ignoring channels.signal.response_prefix; Signal replies carry no prefix.',
     ),
     'andthen': ToleratedLegacyKey(
       path: 'andthen',
@@ -429,6 +515,13 @@ abstract final class ConfigMeta {
       replacement: 'Removed regex injection guard; the guards.content classifier is the only injection judge.',
       announcedBySweep: false,
     ),
+    'security.bash_step.extra_strip_patterns': ToleratedLegacyKey(
+      path: 'security.bash_step.extra_strip_patterns',
+      match: LegacyKeyMatch.exact,
+      replacement:
+          'Ignoring removed security.bash_step.extra_strip_patterns; it never filtered bash-step output. A bash step '
+          'sees only the environment variables security.bash_step.env_allowlist admits.',
+    ),
     'canvas': ToleratedLegacyKey(
       path: 'canvas',
       match: LegacyKeyMatch.subtree,
@@ -437,9 +530,96 @@ abstract final class ConfigMeta {
     'crowd_coding': ToleratedLegacyKey(
       path: 'crowd_coding',
       match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring top-level crowd_coding config; set its policy under governance.crowd_coding.',
+    ),
+    'features.thread_binding': ToleratedLegacyKey(
+      path: 'features.thread_binding',
+      match: LegacyKeyMatch.subtree,
       replacement:
-          'Ignoring top-level crowd_coding config; enable features.thread_binding and set its policy under '
-          'governance.crowd_coding.',
+          'Ignoring features.thread_binding; a chat thread no longer binds to a task. Task notices still reach the '
+          'conversation the task came from.',
+    ),
+    'agent.agents.*.max_spawn_depth': ToleratedLegacyKey(
+      path: 'agent.agents.*.max_spawn_depth',
+      match: LegacyKeyMatch.subtree,
+      replacement:
+          'Removed agent.agents.<id>.max_spawn_depth; shared worker capacity bounds nested logical-agent execution.',
+      announcedBySweep: false,
+    ),
+    'agent.agents.*.max_children_per_agent': ToleratedLegacyKey(
+      path: 'agent.agents.*.max_children_per_agent',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Removed agent.agents.<id>.max_children_per_agent; shared worker capacity bounds nested logical-agent execution.',
+      announcedBySweep: false,
+    ),
+    'agent.agents.*.max_concurrent': ToleratedLegacyKey(
+      path: 'agent.agents.*.max_concurrent',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Removed agent.agents.<id>.max_concurrent; configure worker capacity with providers.<id>.pool_size.',
+      announcedBySweep: false,
+    ),
+    'agent.agents.*.session_store_path': ToleratedLegacyKey(
+      path: 'agent.agents.*.session_store_path',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Removed agent.agents.<id>.session_store_path; logical-agent session storage is host-owned.',
+      announcedBySweep: false,
+    ),
+    'agent.agents.*.workspace': ToleratedLegacyKey(
+      path: 'agent.agents.*.workspace',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Removed agent.agents.<id>.workspace; the agent stays unavailable until the key is deleted.',
+      announcedBySweep: false,
+    ),
+    'projects.*.clone.depth': ToleratedLegacyKey(
+      path: 'projects.*.clone.depth',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring projects.<id>.clone.depth, which was never read; clone.strategy sets the clone depth.',
+    ),
+    'projects.*.remoteUrl': ToleratedLegacyKey(
+      path: 'projects.*.remoteUrl',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring projects.<id>.remoteUrl, which was never read; set projects.<id>.remote.',
+    ),
+    'scheduling.jobs.*.schedule.every': ToleratedLegacyKey(
+      path: 'scheduling.jobs.*.schedule.every',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring schedule.every in scheduling.jobs, which was never read; use type: interval with minutes.',
+    ),
+    'harness.acp.agents.*.topology': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.topology',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.topology; DartClaw guards do not confine an ACP agent. Set runs_unguarded_on_host: true to accept that.',
+    ),
+    'harness.acp.agents.*.verification': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.verification',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.verification; DartClaw guards do not confine an ACP agent. Set runs_unguarded_on_host: true to accept that.',
+    ),
+    'harness.acp.agents.*.requires_guard_mediation': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.requires_guard_mediation',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.requires_guard_mediation; DartClaw guards do not confine an ACP agent. Set runs_unguarded_on_host: true to accept that.',
+    ),
+    'harness.acp.agents.*.model_provider': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.model_provider',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.model_provider, which selected no model; set the model in the agent\'s own configuration.',
+    ),
+    'harness.acp.agents.*.required_builtins': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.required_builtins',
+      match: LegacyKeyMatch.subtree,
+      replacement:
+          'Ignoring harness.acp.agents.<id>.required_builtins, which loaded nothing; pass the builtins in args.',
+    ),
+    'harness.acp.agents.*.container_isolation_required': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.container_isolation_required',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.container_isolation_required; an ACP agent cannot run in a container. Set runs_unguarded_on_host: true to accept that.',
+    ),
+    'harness.acp.agents.*.container_profile': ToleratedLegacyKey(
+      path: 'harness.acp.agents.*.container_profile',
+      match: LegacyKeyMatch.subtree,
+      replacement: 'Ignoring harness.acp.agents.<id>.container_profile; an ACP agent cannot run in a container. Set runs_unguarded_on_host: true to accept that.',
     ),
   };
 

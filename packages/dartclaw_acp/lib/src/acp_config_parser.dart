@@ -2,8 +2,6 @@ import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 
 import 'acp_config.dart';
 
-const _acpRelayProviderSelectors = {'claude-acp', 'codex-acp'};
-
 /// Parsed ACP registrations, cached per [DartclawConfig] instance.
 ///
 /// The section is parsed once per config and every parse warning is appended to
@@ -64,28 +62,12 @@ AcpConfig _parseAcpConfig(Map<String, dynamic>? acpMap, CredentialsConfig creden
     }
 
     final args = readStringList('args', map, warns, defaultValue: const <String>[]) ?? const <String>[];
-    final requiredBuiltins =
-        readStringList('required_builtins', map, warns, defaultValue: const <String>[]) ?? const <String>[];
-    final topology = _parseAcpTopology(agentId, readString('topology', map, warns), warns);
-    final containerProfile = _parseAcpContainerProfile(agentId, readString('container_profile', map, warns), warns);
-    final config = AcpAgentConfig(
+    agents[agentId] = AcpAgentConfig(
       binary: binary,
       args: List<String>.unmodifiable(args),
-      topology: topology,
-      modelProvider: readString('model_provider', map, warns),
-      verification: readString('verification', map, warns),
-      requiresGuardMediation: readBool('requires_guard_mediation', map, warns, defaultValue: false) ?? false,
-      requiredBuiltins: List<String>.unmodifiable(requiredBuiltins),
-      containerIsolationRequired: readBool('container_isolation_required', map, warns, defaultValue: false) ?? false,
-      containerProfile: containerProfile,
+      runsUnguardedOnHost: readBool('runs_unguarded_on_host', map, warns) ?? false,
       credential: _parseAcpCredentialReference(agentId, readString('credential', map, warns), credentials, warns),
     );
-    final errors = _validateAcpAgentConfig(agentId, config);
-    if (errors.isNotEmpty) {
-      warns.addAll(errors);
-      continue;
-    }
-    agents[agentId] = config;
   }
 
   return AcpConfig(agents: agents);
@@ -119,72 +101,4 @@ String? _parseAcpCredentialReference(String agentId, String? raw, CredentialsCon
   if (problem == null) return name;
   warns.add('$path.$agentId.credential "$name" $problem — presenting no credential');
   return null;
-}
-
-AcpAgentTopology _parseAcpTopology(String agentId, String? raw, List<String> warns) {
-  final normalized = raw?.trim().toLowerCase();
-  return switch (normalized) {
-    null || '' => AcpAgentTopology.unverified,
-    'direct' => AcpAgentTopology.direct,
-    'relay' => AcpAgentTopology.relay,
-    'unverified' => AcpAgentTopology.unverified,
-    _ => () {
-      warns.add('Invalid harness.acp.agents.$agentId.topology: "$raw" — using unverified');
-      return AcpAgentTopology.unverified;
-    }(),
-  };
-}
-
-AcpContainerProfile? _parseAcpContainerProfile(String agentId, String? raw, List<String> warns) {
-  final normalized = raw?.trim().toLowerCase();
-  return switch (normalized) {
-    null || '' => null,
-    'restricted' => AcpContainerProfile.restricted,
-    'workspace' => AcpContainerProfile.workspace,
-    _ => () {
-      warns.add('Invalid harness.acp.agents.$agentId.container_profile: "$raw" — skipping profile');
-      return null;
-    }(),
-  };
-}
-
-List<String> _validateAcpAgentConfig(String agentId, AcpAgentConfig config) {
-  final errors = <String>[];
-  final isGuarded = config.requiresGuardMediation;
-  final isDirect = config.topology == AcpAgentTopology.direct;
-  final modelProvider = config.modelProvider?.trim().toLowerCase();
-
-  if (isGuarded) {
-    if (!isDirect) {
-      errors.add('Invalid harness.acp.agents.$agentId: requires_guard_mediation requires topology "direct"');
-    }
-    if (config.verification == null || config.verification!.trim().isEmpty) {
-      errors.add('Invalid harness.acp.agents.$agentId: requires_guard_mediation requires verification');
-    }
-    if (modelProvider == null || modelProvider.isEmpty) {
-      errors.add('Invalid harness.acp.agents.$agentId: requires_guard_mediation requires model_provider');
-    } else if (_acpRelayProviderSelectors.contains(modelProvider)) {
-      errors.add('Invalid harness.acp.agents.$agentId.model_provider: "$modelProvider" is an ACP relay selector');
-    }
-    final builtins = {
-      ...config.requiredBuiltins.map((value) => value.toLowerCase()),
-      ...config.args.map((value) => value.toLowerCase()),
-    };
-    if (agentId.toLowerCase() == 'goose' && !builtins.contains('developer')) {
-      errors.add('Invalid harness.acp.agents.$agentId: guarded Goose requires developer builtin');
-    }
-  } else if (!isDirect) {
-    if (!config.containerIsolationRequired) {
-      errors.add(
-        'Invalid harness.acp.agents.$agentId: relay/unverified ACP agents require container_isolation_required: true',
-      );
-    }
-    if (config.containerProfile == null) {
-      errors.add(
-        'Invalid harness.acp.agents.$agentId: relay/unverified ACP agents require container_profile restricted or workspace',
-      );
-    }
-  }
-
-  return errors;
 }

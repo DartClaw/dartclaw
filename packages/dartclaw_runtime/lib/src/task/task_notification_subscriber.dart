@@ -24,7 +24,7 @@ class TaskNotificationSubscriber {
   final String? _baseUrl;
   StreamSubscription<TaskStatusChangedEvent>? _subscription;
 
-  /// Posts to the current original conversation. Bindings supply context independently.
+  /// Posts to the current original conversation.
   new({
     required TaskService tasks,
     required ChannelManager channelManager,
@@ -34,7 +34,11 @@ class TaskNotificationSubscriber {
   }) : _baseUrl = baseUrl,
        _tasks = tasks,
        _channelManager = channelManager,
-       _delivery = ChannelNotificationDelivery(authority: authority, sourceLinks: sourceLinks);
+       _delivery = ChannelNotificationDelivery(
+         claims: channelManager.queue.claims,
+         authority: authority,
+         sourceLinks: sourceLinks,
+       );
 
   void subscribe(EventBus eventBus) {
     _subscription ??= eventBus.on<TaskStatusChangedEvent>().listen((event) {

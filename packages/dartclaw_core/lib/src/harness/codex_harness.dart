@@ -639,6 +639,7 @@ class CodexHarness extends BaseHarness
 
     _log.info('Codex process spawned (pid: ${process.pid}, cwd: $workingDirectory)');
     attachProcess(process, dropEmptyStdoutLines: true);
+    if (isStopping) throw StateError('CodexHarness stopped during startup');
   }
 
   Future<void> _restartAfterCrash() async {
@@ -682,7 +683,12 @@ class CodexHarness extends BaseHarness
   }
 
   Future<void> _initialize() async {
-    await _setupCall((id) => adapter.buildInitializeRequest(id: id));
+    await _setupCall(
+      (id) => adapter.buildInitializeRequest(
+        id: id,
+        params: CodexSettings.initializeCapabilities(_stringProviderOption('approval')),
+      ),
+    );
     _writeLine(adapter.buildInitializedNotification());
   }
 
@@ -750,7 +756,8 @@ class CodexHarness extends BaseHarness
       final sandbox = _effectiveSandbox;
       if (sandbox != null) params['sandbox'] = sandbox;
       final approval = _stringProviderOption('approval');
-      if (approval != null) params['approvalPolicy'] = approval;
+      // Let Codex reject unknown values instead of applying its default.
+      if (approval != null) params['approvalPolicy'] = CodexSettings.translateApproval(approval) ?? approval;
       return adapter.buildThreadStartRequest(id: id, params: params);
     }, inTurn: true);
     // Codex v0.118.0 may wrap the result in a ClientResponse envelope.

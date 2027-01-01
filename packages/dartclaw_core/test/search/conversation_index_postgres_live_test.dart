@@ -10,7 +10,6 @@ import '../storage/postgres_live_support.dart';
 void main() {
   test('conversation descriptor applies language and tenant isolation', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final swedish = PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: 'swedish');
       final english = PostgresFtsIndex(backend, table: PostgresFtsTable.conversationChunks, language: 'english');
       SearchDocument message(String text) => SearchDocument(

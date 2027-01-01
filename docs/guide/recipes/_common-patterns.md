@@ -157,7 +157,6 @@ sessions:
     mode: enforce              # 'warn' logs but does not delete; 'enforce' prunes
     prune_after_days: 90       # archive sessions older than this
     max_sessions: 500          # cap total session count
-    max_disk_mb: 0             # 0 = disabled; set a limit for disk-constrained environments
     cron_retention_hours: 24   # keep cron job sessions for this long before pruning
     schedule: "0 3 * * *"      # when to run maintenance
 ```
@@ -176,9 +175,7 @@ Users ask for background work in ordinary language. The agent calls `task_create
 project, then reports the full task ID returned by the runtime. Requests to inspect or decide completed work cause the
 agent to call `task_list`, `review_list`, or `task_review`.
 
-Thread binding remains deterministic where a channel supplies a thread identity. `/bind <full-task-id>` and `/unbind`
-operate without a model turn; the agent can instead call `task_bind` with explicit channel and thread identifiers or
-`task_unbind` with the full task ID. See [Tasks](../tasks.md#agent-tool-surface) for tool schemas and [Using DartClaw in
+See [Tasks](../tasks.md#agent-tool-surface) for tool schemas and [Using DartClaw in
 a Group](08-crowd-coding.md) for a complete shared-room setup.
 
 ## Heartbeat vs Cron Jobs

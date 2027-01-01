@@ -5,6 +5,7 @@ import 'package:dartclaw_workflow/dartclaw_workflow.dart'
         TaskStatusChangedEvent,
         WorkflowContext,
         WorkflowLoop,
+        WorkflowStepCompletedEvent,
         WorkflowRunStatusChangedEvent,
         WorkflowStep,
         WorkflowTaskType;
@@ -19,6 +20,50 @@ void main() {
     await h.setUp();
   });
   tearDown(h.tearDown);
+
+  Future<FaultOnceSessionKvService> useFaultingKv() async {
+    final oldKv = h.kvService;
+    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
+    h.kvService = faultingKv;
+    h.executor = h.makeExecutor();
+    await oldKv.dispose();
+    return faultingKv;
+  }
+
+  for (final scope in ['foreach', 'parallel']) {
+    test('an incompatible $scope checkpoint cannot replay settled work as a single step', () async {
+      final kv = await useFaultingKv();
+      final definition = h.makeDefinition(maxTokens: 100);
+      final run = await h.insertRun(definition);
+      var dispatches = 0;
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+        e,
+      ) async {
+        dispatches++;
+        await h.completeTaskWithOutcome(e.taskId, outcome: 'succeeded', tokenCount: 7);
+        kv.failNextSessionRead = true;
+      });
+      addTearDown(sub.cancel);
+      await h.executor.execute(run, definition, WorkflowContext());
+      final stopped = (await h.repository.getById(run.id))!;
+      expect(stopped.contextJson['_accounting.pendingTaskId'], isA<String>());
+      final retry = stopped.copyWith(
+        status: WorkflowRunStatus.running,
+        currentStepIndex: 0,
+        contextJson: {
+          ...stopped.contextJson,
+          '_accounting.pendingScope': scope,
+          '_accounting.pendingTaskSucceeded': true,
+        },
+      );
+      await h.repository.update(retry);
+      await h.executor.execute(retry, definition, WorkflowContext.fromJson(retry.contextJson));
+      final result = (await h.repository.getById(run.id))!;
+      expect(dispatches, 1);
+      expect(result.errorMessage, contains('incompatible $scope checkpoint'));
+      expect(result.contextJson['_accounting.pendingTaskId'], stopped.contextJson['_accounting.pendingTaskId']);
+    });
+  }
 
   test('loop accounting recovery retains the cursor gap and blocks another capped iteration', () async {
     final definition = h.makeDefinition(
@@ -48,6 +93,70 @@ void main() {
     expect(finalRun?.tokenUsageComplete, isFalse);
     expect(finalRun?.status, WorkflowRunStatus.failed);
   });
+
+  for (final scope in ['single', 'loop', 'parallel', 'foreach', 'nested']) {
+    test('an uncapped $scope failure keeps known spend when the ledger read fails', () async {
+      final kv = await useFaultingKv();
+      final definition = h.makeDefinition(
+        steps: [
+          if (scope == 'foreach' || scope == 'nested')
+            WorkflowStep(
+              id: 'pair',
+              name: 'Pair',
+              taskType: WorkflowTaskType.foreach,
+              mapOver: 'items',
+              foreachSteps: [scope == 'nested' ? 'repeat' : 'work'],
+            ),
+          if (scope == 'nested') const WorkflowStep(id: 'repeat', name: 'Repeat', taskType: WorkflowTaskType.loop),
+          WorkflowStep(id: 'work', name: 'Work', prompts: ['work'], parallel: scope == 'parallel'),
+          if (scope == 'parallel') const WorkflowStep(id: 'other', name: 'Other', prompts: ['other'], parallel: true),
+        ],
+        loops: [
+          if (scope == 'loop' || scope == 'nested')
+            const WorkflowLoop(id: 'repeat', steps: ['work'], maxIterations: 2, exitGate: 'loop.repeat.iteration == 1'),
+        ],
+      );
+      final run = await h.insertRun(definition);
+      var retrying = false;
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+        e,
+      ) async {
+        await Future<void>.delayed(Duration.zero);
+        final work = !retrying && await h.stepIdForTask(e.taskId) == 'work';
+        await h.completeTaskWithOutcome(
+          e.taskId,
+          outcome: work ? 'failed' : 'succeeded',
+          tokenCount: work
+              ? 7
+              : retrying
+              ? 3
+              : 0,
+        );
+        if (work) kv.failForSessionId = (await h.taskService.get(e.taskId))!.sessionId;
+      });
+      addTearDown(sub.cancel);
+      await h.executor.execute(run, definition, h.itemsContext(['one']));
+      final failed = (await h.repository.getById(run.id))!;
+      expect(failed.status, WorkflowRunStatus.failed);
+      expect(failed.tokenUsageComplete, isFalse);
+      expect(failed.totalTokens, 7);
+      if (scope == 'foreach' || scope == 'nested') {
+        retrying = true;
+        final retry = failed.copyWith(status: WorkflowRunStatus.running);
+        await h.repository.update(retry);
+        await h.executor.execute(
+          retry,
+          definition,
+          WorkflowContext.fromJson(retry.contextJson),
+          startCursor: retry.executionCursor,
+        );
+        final completed = (await h.repository.getById(run.id))!;
+        expect(completed.status, WorkflowRunStatus.completed, reason: completed.errorMessage);
+        expect(completed.totalTokens, 10);
+        expect(completed.tokenUsageComplete, isFalse);
+      }
+    });
+  }
 
   test('uncapped loop cancellation retains unavailable settled usage', () async {
     final definition = h.makeDefinition(
@@ -172,11 +281,7 @@ void main() {
   });
 
   test('loop accounting recovery rechecks a settled task after a transient read fault', () async {
-    final oldKv = h.kvService;
-    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
-    h.kvService = faultingKv;
-    h.executor = h.makeExecutor();
-    await oldKv.dispose();
+    final faultingKv = await useFaultingKv();
     final definition = h.makeDefinition(
       maxTokens: 100,
       steps: const [
@@ -215,11 +320,7 @@ void main() {
   });
 
   test('parallel accounting recovery rechecks one member and counts its settled sibling once', () async {
-    final oldKv = h.kvService;
-    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
-    h.kvService = faultingKv;
-    h.executor = h.makeExecutor();
-    await oldKv.dispose();
+    final faultingKv = await useFaultingKv();
     final definition = h.makeDefinition(
       maxTokens: 100,
       steps: const [
@@ -264,11 +365,7 @@ void main() {
   });
 
   test('resume mid-group reconciles a settled member’s usage before dispatching its sibling', () async {
-    final oldKv = h.kvService;
-    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
-    h.kvService = faultingKv;
-    h.executor = h.makeExecutor();
-    await oldKv.dispose();
+    final faultingKv = await useFaultingKv();
     final definition = h.makeDefinition(
       maxTokens: 100,
       steps: const [
@@ -327,12 +424,8 @@ void main() {
     expect(completed.tokenUsageComplete, isTrue);
   });
 
-  test('foreach accounting recovery rechecks a settled child without replaying it', () async {
-    final oldKv = h.kvService;
-    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
-    h.kvService = faultingKv;
-    h.executor = h.makeExecutor();
-    await oldKv.dispose();
+  test('a nested sibling checkpoints its settled body step when another item loses usage', () async {
+    final faultingKv = await useFaultingKv();
     final definition = h.makeDefinition(
       maxTokens: 100,
       steps: const [
@@ -341,46 +434,259 @@ void main() {
           name: 'Map Step',
           taskType: WorkflowTaskType.foreach,
           mapOver: 'items',
-          foreachSteps: ['process'],
+          foreachSteps: ['repeat'],
+          maxParallel: 2,
         ),
-        WorkflowStep(id: 'process', name: 'Process', prompts: ['process']),
+        WorkflowStep(id: 'repeat', name: 'Repeat', taskType: WorkflowTaskType.loop),
+        WorkflowStep(id: 'start', name: 'Start', prompts: ['start']),
+        WorkflowStep(id: 'finish', name: 'Finish', prompts: ['finish']),
+      ],
+      loops: const [
+        WorkflowLoop(
+          id: 'repeat',
+          steps: ['start', 'finish'],
+          maxIterations: 2,
+          exitGate: 'loop.repeat.iteration == 1',
+        ),
       ],
     );
     final run = await h.insertRun(definition);
-    var dispatchCount = 0;
-    final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
-      e,
-    ) async {
-      await Future<void>.delayed(Duration.zero);
-      dispatchCount++;
-      await h.completeTaskWithOutcome(e.taskId, outcome: 'succeeded', tokenCount: 9);
-      if (dispatchCount == 1) faultingKv.failNextSessionRead = true;
-    });
-    addTearDown(sub.cancel);
-
-    final context = h.itemsContext(['one']);
-    await h.executor.execute(run, definition, context);
+    final queued = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued);
+    final initial = queued.take(2).toList();
+    final executing = h.executor.execute(run, definition, h.itemsContext(['one', 'two']));
+    final pair = await initial;
+    final interrupted = h.eventBus.on<WorkflowStepCompletedEvent>().firstWhere((e) => e.taskId == pair.first.taskId);
+    await h.completeTaskWithOutcome(pair.first.taskId, finalStatus: TaskStatus.cancelled, tokenCount: 7);
+    faultingKv.failNextSessionRead = true;
+    await interrupted;
+    await h.completeTaskWithOutcome(pair.last.taskId, outcome: 'succeeded', tokenCount: 5);
+    await executing;
     final stopped = (await h.repository.getById(run.id))!;
     expect(stopped.status, WorkflowRunStatus.failed);
-    expect(dispatchCount, 1);
-    expect(stopped.totalTokens, 0);
-    expect(stopped.contextJson['_accounting.foreachCommittedTokens'], 0);
-
+    expect(stopped.executionCursor?.completedIndices, isEmpty);
+    expect(stopped.totalTokens, 5);
     final retry = stopped.copyWith(status: WorkflowRunStatus.running);
     await h.repository.update(retry);
-    await h.executor.execute(retry, definition, WorkflowContext.fromJson(retry.contextJson));
+    final replayed = <String?>[];
+    final sub = queued.listen((event) async {
+      replayed.add(await h.stepIdForTask(event.taskId));
+      await h.completeTaskWithOutcome(event.taskId, outcome: 'succeeded', tokenCount: 3);
+    });
+    addTearDown(sub.cancel);
+    await h.executor.execute(
+      retry,
+      definition,
+      WorkflowContext.fromJson(retry.contextJson),
+      startCursor: retry.executionCursor,
+    );
     final completed = (await h.repository.getById(run.id))!;
-    expect(dispatchCount, 1, reason: 'the settled child cannot be dispatched twice');
-    expect(completed.totalTokens, 9);
-    expect(completed.tokenUsageComplete, isTrue);
+    expect(replayed, unorderedEquals(['start', 'finish', 'finish']));
+    expect(completed.status, WorkflowRunStatus.completed, reason: completed.errorMessage);
+    expect(completed.totalTokens, 21);
   });
 
+  for (final cap in [10, 11]) {
+    test('nested cancellation recovers usage at the interrupted body step with cap $cap', () async {
+      final faultingKv = await useFaultingKv();
+      final definition = h.makeDefinition(
+        maxTokens: cap,
+        steps: const [
+          WorkflowStep(
+            id: 'map-step',
+            name: 'Map Step',
+            taskType: WorkflowTaskType.foreach,
+            mapOver: 'items',
+            foreachSteps: ['repeat'],
+          ),
+          WorkflowStep(id: 'repeat', name: 'Repeat', taskType: WorkflowTaskType.loop),
+          WorkflowStep(id: 'work', name: 'Work', prompts: ['work']),
+        ],
+        loops: const [
+          WorkflowLoop(id: 'repeat', steps: ['work'], maxIterations: 3, exitGate: 'loop.repeat.iteration == 2'),
+        ],
+      );
+      final run = await h.insertRun(definition);
+      var dispatches = 0;
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+        e,
+      ) async {
+        await Future<void>.delayed(Duration.zero);
+        dispatches++;
+        final cancelled = dispatches == 2;
+        await h.completeTaskWithOutcome(
+          e.taskId,
+          outcome: 'succeeded',
+          finalStatus: cancelled ? TaskStatus.cancelled : TaskStatus.accepted,
+          tokenCount: switch (dispatches) {
+            1 => 3,
+            2 => 5,
+            _ => 2,
+          },
+        );
+        if (cancelled) faultingKv.failNextSessionRead = true;
+      });
+      addTearDown(sub.cancel);
+
+      await h.executor.execute(run, definition, h.itemsContext(['one']));
+      final stopped = (await h.repository.getById(run.id))!;
+      expect(stopped.status, WorkflowRunStatus.failed);
+      expect(dispatches, 2);
+      expect(stopped.totalTokens, 3);
+      expect(stopped.tokenUsageComplete, isFalse);
+      final data = stopped.contextJson['data'] as Map;
+      expect(data['_loop.repeat.foreach.map-step[0].stepId'], 'work');
+      expect(data['_loop.repeat.foreach.map-step[0].iteration'], 2);
+
+      final retry = stopped.copyWith(status: WorkflowRunStatus.running);
+      await h.repository.update(retry);
+      await h.executor.execute(
+        retry,
+        definition,
+        WorkflowContext.fromJson(retry.contextJson),
+        startCursor: retry.executionCursor,
+      );
+      final completed = (await h.repository.getById(run.id))!;
+      expect(
+        completed.status,
+        cap == 10 ? WorkflowRunStatus.failed : WorkflowRunStatus.completed,
+        reason: completed.errorMessage,
+      );
+      if (cap == 10) expect(completed.errorMessage, contains('budget exhausted'));
+      expect(dispatches, 3);
+      expect(completed.totalTokens, 10);
+      expect(completed.tokenUsageComplete, isTrue);
+      expect((completed.contextJson['data'] as Map)['repeat[0].tokenCount'], 10);
+    });
+  }
+
+  for (final cap in [28, 30]) {
+    test(
+      'a cancellation drains its sibling and retries only interrupted and pending foreach items with cap $cap',
+      () async {
+        final faultingKv = await useFaultingKv();
+        final definition = h.makeDefinition(
+          maxTokens: cap,
+          steps: const [
+            WorkflowStep(
+              id: 'map-step',
+              name: 'Map Step',
+              taskType: WorkflowTaskType.foreach,
+              mapOver: 'items',
+              foreachSteps: ['process'],
+              maxParallel: 2,
+            ),
+            WorkflowStep(id: 'process', name: 'Process', prompts: ['process']),
+          ],
+        );
+        final run = await h.insertRun(definition);
+        var dispatches = 0;
+        final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+          e,
+        ) async {
+          await Future<void>.delayed(Duration.zero);
+          final index = ++dispatches;
+          await h.completeTaskWithOutcome(
+            e.taskId,
+            outcome: 'succeeded',
+            finalStatus: index == 1 ? TaskStatus.cancelled : TaskStatus.accepted,
+            tokenCount: switch (index) {
+              1 => 9,
+              2 => 11,
+              _ => 4,
+            },
+          );
+          if (index == 1) faultingKv.failForSessionId = (await h.taskService.get(e.taskId))!.sessionId;
+        });
+        addTearDown(sub.cancel);
+
+        await h.executor.execute(run, definition, h.itemsContext(['one', 'two', 'three']));
+        final stopped = (await h.repository.getById(run.id))!;
+        expect(stopped.status, WorkflowRunStatus.failed);
+        expect(dispatches, 2);
+        expect(stopped.totalTokens, 11);
+        expect(stopped.executionCursor?.completedIndices, [1]);
+
+        final retry = stopped.copyWith(status: WorkflowRunStatus.running);
+        await h.repository.update(retry);
+        await h.executor.execute(
+          retry,
+          definition,
+          WorkflowContext.fromJson(retry.contextJson),
+          startCursor: retry.executionCursor,
+        );
+        final completed = (await h.repository.getById(run.id))!;
+        expect(
+          completed.status,
+          cap == 28 ? WorkflowRunStatus.failed : WorkflowRunStatus.completed,
+          reason: completed.errorMessage,
+        );
+        if (cap == 28) expect(completed.errorMessage, contains('budget exhausted'));
+        expect(dispatches, 4);
+        expect(completed.totalTokens, 28);
+        expect(completed.tokenUsageComplete, isTrue);
+      },
+    );
+  }
+
+  for (final nested in [false, true]) {
+    test('foreach accounting recovery rechecks a settled child without replaying it (nested: $nested)', () async {
+      final faultingKv = await useFaultingKv();
+      final definition = h.makeDefinition(
+        maxTokens: 100,
+        steps: [
+          WorkflowStep(
+            id: 'map-step',
+            name: 'Map Step',
+            taskType: WorkflowTaskType.foreach,
+            mapOver: 'items',
+            foreachSteps: [nested ? 'repeat' : 'process'],
+          ),
+          if (nested) const WorkflowStep(id: 'repeat', name: 'Repeat', taskType: WorkflowTaskType.loop),
+          const WorkflowStep(id: 'process', name: 'Process', prompts: ['process']),
+        ],
+        loops: [
+          if (nested)
+            const WorkflowLoop(
+              id: 'repeat',
+              steps: ['process'],
+              maxIterations: 2,
+              exitGate: 'process.status == accepted && process.tokenCount == 9',
+            ),
+        ],
+      );
+      final run = await h.insertRun(definition);
+      var dispatchCount = 0;
+      final sub = h.eventBus.on<TaskStatusChangedEvent>().where((e) => e.newStatus == TaskStatus.queued).listen((
+        e,
+      ) async {
+        await Future<void>.delayed(Duration.zero);
+        dispatchCount++;
+        await h.completeTaskWithOutcome(e.taskId, outcome: 'succeeded', tokenCount: 9);
+        if (dispatchCount == 1) faultingKv.failNextSessionRead = true;
+      });
+      addTearDown(sub.cancel);
+
+      final context = h.itemsContext(['one']);
+      await h.executor.execute(run, definition, context);
+      final stopped = (await h.repository.getById(run.id))!;
+      expect(stopped.status, WorkflowRunStatus.failed);
+      expect(dispatchCount, 1);
+      expect(stopped.totalTokens, 0);
+      expect(stopped.contextJson['_accounting.foreachCommittedTokens'], 0);
+
+      final retry = stopped.copyWith(status: WorkflowRunStatus.running);
+      await h.repository.update(retry);
+      await h.executor.execute(retry, definition, WorkflowContext.fromJson(retry.contextJson));
+      final completed = (await h.repository.getById(run.id))!;
+      expect(dispatchCount, 1, reason: 'the settled child cannot be dispatched twice');
+      expect(completed.status, WorkflowRunStatus.completed, reason: completed.errorMessage);
+      expect(completed.totalTokens, 9);
+      expect(completed.tokenUsageComplete, isTrue);
+    });
+  }
+
   test('foreach accounting recovery retains in-flight sibling usage once', () async {
-    final oldKv = h.kvService;
-    final faultingKv = FaultOnceSessionKvService(filePath: oldKv.filePath);
-    h.kvService = faultingKv;
-    h.executor = h.makeExecutor();
-    await oldKv.dispose();
+    final faultingKv = await useFaultingKv();
     final definition = h.makeDefinition(
       maxTokens: 100,
       steps: const [

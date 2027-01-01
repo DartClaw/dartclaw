@@ -111,14 +111,6 @@
   [blocking] Invalid type for google_chat.group_access: "int" — using default
 === channels.google_chat.group_allowlist#type-nonlist ===
   (none)
-=== channels.google_chat.max_chunk_size#below-min ===
-  [blocking] Invalid google_chat.max_chunk_size: "0" – using default
-=== channels.google_chat.max_chunk_size#type-nonstring ===
-  [blocking] Invalid google_chat.max_chunk_size: "true" – using default
-=== channels.google_chat.max_chunk_size#type-string ===
-  [blocking] Invalid google_chat.max_chunk_size: "not-a-number" – using default
-=== channels.google_chat.mention_patterns#type-nonlist ===
-  (none)
 === channels.google_chat.oauth_credentials#type-nonstring ===
   [blocking] Invalid type for google_chat.oauth_credentials: "int" — using default
 === channels.google_chat.pubsub#scalar ===
@@ -151,8 +143,6 @@
   [blocking] Invalid type for google_chat.reactions_auth: "int" — using default
 === channels.google_chat.require_mention#type-nonbool ===
   [blocking] Invalid type for google_chat.require_mention: "String" — using default
-=== channels.google_chat.response_prefix#type-nonstring ===
-  (none)
 === channels.google_chat.service_account#type-nonstring ===
   [blocking] Invalid type for google_chat.service_account: "int" — using default
 === channels.google_chat.space_events#scalar ===
@@ -237,8 +227,6 @@
   [blocking] Invalid type for signal.port: "String" — using default
 === channels.signal.require_mention#type-nonbool ===
   [blocking] Invalid type for signal.require_mention: "String" — using default
-=== channels.signal.response_prefix#type-nonstring ===
-  (none)
 === channels.slack#scalar ===
   [blocking] Invalid channel config for "slack": "int" — skipping
 === channels.slack.app_token_credential#type-nonstring ===
@@ -410,20 +398,6 @@
 === examples/personal-assistant.yaml#corpus ===
   [blocking] Agent "cron" has no tools configured – no sandbox allowlist will be enforced
 === examples/production.yaml#corpus ===
-  (none)
-=== features#scalar ===
-  (none)
-=== features.thread_binding#scalar ===
-  (none)
-=== features.thread_binding.enabled#type-nonbool ===
-  (none)
-=== features.thread_binding.idle_timeout_minutes#above-max ===
-  (none)
-=== features.thread_binding.idle_timeout_minutes#below-min ===
-  (none)
-=== features.thread_binding.idle_timeout_minutes#type-nonstring ===
-  (none)
-=== features.thread_binding.idle_timeout_minutes#type-string ===
   (none)
 === gateway#scalar ===
   [blocking] Invalid type for gateway: "int" — using defaults
@@ -815,8 +789,6 @@
   [blocking] Invalid search.backend: "__dartclaw_not_a_member__" — expected lexical or hybrid.
 === search.backend#type-nonstring ===
   [blocking] Invalid type for backend: "int" — using defaults
-=== search.default_depth#type-nonstring ===
-  [blocking] Invalid type for default_depth: "int" — using defaults
 === search.embedding#scalar ===
   [blocking] Invalid type for embedding: "int" — using defaults
 === search.embedding.credential#type-nonstring ===
@@ -837,8 +809,6 @@
   [blocking] Invalid type for bash_step: "int" — using defaults
 === security.bash_step.env_allowlist#type-nonlist ===
   [blocking] Invalid type for env_allowlist: "int" — using defaults
-=== security.bash_step.extra_strip_patterns#type-nonlist ===
-  [blocking] Invalid type for extra_strip_patterns: "int" — using defaults
 === sessions#scalar ===
   [blocking] Invalid type for sessions: "int" — using defaults
 === sessions.auto_settle_idle_days#above-max ===
@@ -875,12 +845,6 @@
   [blocking] Invalid type for cron_retention_hours: "bool" — using default
 === sessions.maintenance.cron_retention_hours#type-string ===
   [blocking] Invalid type for cron_retention_hours: "String" — using default
-=== sessions.maintenance.max_disk_mb#below-min ===
-  (none)
-=== sessions.maintenance.max_disk_mb#type-nonstring ===
-  [blocking] Invalid type for max_disk_mb: "bool" — using default
-=== sessions.maintenance.max_disk_mb#type-string ===
-  [blocking] Invalid type for max_disk_mb: "String" — using default
 === sessions.maintenance.max_sessions#below-min ===
   (none)
 === sessions.maintenance.max_sessions#type-nonstring ===
@@ -961,20 +925,6 @@
   [blocking] Invalid type for stale_timeout_hours: "String" — using default
 === templates_dir#type-nonstring ===
   [blocking] Invalid type for templates_dir: "int" — ignoring
-=== usage#scalar ===
-  [blocking] Invalid type for usage: "int" — using defaults
-=== usage.budget_warning_tokens#below-min ===
-  (none)
-=== usage.budget_warning_tokens#type-nonstring ===
-  [blocking] Invalid type for budget_warning_tokens: "bool" — using defaults
-=== usage.budget_warning_tokens#type-string ===
-  [blocking] Invalid type for budget_warning_tokens: "String" — using defaults
-=== usage.max_file_size_bytes#below-min ===
-  (none)
-=== usage.max_file_size_bytes#type-nonstring ===
-  [blocking] Invalid type for max_file_size_bytes: "bool" — using default
-=== usage.max_file_size_bytes#type-string ===
-  [blocking] Invalid type for max_file_size_bytes: "String" — using default
 === workflow#scalar ===
   [blocking] Invalid type for workflow: "int" — using defaults
 === workflow.approvals#non-member ===

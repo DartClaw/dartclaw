@@ -50,7 +50,6 @@ void main() {
       port: 0,
       harnessFactory: HarnessFactory()..register('claude', (_) => FakeAgentHarness()),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       taskRepositoryFactory: (_) => InMemoryTaskRepository(),
@@ -181,7 +180,6 @@ Future<StorageWiring> _wire(DartclawConfig config, {Map<PostgresFtsTable, InMemo
     config: config,
     eventBus: EventBus(),
     taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         resolvedIndices.putIfAbsent(table, InMemoryFullTextIndex.new),
     exitFn: (code) => throw StateError('unexpected exit $code'),

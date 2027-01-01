@@ -214,7 +214,8 @@ abstract final class ClaudeSettingsBuilder {
     for (final tool in canonicalTools) {
       switch (tool.trim()) {
         case 'shell':
-          rules.add('Bash');
+          // The CLI matches a PowerShell command and a Monitor WebSocket against their own rules, not Bash's.
+          rules.addAll(['Bash', 'Monitor', 'PowerShell']);
         case 'file_read':
           rules.add('Read');
         case 'file_write' || 'file_edit':

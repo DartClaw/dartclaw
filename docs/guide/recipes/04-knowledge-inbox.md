@@ -179,6 +179,8 @@ The first line gives one `source` and a `mode` of `snapshot` or `append`. Each l
 
 A snapshot adds new records, updates changed ones, and tombstones current records absent from the file. An append adds and updates records while leaving absent records alone. Either mode restores a tombstoned record when it reappears. A snapshot with no records requires `"wipe":true` in its header. Use it only to tombstone the whole source.
 
+The complete public locator `evidence:<escaped-source>:<escaped-external-id>` can use up to 2,048 ASCII bytes, including both separators and all percent escapes. A longer identity quarantines the entire drop and the error identifies the line. An append checks only the supplied identities. Repeating an unchanged append repairs missing lexical chunks under the stored attribution and labels. For native Slack channel sources, a snapshot also preserves absent history. Use the [offline edit command](../slack.md#correct-or-withdraw-slack-evidence) to correct or withdraw an earlier message.
+
 The inbox claims each stable evidence drop by moving it under `inbox/.evidence-processing/`. A producer can then publish a new drop at the original path without replacing the file in progress. The inbox checks evidence drops before extraction files and applies them in modification-time order, breaking ties by file name. It moves a successfully applied drop to `processed/` and reports its counts in one line:
 
 ```text
@@ -296,8 +298,8 @@ Both `knowledge.inbox` and `knowledge.wiki_lint` support:
 
 - **Scan more or less frequently**: Adjust `interval_minutes`. The default of 5 minutes suits most drop-folder workflows.
 - **Increase size limit**: Raise `max_bytes` for larger reference files. The limit is per-file, not per-run.
-- **Tune retries**: `retry_attempts` applies to the model turns only – the steps that are nondeterministic and write nothing. Raise it when the model or provider is flaky. The durable writes that follow the settled merge run once; a failure there quarantines the file rather than repeating them.
-- **Extend processed retention**: Increase `processed_retention_days` if you want to keep originals longer for reference.
+- **Tune retries**. `retry_attempts` covers only extraction and merge turns. After admission the server keeps the settled plan with its claim and resumes from confirmed destinations.
+- **Reopen processed originals**. Keep the processed locator from the owner’s inbox view. On a name collision the server prefixes the later original with its claim ID. `processed_retention_days` runs separately from each successful processing date. Raw evidence JSONL stays outside the reader.
 - **Raise extraction fidelity**: Increase `effort` for dense or already-curated batches, and read the run report's `coverage:` ratio to see what actually landed.
 - **Filter irrelevant topics**: Add a `## Not Relevant` section to your workspace `USER.md` – the extraction prompt reads it and omits those topics unless they provide essential supporting context.
 - **Disable wiki lint**: Leave `knowledge.wiki_lint.enabled: false` (the default) if you only need memory/KG output.
@@ -316,7 +318,7 @@ Both `knowledge.inbox` and `knowledge.wiki_lint` support:
 - The extraction failed on every attempt, or a durable write failed. Read `quarantine/<filename>.error.json` for the error and attempt count.
 - Common causes: extraction turn returned no findings, verbatim source reproduction detected (by either turn), an unsupported `confidence` value, malformed KG fact dates, a merge declaration DartClaw could not read, or a merge refused for shrinking the stored page without declaring a removal.
 - `wiki page wiki/<slug>.md cannot be read` means the fault is in the **stored page**, not in your source: its frontmatter block is unterminated, is not parseable YAML, or the file is not valid UTF-8. Ingestion refuses rather than overwriting it. Repair or remove that page and re-drop the source. A page whose frontmatter this pipeline does not recognise is fine – it is merged and its keys preserved.
-- `ingested but could not leave the inbox` means the ingestion succeeded but the source could not be moved to `processed/`; it is quarantined instead so the next run cannot ingest it a second time. Such a file is counted **both** as processed and as quarantined -- that is not double-reporting: its memory findings, KG facts, and wiki page all landed, and the file is nevertheless sitting in `quarantine/`. Both halves matter, because re-dropping it by hand would ingest the same source a second time.
+- `archive pending` means the records committed and the claimed file is waiting to move. Repair write access to `processed/` and run the inbox again. The saved receipt checks the claim and bytes before archiving.
 
 **Wiki page not appearing**
 - Confirm the extraction turn produced a non-empty `wiki_page.body` – an empty body is a quarantine signal.
@@ -328,6 +330,6 @@ Both `knowledge.inbox` and `knowledge.wiki_lint` support:
 ## Gotchas & Limitations
 
 - **No real-time watch**: Processing is periodic, not inotify-based. Files dropped between scans are picked up on the next interval tick.
-- **No exactly-once guarantee**: If the server crashes mid-write after some findings are committed, the file is reprocessed on the next run. Duplicate observations may result.
+- **Interrupted imports**. Keep the workspace, inbox staging directories and PostgreSQL backup together. On restart the server checks observation witnesses and exact page contents. The graph transaction includes its fact IDs. If a later edit prevents verification, retain both versions and the import ID from the skipped report. Keep the original in place for offline inspection. Resume a missing write only with independent proof that it never took effect and can no longer arrive.
 - **KG storage is optional**: When the temporal KG service is not wired (e.g. in minimal deployments), `facts` from the extraction are ignored without error.
 - **`announce` delivery**: Posts a run summary to the active session or channel – processed/skipped/quarantine counts plus the `wiki merges` and `coverage` lines. The same summary is written to the server log on every run, so it survives `delivery_mode: none` and a run nobody was watching. It does not push individual memory findings – query memory or the wiki directly to review extracted content.

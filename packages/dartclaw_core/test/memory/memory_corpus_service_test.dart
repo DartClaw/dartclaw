@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_core/src/memory/memory_corpus_service.dart'
     show
+        MemoryCorpusChangeResult,
         MemoryCorpusPostCommitException,
         MemoryCorpusRecoveryRequired,
         MemoryCorpusTransition,
@@ -499,44 +500,6 @@ void main() {
     }
   });
 
-  test('canonical updateFiles acknowledges the recovered post-marker target', () async {
-    final targets = const [
-      (MemoryCorpusTransition.targetReplaced, 'MEMORY.md'),
-      (MemoryCorpusTransition.commitMarkerReplaced, 'MEMORY.md'),
-      (MemoryCorpusTransition.fingerprintRecorded, '.dartclaw-memory-corpus.json'),
-      (MemoryCorpusTransition.beforeCleanup, '.dartclaw-memory-transaction.json'),
-    ];
-    for (var index = 0; index < targets.length; index++) {
-      final target = targets[index];
-      final caseDir = Directory(p.join(workspace.path, 'update-files-recovered-$index'))..createSync();
-      _writeCorpus(caseDir, _corpus(revision: 14));
-      var injected = false;
-      var projected = 0;
-      final authority = MemoryCorpusService(
-        workspaceDir: caseDir.path,
-        transitionHook: (transition, path) {
-          if (!injected && transition == target.$1 && path == target.$2) {
-            injected = true;
-            throw StateError('ordinary post-marker failure');
-          }
-        },
-      );
-      final value = await authority.updateFiles<String>(
-        paths: const [],
-        prepare: (_) => throw StateError('legacy prepare must not run'),
-        prepareCanonical: (_) => MemoryCorpusMutation(
-          value: 'acknowledged',
-          corpus: _corpus(revision: 14, summary: 'Recovered updateFiles'),
-        ),
-        afterCommit: (_) => projected++,
-      );
-      expect(value, 'acknowledged', reason: '${target.$1.name} ${target.$2}');
-      expect(projected, 1, reason: '${target.$1.name} ${target.$2}');
-      expect((await authority.readCorpus()).index.entries.single.summary, 'Recovered updateFiles');
-      await authority.close();
-    }
-  });
-
   test('restart recovery covers every replacement and post-marker transition occurrence', () async {
     final targets = const [
       (MemoryCorpusTransition.targetReplaced, 'memory/legacy/raw.md', false),
@@ -914,9 +877,9 @@ void main() {
     await authority.close();
   });
 
-  test('fresh-workspace writers bootstrap before entering the canonical mutation path', () async {
+  test('a first write bootstraps a fresh workspace', () async {
     final authority = MemoryCorpusService(workspaceDir: workspace.path);
-    final files = MemoryFileService(baseDir: workspace.path, corpusService: authority);
+    final files = MemoryFileService(corpusService: authority);
 
     await files.appendDailyLog('Bootstrapped canonical memory');
 
@@ -926,14 +889,14 @@ void main() {
     await authority.close();
   });
 
-  test('malformed canonical marker without sidecar never enters the legacy fallback', () async {
+  test('malformed canonical marker without sidecar is refused without rewriting it', () async {
     for (final lineEnding in ['\n', '\r\n', '\r']) {
       final caseDir = Directory(p.join(workspace.path, lineEnding.codeUnits.join('-')))..createSync();
       final index = File(p.join(caseDir.path, 'MEMORY.md'))
         ..writeAsStringSync('# DartClaw Canonical Memory${lineEnding}invalid$lineEnding');
       final before = index.readAsBytesSync();
       final authority = MemoryCorpusService(workspaceDir: caseDir.path);
-      final files = MemoryFileService(baseDir: caseDir.path, corpusService: authority);
+      final files = MemoryFileService(corpusService: authority);
 
       await expectLater(files.appendDailyLog('Must not bypass recovery'), throwsA(isA<MemoryCorpusRecoveryRequired>()));
 
@@ -1001,7 +964,7 @@ void main() {
 
   test('canonical daily observation preserves the captured instant', () async {
     final authority = MemoryCorpusService(workspaceDir: workspace.path);
-    final files = MemoryFileService(baseDir: workspace.path, corpusService: authority);
+    final files = MemoryFileService(corpusService: authority);
     final before = DateTime.now().toUtc();
 
     await files.appendDailyLog('Observed at this instant');
@@ -1017,54 +980,6 @@ void main() {
     expect(p.basename(observationFile.path), '${document.date}.md');
     expect(recorded.isBefore(before), isFalse);
     expect(recorded.isAfter(DateTime.now().toUtc().add(const Duration(seconds: 1))), isFalse);
-    await authority.close();
-  });
-
-  test('legacy source ceilings fail before reads, preparation, or artifacts', () async {
-    final first = File(p.join(workspace.path, 'MEMORY.md'));
-    final second = File(p.join(workspace.path, 'learnings.md'));
-    _writeSparse(first, MemoryCorpusService.maxCorpusBytes ~/ 2 + 1);
-    _writeSparse(second, MemoryCorpusService.maxCorpusBytes ~/ 2);
-    final reads = <String>[];
-    var prepared = false;
-    final authority = MemoryCorpusService(workspaceDir: workspace.path, readObserver: reads.add);
-
-    await expectLater(
-      authority.updateFiles<void>(
-        paths: const ['MEMORY.md', 'learnings.md'],
-        prepare: (_) {
-          prepared = true;
-          return MemoryCorpusFileMutation(value: null, writes: const {});
-        },
-      ),
-      throwsA(isA<MemoryCorpusRecoveryRequired>().having((error) => error.message, 'message', contains('aggregate'))),
-    );
-
-    expect(prepared, isFalse);
-    expect(reads, isEmpty);
-    expect(_tree(workspace).keys, {'MEMORY.md', 'learnings.md'});
-    await authority.close();
-  });
-
-  test('legacy member limit plus one fails before preparation or artifacts', () async {
-    final source = File(p.join(workspace.path, 'MEMORY.md'));
-    _writeSparse(source, MemoryCorpusService.maxCorpusBytes + 1);
-    var prepared = false;
-    final authority = MemoryCorpusService(workspaceDir: workspace.path);
-
-    await expectLater(
-      authority.updateFiles<void>(
-        paths: const ['MEMORY.md'],
-        prepare: (_) {
-          prepared = true;
-          return MemoryCorpusFileMutation(value: null, writes: const {});
-        },
-      ),
-      throwsA(isA<FileSystemException>().having((error) => p.basename(error.path ?? ''), 'member', 'MEMORY.md')),
-    );
-
-    expect(prepared, isFalse);
-    expect(_tree(workspace).keys, {'MEMORY.md'});
     await authority.close();
   });
 
@@ -1177,44 +1092,46 @@ void main() {
     final authority = MemoryCorpusService(workspaceDir: workspace.path);
     final entered = Completer<void>();
     final release = Completer<void>();
-    final accepted = authority.updateFiles<int>(
-      paths: const ['learnings.md'],
-      prepare: (files) async {
-        entered.complete();
-        await release.future;
-        return MemoryCorpusFileMutation(value: 1, writes: {'learnings.md': utf8.encode('legacy bytes\n')});
-      },
+    final revision = (await authority.manifest()).collectionRevision;
+    Future<MemoryCorpusChangeResult<int>> change(FutureOr<int> Function() value) => authority.changeSelected<int>(
+      expectedRevision: revision,
+      include: (_, _) => false,
+      prepare: (_) async => MemoryCorpusChange(value: await value()),
     );
+    final accepted = change(() async {
+      entered.complete();
+      await release.future;
+      return 1;
+    });
     await entered.future;
     final closing = authority.close();
     release.complete();
-    expect(await accepted, 1);
+    expect((await accepted).value, 1);
     await closing;
-    expect(
-      () => authority.updateFiles<int>(
-        paths: const ['learnings.md'],
-        prepare: (_) => MemoryCorpusFileMutation(value: 2, writes: const {}),
-      ),
-      throwsStateError,
-    );
+    expect(() => change(() => 2), throwsStateError);
   });
 
   test('queue overflow completes the returned mutation future', () async {
     final authority = MemoryCorpusService(workspaceDir: workspace.path);
     final entered = Completer<void>();
     final release = Completer<void>();
-    Future<int> enqueue(int value) => authority.updateFiles<int>(
-      paths: const ['learnings.md'],
-      prepare: (_) async {
-        if (value == 0) {
-          entered.complete();
-          await release.future;
-        }
-        return MemoryCorpusFileMutation(value: value, writes: const {});
-      },
-    );
+    final revision = (await authority.manifest()).collectionRevision;
+    Future<int?> enqueue(int value) async {
+      final change = await authority.changeSelected<int>(
+        expectedRevision: revision,
+        include: (_, _) => false,
+        prepare: (_) async {
+          if (value == 0) {
+            entered.complete();
+            await release.future;
+          }
+          return MemoryCorpusChange(value: value);
+        },
+      );
+      return change.value;
+    }
 
-    final accepted = <Future<int>>[enqueue(0)];
+    final accepted = <Future<int?>>[enqueue(0)];
     await entered.future;
     for (var index = 1; index < 1000; index++) {
       accepted.add(enqueue(index));
@@ -1230,17 +1147,6 @@ Map<String, List<int>> _tree(Directory root) => {
   for (final entity in root.listSync(recursive: true).whereType<File>())
     p.relative(entity.path, from: root.path): entity.readAsBytesSync(),
 };
-
-void _writeSparse(File file, int length) {
-  file.parent.createSync(recursive: true);
-  final handle = file.openSync(mode: FileMode.write);
-  try {
-    handle.setPositionSync(length - 1);
-    handle.writeByteSync(0);
-  } finally {
-    handle.closeSync();
-  }
-}
 
 void _writeSizedObservation(File file, String date, String id, int length) {
   const codec = MemoryMarkdownCodec();

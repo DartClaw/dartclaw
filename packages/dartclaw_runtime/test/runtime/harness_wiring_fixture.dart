@@ -46,12 +46,12 @@ Future<StorageWiring> wireTestStorage({
   required EventBus eventBus,
   required Never Function(int) exitFn,
   TaskRepository? taskRepository,
+  PostgresBackend? preparedBackend,
 }) async {
   final storage = StorageWiring(
     config: config,
     eventBus: eventBus,
-    taskBackendFactory: (_) async => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
+    taskBackendFactory: (_) async => preparedBackend ?? openPreparedTaskBackend(),
     taskRepositoryFactory: taskRepository == null ? null : (_) => taskRepository,
     agentExecutionRepositoryFactory: taskRepository == null ? null : (_) => InMemoryAgentExecutionRepository(),
     knowledgeGraphFactory: (_) => InMemoryTemporalKnowledgeGraphService(),

@@ -15,6 +15,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:shelf_static/shelf_static.dart';
 
+import 'runtime/operator_recovery.dart';
 import 'api/runner_routes.dart';
 import 'api/channel_access_service.dart';
 import 'api/config_api_routes.dart';
@@ -24,7 +25,6 @@ import 'api/guard_editor_service.dart';
 import 'api/emergency_stop_routes.dart';
 import 'api/event_bus_sse_bridge.dart';
 import 'api/github_webhook.dart';
-import 'api/goal_routes.dart';
 import 'api/memory_routes.dart';
 import 'api/search_inspection_routes.dart';
 import 'api/project_routes.dart';
@@ -62,7 +62,6 @@ import 'mcp/harness_mcp_bearers.dart';
 import 'mcp/mcp_router.dart';
 import 'knowledge/knowledge_read_authority.dart';
 import 'mcp/mcp_server.dart';
-import 'improvement/improvement_inbox.dart' show ImprovementInbox;
 import 'observability/run_metrics_query.dart';
 import 'project/project_mutation_service.dart';
 import 'provider_status_service.dart';
@@ -72,7 +71,6 @@ import 'scheduling/pending_schedule_change.dart';
 import 'scheduling/schedule_service.dart';
 import 'session/session_reset_service.dart';
 import 'task/runner_observer.dart';
-import 'task/goal_service.dart';
 import 'task/task_action_service.dart';
 import 'task/merge_executor.dart';
 import 'task/task_event_recorder.dart';
@@ -88,7 +86,6 @@ import 'embedded_static_handler.dart';
 import 'templates/sidebar.dart' show NavItem, SidebarData, buildSidebar;
 import 'templates/topbar.dart' show pageTopbarTemplate;
 import 'turn_manager.dart' show TurnManager;
-import 'web/dashboard_page.dart';
 import 'web/page_registry.dart';
 import 'web/page_support.dart' show restartBannerHtml;
 import 'web/sidebar_data_builder.dart';
@@ -99,7 +96,6 @@ import 'web/system_pages.dart';
 import 'web/web_routes.dart';
 import 'web/web_utils.dart';
 import 'web/whatsapp_pairing_routes.dart';
-import 'workspace/workspace_git_sync.dart';
 
 part 'server_deps.dart';
 
@@ -117,7 +113,6 @@ class DartclawServer {
   final AuthRateLimiter _authRateLimiter = AuthRateLimiter();
   Handler? _builtHandler;
   Handler? _requestHandler;
-  bool _registrationLocked = false;
   ConversationService? _conversation;
 
   late final MemoryPruneService _memoryPruneService = MemoryPruneService(
@@ -225,69 +220,6 @@ class DartclawServer {
   /// response and are dispatched via `tools/call`.
   void registerTool(McpTool tool) => _mcpHandler.registerTool(tool);
 
-  /// Register a routable dashboard page.
-  ///
-  /// Pages appear in sidebar navigation unless they implement [DashboardNavigationExclusion].
-  ///
-  /// Must be called before the server starts handling requests.
-  void registerDashboardPage(DashboardPage page) {
-    if (_registrationLocked) {
-      throw StateError('Cannot register dashboard pages after the server has started handling requests');
-    }
-    _pageRegistry.register(page);
-  }
-
-  /// Register a guard that is appended after the existing guard chain.
-  ///
-  /// Must be called before the server starts handling requests.
-  void registerGuard(Guard guard) {
-    if (_registrationLocked) {
-      throw StateError('Cannot register guards after the server has started handling requests');
-    }
-
-    final guardChain = _core.guardChain;
-    if (guardChain == null) {
-      throw StateError('Cannot register guards without a guard chain');
-    }
-
-    guardChain.addGuard(guard);
-  }
-
-  /// Register a channel with the configured [ChannelManager].
-  ///
-  /// This only adds the channel to the manager. It does not auto-connect the
-  /// channel or add any extra routes.
-  ///
-  /// Must be called before the server starts handling requests.
-  void registerChannel(Channel channel) {
-    if (_registrationLocked) {
-      throw StateError('Cannot register channels after the server has started handling requests');
-    }
-
-    final channelManager = _channels.channelManager;
-    if (channelManager == null) {
-      throw StateError('Cannot register channels without a channel manager');
-    }
-
-    channelManager.registerChannel(channel);
-  }
-
-  /// Subscribe to runtime events emitted by the configured [EventBus].
-  ///
-  /// Must be called before the server starts handling requests.
-  StreamSubscription<T> onEvent<T extends DartclawEvent>(void Function(T event) callback) {
-    if (_registrationLocked) {
-      throw StateError('Cannot register event listeners after the server has started handling requests');
-    }
-
-    final eventBus = _observability.eventBus;
-    if (eventBus == null) {
-      throw StateError('Cannot register event listeners without an event bus');
-    }
-
-    return eventBus.on<T>().listen(callback);
-  }
-
   /// The MCP protocol handler, exposed for testing.
   McpProtocolHandler get mcpHandler => _mcpHandler;
 
@@ -313,7 +245,11 @@ class DartclawServer {
     tracker.start();
   }
 
+  /// Fence ordinary admission before any cancellation or drain can wait.
+  void closeAdmission() => _core.writer?.beginShutdown();
+
   Future<void> shutdown() async {
+    closeAdmission();
     final mutationsDrained = _conversation?.beginShutdown();
     _tasks.progressTracker?.dispose();
     // Before awaiting the mutations: one of them may be parked on a lane that only cancelling a turn can free.
@@ -336,7 +272,6 @@ class DartclawServer {
       await _core.worker.dispose();
     }
     await _core.messages.dispose();
-    await _observability.memoryFile?.dispose();
     await _core.configWriter?.dispose();
   }
 
@@ -373,7 +308,6 @@ class DartclawServer {
 
   Handler _buildHandler() {
     _validateDependencies();
-    _registrationLocked = true;
 
     // Seed and start the progress tracker if available.
     final tracker = _tasks.progressTracker;
@@ -393,7 +327,6 @@ class DartclawServer {
     _mountConfigApiRoutes(router);
     _mountProviderRoutes(router);
     _mountMemoryRoutes(router);
-    _mountGoalRoutes(router);
     _mountProjectRoutes(router);
     _mountTaskRoutes(router);
     _mountEmergencyStopRoutes(router);
@@ -407,10 +340,24 @@ class DartclawServer {
   }
 
   void _mountHealthRoutes(Router router) {
+    final backend = _core.kvService?.backend;
+    final config = _core.config;
+    if (backend != null && config != null) {
+      final recovery = OperatorRecovery(backend, config);
+      router.post(
+        '/api/operator/status',
+        (Request request) => recovery.handle(request, _observability.memoryStatusService),
+      );
+    }
     final hs = _core.healthService;
     if (hs != null) {
       router.get('/health', (Request request) async {
-        final status = await hs.getStatus();
+        final writer = _core.writer;
+        final status = await hs.getStatus(includeUsage: writer == null);
+        if (writer != null) {
+          final ready = writer.isReady;
+          status['storage'] = {'ready': ready, if (!ready) 'reason': 'ownership_unverified'};
+        }
         return Response.ok(jsonEncode(status), headers: {'Content-Type': 'application/json'});
       });
     }
@@ -468,7 +415,6 @@ class DartclawServer {
       googleChat: _channels.googleChatWebhookHandler,
       github: githubWebhookHandler,
       slack: _channels.slackChannel,
-      auditLogger: _core.auditLogger,
       eventBus: _observability.eventBus,
       trustedProxies: _core.config?.auth.trustedProxies ?? const [],
     );
@@ -491,9 +437,9 @@ class DartclawServer {
     if (githubConfig == null || !githubConfig.enabled) {
       return null;
     }
-    WebhookDeliveryStore? deliveryStore;
+    var deliveryStore = workflows.webhookAdmissions == null ? _core.webhookDeliveries?.call() : null;
     final dataDir = _core.dataDir;
-    if (dataDir != null) {
+    if (deliveryStore == null && dataDir != null && workflows.webhookAdmissions == null) {
       deliveryStore = openWebhookDeliveryStore(p.join(dataDir, 'webhook_deliveries'));
     }
     return GitHubWebhookHandler(
@@ -541,9 +487,7 @@ class DartclawServer {
       final cfgRouter = configRoutes(
         runtimeConfig: rc,
         scheduleService: _observability.scheduleService,
-        gitSync: _observability.gitSync,
         heartbeatIntervalMinutes: _core.config?.scheduling.heartbeatIntervalMinutes ?? 30,
-        scheduledJobs: _web.schedulingJobs,
       );
       router.mount('/', cfgRouter.call);
     }
@@ -587,15 +531,9 @@ class DartclawServer {
         conversations: _observability.conversationSearch,
       ).call,
     );
-    final memStatus = _observability.memoryStatusService;
     final wp = _core.config?.workspaceDir;
-    if (memStatus != null && wp != null) {
-      final memRouter = memoryRoutes(
-        statusService: memStatus,
-        workspaceDir: wp,
-        pruneService: _memoryPruneService,
-        adminService: _observability.memoryAdminService,
-      );
+    if (wp != null) {
+      final memRouter = memoryRoutes(workspaceDir: wp, adminService: _observability.memoryAdminService);
       router.mount('/', memRouter.call);
     }
   }
@@ -605,14 +543,6 @@ class DartclawServer {
     if (providerStatus != null) {
       final providerRouter = providerRoutes(providerStatus: providerStatus);
       router.mount('/', providerRouter.call);
-    }
-  }
-
-  void _mountGoalRoutes(Router router) {
-    final goalService = _tasks.goalService;
-    if (goalService != null) {
-      final goalRouter = goalRoutes(goalService);
-      router.mount('/', goalRouter.call);
     }
   }
 
@@ -695,8 +625,6 @@ class DartclawServer {
         mergeExecutor: _tasks.mergeExecutor,
         projectService: _tasks.projectService,
         dataDir: _core.dataDir,
-        threadBindingStore: _channels.threadBindingStore,
-        channelManager: _channels.channelManager,
         mergeStrategy: _tasks.mergeStrategy ?? 'squash',
         baseRef: _tasks.baseRef ?? 'main',
         creationService: _taskCreationService,
@@ -772,7 +700,8 @@ class DartclawServer {
     final showChannels =
         _channels.whatsAppChannel != null ||
         _channels.signalChannel != null ||
-        _channels.googleChatWebhookHandler?.channel != null;
+        _channels.googleChatWebhookHandler?.channel != null ||
+        _channels.slackChannel != null;
     final tasksEnabled = _tasks.taskService != null && _observability.eventBus != null;
     final sidebarBuilder = SidebarDataBuilder(
       sessions: _core.sessions,
@@ -819,6 +748,7 @@ class DartclawServer {
       _core.sessions,
       _core.messages,
       sessionSummaries: _web.sessionFindings != null,
+      temporaryConversationCapability: _core.temporaryConversationCapability,
       workerStateGetter: () => _core.worker.state,
       tokenService: _core.tokenService,
       gatewayToken: _core.gatewayToken,
@@ -826,6 +756,7 @@ class DartclawServer {
       whatsAppChannel: _channels.whatsAppChannel,
       signalChannel: _channels.signalChannel,
       googleChatChannel: _channels.googleChatWebhookHandler?.channel,
+      slackChannel: _channels.slackChannel,
       guardChain: _core.guardChain,
       turns: _turn.turns,
       runtimeConfig: _core.runtimeConfig,
@@ -849,16 +780,12 @@ class DartclawServer {
       taskService: _tasks.taskService,
       taskCreationService: _taskCreationService,
       taskActionService: _taskActionService,
-      goalService: _tasks.goalService,
       projectService: _tasks.projectService,
       projectMutations: _projectMutations,
       eventBus: _observability.eventBus,
-      runnerObserver: _tasks.runnerObserver,
       kvService: _core.kvService,
       traceService: _tasks.traceService,
       taskEventService: _tasks.taskEventService,
-      progressTracker: _tasks.progressTracker,
-      threadBindingStore: _channels.threadBindingStore,
       workflowService: _web.workflowService,
       workflowDefinitionSource: _web.workflowDefinitionSource,
       contextCapabilities: _core.effectiveContextCapabilities,
@@ -943,6 +870,16 @@ class DartclawServer {
                 headers: htmlHeaders,
               ),
             );
+    final writer = _core.writer;
+    if (writer != null) {
+      pipeline = pipeline.addMiddleware(
+        (next) => (request) {
+          if (request.method == 'GET' && request.url.path == 'health') return next(request);
+          if (!writer.isReady) return Response(503, body: 'Storage unavailable', headers: {'Retry-After': '1'});
+          return writer.admit(() => next(request));
+        },
+      );
+    }
     return pipeline.addHandler(cascade.handler);
   }
 

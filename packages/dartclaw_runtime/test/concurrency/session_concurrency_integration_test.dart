@@ -58,6 +58,9 @@ class FakeWorkerService implements AgentHarness {
   bool get supportsNoWorkTools => false;
 
   @override
+  bool get supportsMaxTurns => false;
+
+  @override
   bool get supportsProviderSessionResume => false;
 
   @override

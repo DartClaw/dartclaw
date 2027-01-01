@@ -12,13 +12,13 @@ The engine mechanics – per-story worktree creation, branch push, GitHub PR cre
 
 **Workflow structure**: `discover-plan-state → check-gate-probe → story-pipeline (foreach: implement → fast-check → fast-check-fix-loop per story) → plan-review + architecture-review (parallel) → remediation-loop → full-check → full-check-fix-loop → ship`. `FEATURE` is the directory of an AndThen plan or the spec file of one story in it; discovery fails the run on anything else. A story start implements that story alone. The fixture repository has no `.dartclaw/checks/` scripts, so both checks succeed as `Skipped` and their fix loops do not run. All orchestration is declared in the workflow definition; no hidden runtime steps are synthesized.
 
-Server should be running: `bash dev/testing/profiles/workflows/run.sh`
+Set `DARTCLAW_POSTGRES_URL` for the [workflow profile](../profiles/workflows/README.md) and start the server with `bash dev/testing/profiles/workflows/run.sh`.
 
 Use these helpers in any shell snippet below, from the repository root. `<start>` is `plan-start` or `story-start`:
 
 ```bash
-WF=/tmp/workflow-implement-plan-publish
-FIXTURE=dev/testing/profiles/workflows/data/projects/workflow-test-todo-app
+WF=.agent_temp/workflow-implement-plan-publish
+FIXTURE="${DARTCLAW_WORKFLOWS_DATA_DIR:-.agent_temp/testing/workflows-profile}/projects/workflow-test-todo-app"
 
 dartclaw_cli() {
   bash dev/testing/profiles/workflows/run.sh "$@"
@@ -85,7 +85,7 @@ The pull requests target the fixture's `main`, which holds neither plan, so `shi
    ```
 2. Seed and push both plans:
    ```bash
-   rm -rf "$WF" && mkdir -p "$WF"
+   mkdir "$WF"
    WF_MARKER="$(date '+%Y%m%d-%H%M%S')"
 
    # begin_plan <start>

@@ -74,7 +74,3 @@ tasks:
   budget:
     default_max_tokens: 5000000
   completion_action: accept
-
-features:
-  thread_binding:
-    enabled: true

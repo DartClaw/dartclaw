@@ -95,7 +95,7 @@
     <g class="e main f-running t-review"><path d="M610,286 H678"/><text class="el" x="644" y="278" text-anchor="middle">turn done</text></g>
     <g class="e main f-review t-accepted"><path d="M820,264 L858,204"/><text class="el" x="840" y="246">accept</text></g>
     <g class="e f-review t-rejected"><path d="M820,306 L858,330"/><text class="el" x="826" y="348">reject</text></g>
-    <g class="e f-running t-accepted"><path d="M540,250 V100 H920 V148"/><text class="el" x="730" y="94" text-anchor="middle">reviewMode: auto-accept</text></g>
+    <g class="e f-running t-accepted"><path d="M540,250 V100 H920 V148"/><text class="el" x="730" y="94" text-anchor="middle">reviewMode: auto-accept, no worktree to deliver</text></g>
     <g class="e f-review t-running"><path d="M750,250 V218 H580 V248"/><text class="el" x="665" y="212" text-anchor="middle">push-back</text></g>
     <g class="e f-running t-interrupted"><path d="M470,250 V152 H392"/><text class="el" x="431" y="144" text-anchor="middle">interruption</text></g>
     <g class="e f-interrupted t-queued"><path d="M310,188 V248"/><text class="el" x="318" y="220">restart task</text></g>
@@ -124,7 +124,7 @@
     <rect class="box" x="440" y="250" width="170" height="72" rx="10"/>
     <text class="name mono-name" x="454" y="273">running</text>
     <text class="sub" x="454" y="291">checked out or revising</text>
-    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">running</tspan> · checkout or push-back records startedAt before dispatch</text><text class="p2" x="36" y="606">A finished turn goes to review, or straight to accepted when reviewMode is auto-accept.</text></g>
+    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">running</tspan> · checkout or push-back records startedAt before dispatch</text><text class="p2" x="36" y="606">A finished turn goes to review, or straight to accepted when reviewMode is auto-accept and no task-owned worktree needs delivery.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#6-review"><g class="n tint k-ext" id="review">
     <rect class="box" x="680" y="250" width="140" height="72" rx="10"/>
@@ -138,7 +138,7 @@
     <text class="name mono-name" x="234" y="139">interrupted</text>
     <text class="sub" x="234" y="157">outcome uncertain</text>
     <g class="chip k-sec"><rect x="234" y="163" width="82" height="16" rx="8"/><text x="241" y="175">→ cancelled</text></g>
-    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">interrupted</tspan> · server startup found a running task or a revision could not finish</text><text class="p2" x="36" y="606">Check external effects before restarting or cancelling. Recovery never requeues this task automatically.</text></g>
+    <g class="d"><text class="p1" x="36" y="586"><tspan class="b">interrupted</tspan> · the server lacks a final worker result or a revision stopped</text><text class="p2" x="36" y="606">Uncertain dispatch blocks restart until evidence settles it. Recovery never queues a second turn.</text></g>
   </g></a>
   <a href="../task-execution-architecture.md#62-accept-flow"><g class="n solid k-store" id="accepted">
     <rect class="box" x="860" y="150" width="120" height="72" rx="10"/>

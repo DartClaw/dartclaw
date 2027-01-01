@@ -105,7 +105,6 @@ SessionUsageRecord _cost({required int turns, required int reported, double? usd
   outputTokens: null,
   cachedInputTokens: null,
   effectiveTokens: null,
-  estimatedCostUsd: reported == turns ? usd : null,
   reportedCostUsd: usd,
   turnCount: turns,
   costReportedTurnCount: reported,

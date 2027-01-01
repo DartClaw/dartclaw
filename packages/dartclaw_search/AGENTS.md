@@ -39,7 +39,7 @@
 ## Key files
 
 - `lib/src/hybrid_search.dart` – authenticated hybrid composition and reciprocal-rank fusion.
-- `lib/src/current_corpus_inventory.dart` – current lexical/vector corpus comparison.
+- `lib/src/current_corpus_inventory.dart` – current lexical corpus reads. The vector index counts missing vectors itself.
 - `lib/src/vector_synchronizer.dart` – derived vector reconciliation.
 - `lib/src/embedding_providers.dart` and its part files – shared provider validation and concrete providers.
 - `lib/src/default_embedding_model_acquirer.dart` – explicit native model acquisition and verified publication.

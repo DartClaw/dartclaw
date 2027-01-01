@@ -4,7 +4,6 @@ import 'package:path/path.dart' as p;
 import 'execution_policy.dart';
 import 'path_canonicalization.dart';
 import 'output_schema.dart';
-import 'task_legacy_compatibility.dart';
 
 /// A host-managed execution home for one named agent.
 ///

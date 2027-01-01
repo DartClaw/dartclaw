@@ -2,7 +2,7 @@
 
 How DartClaw contains an agent that can run shell commands: container isolation, the guard chain, credential mediation, access control, audit, content classification, and runtime governance (rate limits, token budgets, loop detection, emergency controls). It is the authority for those concerns. Harness protocols and turn lifecycle live in [control-protocol.md](control-protocol.md), package wiring in [system-architecture.md](system-architecture.md), stores in [data-model.md](data-model.md), and log/metric mechanics in [observability-operations-architecture.md](observability-operations-architecture.md).
 
-**Current through**: 0.32.1
+**Current through**: 0.33.0
 
 ---
 
@@ -99,7 +99,7 @@ Provider branching is confined to protocol adapters and composition. Security, s
 
 `SecurityWiring` implements `Reconfigurable` (`watchKeys: security.*`, which covers the `guards:` YAML section). A reload rebuilds the base list from `delta.current.security` and swaps it atomically with `replaceGuards`. A failed rebuild logs and keeps the existing chain; a failed build at startup exits. `guards.enabled` turning false needs a restart. `MessageRedactor` reloads through a small `logging.*` adapter.
 
-`replaceGuards` replaces only the config-built guards; guards added by `registerGuard` (`GuardChain.addGuard`) are kept and still run after them.
+`replaceGuards` replaces only the config-built guards; guards added with `GuardChain.addGuard` are kept and still run after them.
 
 **Source**: `packages/dartclaw_runtime/lib/src/security/guard_builder.dart`, `packages/dartclaw_runtime/lib/src/runtime/harness_wiring_guards.dart`, `packages/dartclaw_runtime/lib/src/server_composition.dart`
 
@@ -109,7 +109,7 @@ Provider branching is confined to protocol adapters and composition. Security, s
 |-------|------|-------------|--------|
 | `CommandGuard` | `beforeToolCall` | base chain | `shell` |
 | `FileGuard` | `beforeToolCall` | base chain | `shell` path arguments, `file_read` (with Claude `Grep`/`Glob` search roots), `file_write`, `file_edit` |
-| `NetworkGuard` | `beforeToolCall` | base chain | `shell` URLs and exfil patterns, `web_fetch` |
+| `NetworkGuard` | `beforeToolCall` | base chain | `shell` URLs, exfil patterns and WebSocket watches, `web_fetch` |
 | `ToolPolicyGuard` | `beforeToolCall` | base chain | global deny binds every agent; agent deny/allow bind logical agents |
 | `TaskToolFilterGuard` | `beforeToolCall` | per-runner layer | per-execution tool allowlist, read-only mode |
 | `EgressGuard` | `outboundMcpToolsCall` | `OutboundMcpPool` | external MCP `tools/call` |
@@ -127,7 +127,7 @@ Provider adapters map native tool names to `CanonicalTool` before guard evaluati
 
 | Canonical | Claude | Codex app-server |
 |-----------|--------|------------------|
-| `shell` | `Bash` | `command_execution` |
+| `shell` | `Bash`, `Monitor`, `PowerShell` | `command_execution` |
 | `file_read` | `Read`, `Grep`, `Glob` | (no first-class read tool) |
 | `file_write` | `Write`, `write_file` | `file_change` kind `create`/`add` or other |
 | `file_edit` | `Edit`, `NotebookEdit`, `edit_file` | `file_change` kind `update`/`modify` |
@@ -150,9 +150,8 @@ Each provider exposes a different interception point; the chain attaches to whic
 | Claude host, default | `--dangerously-skip-permissions` + `PreToolUse` hook | Hook runs the chain before every tool. `approval: never` selects `bypassPermissions` instead (refused under the `restricted` container profile) |
 | Claude host, `permissionMode: dontAsk` | `--permission-mode dontAsk --permission-prompts none`, subprocess env scrub, hook | Native grants and the chain can each refuse without prompting; a CLI lacking the flag is refused before a turn |
 | Claude `restricted` profile | `--permission-prompt-tool stdio`, hook | `can_use_tool` requests answered by the host |
-| Codex app-server | `item/commandExecution`, `item/fileChange`, and MCP approval requests handled by `CodexHarness` | Approval response is the only interception point. `on-request` is the intended posture, `unless-allow-listed` (sent as `granular`) omits provider-safe operations, `never` removes the chain from tool execution. An omitted option inherits Codex config and is treated as unverified (serve warns when tool restrictions exist) |
-| ACP direct, verified | Host-advertised `fs` reverse calls | Guard-mediated only after target validation proves the agent honors them |
-| ACP relay or unverified | None trustworthy | Their only possible boundary is a container DartClaw cannot mediate for ACP, so registration is refused at startup; ACP runs on the host only |
+| Codex app-server | `item/commandExecution`, `item/fileChange`, and MCP approval requests handled by `CodexHarness` | Approval response is the only interception point. `on-request` is the intended posture, `unless-allow-listed` (sent as a `granular` object) omits provider-safe operations, `never` removes the chain from tool execution. An omitted option inherits Codex config and is treated as unverified (serve warns when tool restrictions exist) |
+| ACP | `fs` reverse calls and permission requests the agent chooses to send | Requests are checked, the process is not confined. It runs on the host with the service user's access, so startup needs `runs_unguarded_on_host: true` |
 
 The Claude hook is registered without a matcher so every built-in and dynamically named MCP call reaches the chain; the provider inventory is extensible and a static filter would let excluded names bypass policy. A hook exception denies the call, and an allowed call has `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` stripped from a Bash `env` input. The `initialize` handshake also registers `PostToolUse` (stdout audit only), `PermissionDenied` (feeds `ToolPermissionDeniedEvent`, audited as `guard: PermissionDenied`), and `PreCompact`. Host spawns scrub the environment (`includeParentEnvironment: false`, the three nesting variables removed) and inherit Claude's user/project/local setting sources unless `providers.claude.inherit_user_settings: false` adds `--setting-sources project` ([ADR-027](../adrs/027-claude-harness-setting-sources-default.md)); container spawns are unchanged by it. Protocol detail: [control-protocol.md](control-protocol.md).
 
@@ -162,7 +161,7 @@ The interception point follows the provider, never the dispatching surface. Inte
 
 Bounds that carry over: a Codex workflow step under `approval: never` is not host-intercepted, and nothing in `packages/dartclaw_runtime/lib/src` refuses an ACP provider on the workflow surface, so a step naming an ACP agent leases an ACP worker with reverse-call mediation only, not the host tool gate. Two paths sit outside runner surfaces: inbound `/mcp` dispatch (base chain only; a declared `allowedTools` still narrows it through `StepToolsCallerPolicy`) and the content classifier's own provider spawn (no chain).
 
-**Source**: `packages/dartclaw_core/lib/src/harness/claude_code_harness.dart`, `codex_harness.dart`, `packages/dartclaw_acp/lib/src/acp_reverse_call_handlers.dart`, `acp_container_admission.dart`
+**Source**: `packages/dartclaw_core/lib/src/harness/claude_code_harness.dart`, `codex_harness.dart`, `packages/dartclaw_acp/lib/src/acp_reverse_call_handlers.dart`, `acp_harness_registrar.dart`
 
 ---
 
@@ -180,7 +179,7 @@ Evaluates canonical `shell` calls. It matches regex categories against the comma
 | Interpreter escape | `eval`, `bash/sh/zsh/dash -c`, `python -c`, `node -e`, `perl -e`, `ruby -e`, backticks, `xargs <interpreter>` |
 | Blocked pipe target | `sh bash zsh dash python python3 perl ruby node sed` |
 
-`guards.command.extra_blocked_patterns` extends the destructive list; `extra_blocked_pipe_targets` extends the pipe targets. `$(...)` is intentionally not blocked (the inner command is still scanned). Variable-expansion bypasses (`v=rm; $v -rf`), double quotes, and heredocs cannot be caught statically, so container isolation is the primary defense for that class.
+`guards.command.extra_blocked_patterns` extends the destructive list; `extra_blocked_pipe_targets` extends the pipe targets. `$(...)` is intentionally not blocked (the inner command is still scanned). Variable-expansion bypasses (`v=rm; $v -rf`), double quotes, and heredocs cannot be caught statically, so container isolation is the primary defense for that class. The patterns are POSIX: PowerShell's own verbs, such as `Remove-Item -Recurse`, match none of them.
 
 **Source**: `packages/dartclaw_kernel/lib/src/command_guard.dart`
 
@@ -203,7 +202,7 @@ Defaults: `no_access` for `**/.ssh`, `**/.gnupg`, `**/.aws/credentials`, `**/.ne
 
 ### NetworkGuard
 
-Evaluates `shell` (exfil patterns, then every `http(s)://`, `git@`, and `docker pull` registry host in the command) and `web_fetch` (the `url`). Any literal IPv4 or IPv6 host is blocked; other hosts must match the allowlist (`*.x` matches subdomains only, so list the apex separately).
+Evaluates `shell` (exfil patterns, then every `http(s)://`, `git@`, and `docker pull` registry host in the command, or the `ws.url` when Claude's `Monitor` opens a WebSocket instead of running one; an unreadable address blocks) and `web_fetch` (the `url`). Any literal IPv4 or IPv6 host is blocked; other hosts must match the allowlist (`*.x` matches subdomains only, so list the apex separately).
 
 Default allowlist: `github.com`, `*.github.com`, `api.anthropic.com`, `pypi.org`, `*.pypi.org`, `npmjs.com`, `*.npmjs.com`, `registry.npmjs.org`, `pub.dev`, `*.pub.dev`, `*.googleapis.com`, `dart.dev`, `*.dart.dev`, `crates.io`, `rubygems.org`, `stackoverflow.com`. Default exfil patterns: `curl ... | sh|bash|zsh|dash`, `wget -O - | sh|bash`, `curl` with `-d/--data*/-F/--form`, and `| base64`. `guards.network.extra_allowed_domains` and `extra_exfil_patterns` extend them; `guards.network.agent_overrides.<agent>.extra_domains` grants domains only when `GuardContext.agentId` matches.
 
@@ -219,7 +218,7 @@ Wraps `ToolPolicyCascade`; most restrictive wins:
 2. Agent deny: blocked for that logical agent.
 3. Agent allow (sandbox): when non-empty, a closed set.
 
-The main agent has no identity, so only layer 1 binds it. Provider-native names in policy entries are canonicalized at construction (`Bash` to `shell`); unknown entries stay literal. `TurnRunner` passes the logical-agent identity through `AgentHarness.turn`; Claude hooks, Codex approvals, ACP bindings, and the `/mcp` seam attach it to `GuardContext`. The search agent's sandbox is `{web_search, web_fetch}` on the provider-independent `restricted` worker profile with an exact provider capacity lease. Where container profiles are unavailable, this policy is the only host boundary (Codex `on-request` interception is the broadest; ACP covers only host reverse file calls and permission requests).
+The main agent has no identity, so only layer 1 binds it. Provider-native names in policy entries are canonicalized at construction (`Bash`, `Monitor` and `PowerShell` to `shell`); unknown entries stay literal. `TurnRunner` passes the logical-agent identity through `AgentHarness.turn`; Claude hooks, Codex approvals, ACP bindings, and the `/mcp` seam attach it to `GuardContext`. The search agent's sandbox is `{web_search, web_fetch}` on the provider-independent `restricted` worker profile with an exact provider capacity lease. Where container profiles are unavailable, this policy is the only host boundary (Codex `on-request` interception is the broadest; ACP covers only host reverse file calls and permission requests).
 
 **Source**: `packages/dartclaw_core/lib/src/agents/tool_policy_cascade.dart`
 
@@ -227,7 +226,7 @@ The main agent has no identity, so only layer 1 binds it. Provider-native names 
 
 Per-execution tool allowlist and read-only mode, rebound each turn by the lease. `null` allowlist is unrestricted; an empty list is closed only under `denyEmptyAllowlist`; session-local overrides win over the runner-wide list. Claude's `Skill`, `ToolSearch`, and (with an active output schema) `StructuredOutput` helpers pass.
 
-Read-only mode blocks `file_write`, `file_edit`, `memory_apply`, `memory_observe`, and every shell command not proven read-only: shell admission is an allowlist (`readOnlyShellCommands` and read-only git subcommands in `command_vocabulary.dart`), and a redirect, command substitution, env-assignment prefix, `sudo`, or unreadable command blocks. Workflow agent steps use `configJson.readOnly = true` plus a post-turn `git status` check against the task worktree or project checkout (`TaskReadOnlyGuard`), never against an agent-writable workspace; ordinary restricted tasks need an authenticated operator declaration.
+Read-only mode blocks `file_write`, `file_edit`, `memory_apply`, `memory_observe`, and every shell command not proven read-only: shell admission is an allowlist (`readOnlyShellCommands` and read-only git subcommands in `command_vocabulary.dart`), and a redirect, command substitution, env-assignment prefix, `sudo`, or unreadable command blocks. The proof reads POSIX syntax, so every `PowerShell` command blocks. Workflow agent steps use `configJson.readOnly = true` plus a post-turn `git status` check against the task worktree or project checkout (`TaskReadOnlyGuard`), never against an agent-writable workspace; ordinary restricted tasks need an authenticated operator declaration.
 
 **Source**: `packages/dartclaw_kernel/lib/src/task_tool_filter_guard.dart`, `packages/dartclaw_runtime/lib/src/task/task_read_only_guard.dart`
 
@@ -287,7 +286,7 @@ docker create --name dartclaw-<fnv1a8(dataDir)>-<profile>-<epoch><n> \
   dartclaw-agent:latest sleep infinity
 ```
 
-The data directory as a whole, with its credentials, logs, sessions and gateway token, is never mounted; only DartClaw-owned subdirectories are (`workspace/` rw, the clones dir, per-authority generated state, artifacts, the bridge binary). `DartclawRuntime` resolves a runtime directory that is or lies inside the data directory to `<data dir>/workspace` and logs one INFO line, so a `serve` started from its data directory (the `service install` layout) works in the workspace. `<project>`, a local-path project and a named agent's execution directory go through one rule (`container/data_dir_mount_rule.dart`): a source equal to or inside the data directory is skipped; a source containing it is bound with the mask volume above, which shows the data directory empty. `ProjectMutationService` asks the same rule, so an API-created local-path project it would skip is refused with `LOCAL_PATH_NOT_MOUNTABLE`. Sources inside DartClaw's own container-visible roots (`<data dir>/workspace`, the clones dir, an agent's own workspace) mount unchanged. `serve` logs one INFO line per skipped or masked source, and `containerPathForHostPath` refuses a host path that would translate into a mask.
+The data directory as a whole, with its credentials, logs, protected attachments and gateway token, is never mounted; only DartClaw-owned subdirectories are (`workspace/` rw, the clones dir, per-authority generated state, artifacts, the bridge binary). `DartclawRuntime` resolves a runtime directory that is or lies inside the data directory to `<data dir>/workspace` and logs one INFO line, so a `serve` started from its data directory (the `service install` layout) works in the workspace. `<project>`, a local-path project and a named agent's execution directory go through one rule (`container/data_dir_mount_rule.dart`): a source equal to or inside the data directory is skipped; a source containing it is bound with the mask volume above, which shows the data directory empty. `ProjectMutationService` asks the same rule, so an API-created local-path project it would skip is refused with `LOCAL_PATH_NOT_MOUNTABLE`. Sources inside DartClaw's own container-visible roots (`<data dir>/workspace`, the clones dir, an agent's own workspace) mount unchanged. `serve` logs one INFO line per skipped or masked source, and `containerPathForHostPath` refuses a host path that would translate into a mask.
 
 `start()` is single-use: a lost container is not recreated (its bridges died with it), the execution must acquire a new authority (`ContainerAuthorityLostException`).
 
@@ -353,7 +352,7 @@ Research scope is authenticated independently of placement. Owner-controlled ses
 
 `ContainerManager.ownedContainers` lists all states with `ps -a --filter label=dartclaw.data-dir=<data dir>`; `reclaimOwnedContainers` removes each and its generated state with a warning. `SecurityWiring` runs it after the boot probe (before image checks) and after lease cleanup on shutdown. Runtime calls time out at 5 s and failures warn without failing wiring. `serve` forces exit when shutdown exceeds 10 s, which can interrupt the shutdown reclaim; the next boot's reclaim removes what remains. There is no periodic or prefix sweep, and unlabelled pre-release leaks need manual removal.
 
-`ContainerHealthMonitor` polls every watched authority container (10 s, 5 s per check). `docker inspect` failures yield `unknown`, which holds the last state rather than reading as a crash. Transitions fire `ContainerCrashedEvent` and `ContainerStartedEvent`, attributed to the execution's task. An authority is unwatched before teardown so a normal release is never reported as a crash.
+`ContainerHealthMonitor` polls every watched authority container (10 s, 5 s per check). `docker inspect` failures yield `unknown`, which holds the last state rather than reading as a crash. A running-to-stopped transition fires `ContainerCrashedEvent`, attributed to the execution's task; a recovery is logged. An authority is unwatched before teardown so a normal release is never reported as a crash.
 
 **Source**: `packages/dartclaw_runtime/lib/src/container/container_health_monitor.dart`, `runtime/security_wiring.dart`
 
@@ -392,7 +391,7 @@ The agent needs provider API access but must never hold the credential. The host
 
 [![Security: container authority lifecycle](diagrams/security-authority-lifecycle.svg)](diagrams/security-authority-lifecycle.svg)
 
-Acquisition is `SecurityWiring.acquireContainerAuthority`: `authority.ready` must complete within 30 s of the bridges starting or the authority is released, since startup is local process work and a turn never runs on a partial boundary. Release runs identically on success, failure, cancellation, and quarantine: a failed revoke is logged and destroy still runs, and a destroy whose removal cannot be confirmed rethrows so release stays retryable. `ContainerStoppedEvent` fires only after removal is confirmed.
+Acquisition is `SecurityWiring.acquireContainerAuthority`: `authority.ready` must complete within 30 s of the bridges starting or the authority is released, since startup is local process work and a turn never runs on a partial boundary. Release runs identically on success, failure, cancellation, and quarantine: a failed revoke is logged and destroy still runs, and a destroy whose removal cannot be confirmed rethrows so release stays retryable.
 
 The boundary is POSIX-only; there is no weaker native-Windows credential transport.
 
@@ -452,7 +451,7 @@ The askpass scripts read the secret from a helper file in `<data_dir>/git-askpas
 
 ### Subprocess Hygiene and Git Runner
 
-Sensitive workflow and git paths run through `SafeProcess` (`dartclaw_kernel`). `start`/`run` require an explicit `EnvPolicy` and always set `includeParentEnvironment: false`. `EnvPolicy.sanitize` strips `*_API_KEY`, `*_ACCESS_KEY`, `*_SECRET`, `*_TOKEN`, `*_CREDENTIAL(S)`, `*_PASSWORD` and, given an allowlist, keeps only the names on it, so an allowlisted name that matches a strip pattern is still stripped; workflow bash steps use it with `security.bash_step.env_allowlist` (default: `PATH`, `HOME`, `LANG`, `LC_*`, `TZ`, `USER`, `SHELL`, `TERM`) and `extra_strip_patterns`. Workflow harness workers receive an explicit sanitized spawn environment through the same contract.
+Sensitive workflow and git paths run through `SafeProcess` (`dartclaw_kernel`). `start`/`run` require an explicit `EnvPolicy` and always set `includeParentEnvironment: false`. `EnvPolicy.sanitize` strips `*_API_KEY`, `*_ACCESS_KEY`, `*_SECRET`, `*_TOKEN`, `*_CREDENTIAL(S)`, `*_PASSWORD` and, given an allowlist, keeps only the names on it, so an allowlisted name that matches a strip pattern is still stripped; workflow bash steps use it with `security.bash_step.env_allowlist` (default: `PATH`, `HOME`, `LANG`, `LC_*`, `TZ`, `USER`, `SHELL`, `TERM`). Workflow harness workers receive an explicit sanitized spawn environment through the same contract.
 
 Every production git subprocess goes through `runGit(...)` (`packages/dartclaw_kernel/lib/src/process/git_runner.dart`), the only production caller of `SafeProcess.git`; `dev/fitness/test/safe_process_usage_test.dart` fails the build on a direct call anywhere under `packages/*/lib` or `apps/*/lib`. `EnvPolicy.credentialPlan` keeps the git-safe baseline, strips parent secrets, and overlays the caller's `ProcessEnvironmentPlan`. `noSystemConfig: true` is the default (`GIT_CONFIG_NOSYSTEM=1`), so a new call site cannot inherit the unsafe posture by omission: worktree setup/cleanup, the task-accept commit path, the workflow git port, workflow-orchestrated checkouts, and CLI workflow git calls take it, because system-level filter drivers or hooks would otherwise run inside DartClaw's automation.
 
@@ -477,11 +476,16 @@ The pipeline is built in `Server._buildPipeline`. `auth_mode: none` installs `lo
 - **Gateway token**: 32 `Random.secure()` bytes as 64 hex chars, persisted to `<data_dir>/gateway_token` (atomic write, `chmod 600`), compared in constant time; a blank token is rejected. `dartclaw token rotate` generates a new one and invalidates every cookie and source link.
 - **Startup banner**: when stderr is a terminal, `serve` prints `http://<host>:<port>/?token=<token>`, so the token lands in terminal scrollback and any captured session. Rotate it after sharing one.
 - **Session cookie**: `base64url({"iat": unix_ms}).base64url(HMAC-SHA256(payload, gateway token))`, 30-day TTL, `dart_session; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` plus `Secure` when `auth.cookie_secure`. No server-side state.
-- **Failed auth**: `recordFailedAuth` fires `FailedAuthEvent` and counts on `AuthRateLimiter` (5 failures per minute per remote key by default; `auth.trusted_proxies` governs which `X-Forwarded-For` is honored). Success resets the window.
+- **Failed auth**: `recordFailedAuth` fires `FailedAuthEvent` and counts on `AuthRateLimiter` (5 failures per minute per remote key by default; `auth.trusted_proxies` governs which `X-Forwarded-For` is honored). Success resets the window. `GuardAuditSubscriber` records each failure in the guard audit log and logs one warning: guard `FailedAuth`, hook the surface (`gateway`, `login`, `mcp`, `source_link`, `webhook`), verdict `block`, the fixed reason code and the remote key as peer. The request path and the credential are never recorded. An address past its limiter budget adds nothing, and each surface writes at most 20 entries per minute, so rotating addresses cannot flood the log.
 - **Request log**: `logRequests` writes the full URI, so its logger (`_sanitizedLogger`, `server_deps.dart`) rewrites the `token` (gateway bootstrap), `t` (signed source link) and `secret` (WhatsApp webhook) query values to `REDACTED`.
 - **`auth_mode: none`** grants every request local-admin context; `originHostGuardMiddleware` then requires loopback `server.host` and `Host` for writes.
 
 **Source**: `packages/dartclaw_runtime/lib/src/auth/` (`auth_middleware.dart`, `session_token.dart`, `token_service.dart`, `auth_rate_limiter.dart`, `request_auth_context.dart`)
+
+Connected inspection at `POST /api/operator/status` runs after normal storage admission and checks administrator
+authority before parsing the lookup body. An MCP credential carries no administrator rights on this path. HTTP has
+no disposition endpoint. The operator [submits protected evidence locally](../../docs/guide/cli-operations.md#operator-recovery)
+under the verified installation writer.
 
 ### Inbound MCP Authentication
 
@@ -544,7 +548,7 @@ Three gates decide whether a chat sender may change shared state. All use `Gover
 - *Resolver kind.* The control is the one place a gate's resolver is built, stored as-is on the review feedback row each resolution appends in the transaction of its run update ([workflow-architecture.md](workflow-architecture.md#82-approval)): `admin` for the web entry, a click's sender as `channelReviewResolver` classifies it (`admin` only when listed in a non-empty `governance.admin_senders`, else `channel`), and `agent` for a tool call with the turn's channel and sender. A resolution whose row cannot be written does not take effect.
 - *Audit.* Guard `RunApprovalGate`; hook `button`, `tool`, or `web`; verdict `pass`/`block`; decision `allow`, `deny`, or `error`; `channel`; sender in `peerId`/`principal`; `tool` `resume`, `cancel`, `requestChanges` (`checkRequestChanges` for a refused check); `reason` on refusal, failure, or an allowed revision; `runId`, `stepId`.
 
-**Task review gate**: a chat review card (Google Chat's `task_accept`/`task_reject`; Slack renders no review buttons) is gated by `adminGatedReviewHandler` (`task/channel_review_gate.dart`, applied by `ChannelWiring`): non-admin clicks are refused and leave the task in review. An admitted click is recorded with `channelReviewResolver` on a `review_feedback` row committed with the transition; a click naming no sender is refused, since its row could not say who resolved it. Entries use guard `TaskReviewGate`, hook `button` or `tool`, the task ID in `reason`; no nonce. The `task_review` tool (also `push_back`) admits a chat turn through the same rule (`admitTaskReview`) and refuses delegated turns; `task_bind`/`task_unbind` do the same for `/bind` and `/unbind`, with refusals audited under guard `ReservedCommand`, hook `tool`. HTTP review routes are unchanged. Web turns and callers with no turn are not gated.
+**Task review gate**: a chat review card (Google Chat's `task_accept`/`task_reject`; Slack renders no review buttons) is gated by `adminGatedReviewHandler` (`task/channel_review_gate.dart`, applied by `ChannelWiring`): non-admin clicks are refused and leave the task in review. An admitted click is recorded with `channelReviewResolver` on a `review_feedback` row committed with the transition; a click naming no sender is refused, since its row could not say who resolved it. Entries use guard `TaskReviewGate`, hook `button` or `tool`, the task ID in `reason`; no nonce. The `task_review` tool (also `push_back`) admits a chat turn through the same rule (`admitTaskReview`) and refuses delegated turns. HTTP review routes are unchanged. Web turns and callers with no turn are not gated.
 
 ### Webhooks
 
@@ -554,7 +558,7 @@ Project-number audiences require the Chat service account as issuer and its sign
 
 Webhook routes sit outside the gateway middleware (exact public paths plus the `/webhook/` prefix) and each verifies itself, so a new route there must bring its own check. WhatsApp GOWA (`/webhook/whatsapp`) uses a shared secret in the URL query, compared in constant time; Google Chat verifies a JWT (`GoogleJwtVerifier`); GitHub verifies `X-Hub-Signature-256` and requires an `x-github-delivery` id; Slack is below. The Slack path is public only when the Events handler exists (`channels.slack.mode: events`), as an exact path. Signal uses a local sidecar, not a webhook.
 
-**Slack Events signature**: Slack signs every delivery with `X-Slack-Signature: v0=<hex>`, HMAC-SHA256 under the signing secret over `v0:<X-Slack-Request-Timestamp>:<raw body>`. `SlackEventsHandler` (framework-neutral, `dartclaw_slack`) refuses a timestamp more than 300 s from now in either direction and compares the HMAC (`crypto` `Digest` equality) over the exact received bytes; nothing decodes the body first and an empty signing secret verifies nothing. A refusal is `401` with `missing_slack_signature`, `stale_slack_timestamp`, or `invalid_slack_signature`; the route fires `FailedAuthEvent` (`source: webhook`) and writes one audit entry (guard `slack_signature`, hook `webhook`, verdict `block`, channel `slack`, remote key as peer). No other webhook audits a failed verification, and no throttle applies. The signing secret, bot token, and app token are registered with `MessageRedactor` as literals.
+**Slack Events signature**: Slack signs every delivery with `X-Slack-Signature: v0=<hex>`, HMAC-SHA256 under the signing secret over `v0:<X-Slack-Request-Timestamp>:<raw body>`. `SlackEventsHandler` (framework-neutral, `dartclaw_slack`) refuses a timestamp more than 300 s from now in either direction and compares the HMAC (`crypto` `Digest` equality) over the exact received bytes; nothing decodes the body first and an empty signing secret verifies nothing. A refusal is `401` with `missing_slack_signature`, `stale_slack_timestamp`, or `invalid_slack_signature`; the route fires `FailedAuthEvent` (`source: webhook`), which is audited like every webhook's failed verification (see [HTTP authentication](#http-authentication)). No request throttle applies. The signing secret, bot token, and app token are registered with `MessageRedactor` as literals.
 
 **Shared helpers** (`dartclaw_core`, `auth/webhook_http.dart`): `readBoundedBytes` (checks the declared length and every chunk, stops at the first chunk over the limit), `resolveRemoteKey` (first `X-Forwarded-For` entry only when the peer is a trusted proxy), `publishFailedAuthEvent`, and `maxWebhookPayloadBytes` (1 MiB), which every unauthenticated POST endpoint applies.
 
@@ -562,7 +566,7 @@ Webhook routes sit outside the gateway middleware (exact public paths plus the `
 
 ### Channel Access Control
 
-`ChannelInboundGate` decides admission for every channel: DM access, then group access (`allowlist`, `open`, `disabled`), then mention gating. `DmAccessController` modes: `pairing` (unknown senders get a code; the operator confirms in the web UI), `allowlist`, `open`, `disabled`. Pairing codes are 8 characters from an ambiguity-free charset, at most 3 pending, 1-hour expiry with eviction on access. Channel adapters and delivery: [channel-messaging-architecture.md](channel-messaging-architecture.md).
+`ChannelInboundGate` decides admission for every channel: DM access, then group access (`allowlist`, `open`, `disabled`), then mention gating. `DmAccessController` modes: `pairing` (unknown senders get a code; the operator confirms in the web UI and chooses whether to grant development access), `allowlist`, `open`, `disabled`. Pairing codes are 8 characters from an ambiguity-free charset, at most 3 pending, 1-hour expiry with eviction on access. Channel adapters and delivery: [channel-messaging-architecture.md](channel-messaging-architecture.md).
 
 **Source**: `packages/dartclaw_core/lib/src/channel/inbound_gate.dart`, `dm_access.dart`
 
@@ -624,9 +628,9 @@ Every guard decision that matters ends up as an `AuditEntry` in date-partitioned
 
 **Two write paths with different guarantees**:
 
-Chain verdicts (warn and block only; pass is not recorded) flow `GuardChain.onVerdict`, `GuardBlockEvent`, `GuardAuditSubscriber`, `GuardAuditLogger.logVerdict`, fire-and-forget (see the [guard chain figure](diagrams/security-guard-chain.svg)). Explicit decisions (egress, `/mcp` dispatch, run, task and knowledge gates, DB egress, Slack signature) call `GuardAuditLogger.writeEntry`, which is awaited.
+Chain verdicts (warn and block only; pass is not recorded) flow `GuardChain.onVerdict`, `GuardBlockEvent`, `GuardAuditSubscriber`, `GuardAuditLogger.logVerdict`, fire-and-forget (see the [guard chain figure](diagrams/security-guard-chain.svg)). Explicit decisions (egress, `/mcp` dispatch, run, task and knowledge gates, DB egress) call `GuardAuditLogger.writeEntry`, which is awaited.
 
-- `logVerdict` logs at INFO for pass and WARNING for warn and block (a guard that throws or times out logs SEVERE in `GuardChain`), appends to the file via a chained `_pendingWrite` future (no interleaving), and never delays the verdict. `GuardAuditSubscriber` (`dartclaw_runtime`) also records `ToolPermissionDeniedEvent` as `guard: PermissionDenied`. `PostToolUse` is stdout-only.
+- `logVerdict` logs at INFO for pass and WARNING for warn and block (a guard that throws or times out logs SEVERE in `GuardChain`), appends to the file via a chained `_pendingWrite` future (no interleaving), and never delays the verdict. `GuardAuditSubscriber` (`dartclaw_runtime`) also records `ToolPermissionDeniedEvent` as `guard: PermissionDenied` and `FailedAuthEvent` as `guard: FailedAuth`. `PostToolUse` is stdout-only.
 - `writeEntry` is awaited so callers can fail closed: outbound MCP, `/mcp` dispatch, `KnowledgeWriteGate`, `WorkflowRunControl`, and DB egress refuse the action when the write fails. Refusal-only writers (`auditRefusal` for reserved commands and `task_*` tools, the Slack signature route) log a failed write and never change the refusal. A failed append resets the shared chain so one error cannot silence the trail.
 - `EventBus.fire` wraps delivery in `runZonedGuarded`: subscriber exceptions are logged and never reach the firing code.
 - Shutdown awaits `flush()` so queued appends are not lost.
@@ -658,7 +662,7 @@ Layer 5 protects a deployment from cost overruns, flooding, and runaway agents, 
 
 `governance.admin_senders` lists admin sender IDs, checked by `GovernanceConfig.isAdmin(senderId)`. **An empty list (default) makes every sender an admin** (recorded as `channel`, not `admin`, on review feedback rows). That suits a single-user deployment; in a group channel it lets every member run the emergency commands, change shared knowledge, resolve workflow approvals, and review tasks, so list the admins wherever a channel has more than one person.
 
-Admin status: exempts a sender from the per-sender rate limit and the `max_queued`/`max_pause_queued` caps (so with the default empty list those limits never fire); gates `/stop`, `/pause`, `/resume`, `/bind`, `/unbind`, the shared-write gate, the run approval gate, and chat task review ([Privileged Chat Actions](#privileged-chat-actions)). It does not exempt anyone from the global turn limit or the token budget.
+Admin status: exempts a sender from the per-sender rate limit and the `max_queued`/`max_pause_queued` caps (so with the default empty list those limits never fire); gates `/stop`, `/pause`, `/resume`, the shared-write gate, the run approval gate, and chat task review ([Privileged Chat Actions](#privileged-chat-actions)). It does not exempt anyone from the global turn limit or the token budget.
 
 ### Admission Sequence
 
@@ -706,7 +710,7 @@ The warn-once marker (`budget_warning_posted_at` in the daily summary) is persis
 
 | Mechanism | Counts | Triggers when | Checked |
 |-----------|--------|---------------|---------|
-| Turn chain depth | consecutive non-human-initiated turns per session; reset by a human message | depth exceeds `max_consecutive_turns` | pre-turn |
+| Turn chain depth | consecutive non-human-initiated turns per session; reset by a human message or a scheduled job's own fire, not by turns of agents it calls | depth exceeds `max_consecutive_turns` | pre-turn |
 | Token velocity | tokens in a rolling `velocity_window_minutes` per session | total exceeds `max_tokens_per_minute * velocity_window_minutes` | pre-turn; recorded post-turn |
 | Tool fingerprint | consecutive identical tool calls (tool name + key-sorted canonical JSON arguments) within one turn | count reaches `max_consecutive_identical_tool_calls` | mid-turn, on each tool call |
 
@@ -738,17 +742,11 @@ A non-admin reserved command is refused with "Only admin senders can use this co
 
 **Source**: `packages/dartclaw_runtime/lib/src/emergency/emergency_stop_handler.dart`, `governance/pause_controller.dart`, `runtime/reserved_command_handler.dart`, `api/emergency_stop_routes.dart`, `api/slash_command_handler.dart`
 
-### Thread Binding and Attribution
-
-After the per-sender rate limit, a thread binding supplies the associated task ID to the ordinary channel turn.
-The incoming channel session supplies the history, reader and execution policy. The binding grants no access to the
-task transcript. Admin checks gate `/bind` and `/unbind`. Run bindings hold threads for `workflow.chat_notifications`,
-and explicit task-binding writers refuse a thread held by a run.
+### Task Attribution
 
 The host sets `Task.origin` and `Task.createdBy`. A channel origin records its channel, recipient, sender and
 admitting row when available. `TaskService.create` drops a client-supplied `origin` in `configJson`; the request's
-`surface` field accepts only `cli`. See [binding lifecycle](channel-messaging-architecture.md#53-reply-context-and-lifecycle)
-and [task provenance](task-execution-architecture.md).
+`surface` field accepts only `cli`. See [task provenance](task-execution-architecture.md).
 
 ### Governance Configuration
 
@@ -810,7 +808,7 @@ guards:
 guard_audit:
   max_retention_days: 30         # 0 keeps all
 security:
-  bash_step: { env_allowlist: [...], extra_strip_patterns: [] }
+  bash_step: { env_allowlist: [...] }
 container:
   enabled: false                 # unset = false; true isolates or refuses to start
   image: dartclaw-agent:latest

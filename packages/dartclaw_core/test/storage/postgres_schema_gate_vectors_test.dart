@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dartclaw_core/dartclaw_core.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
@@ -11,7 +13,7 @@ void main() {
         (extension: false, type: true),
         (extension: true, type: false),
       ]) {
-        final backend = PostgresVectorSchemaTestBackend.current(
+        final backend = PostgresVectorSchemaTestBackend(
           extensionAvailable: availability.extension,
           typeAvailable: availability.type,
         );
@@ -29,7 +31,7 @@ void main() {
     });
 
     test('proves qualified cast, dimension, norm, and cosine capabilities', () async {
-      final backend = PostgresVectorSchemaTestBackend.current();
+      final backend = PostgresVectorSchemaTestBackend();
       await PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: 'db.example:5432/app');
 
       final capability = backend.queries.singleWhere((call) => call.sql.contains('CAST(CAST'));
@@ -43,7 +45,7 @@ void main() {
     });
 
     test('turns inaccessible capabilities into content-free administrator guidance', () async {
-      final backend = PostgresVectorSchemaTestBackend.current(failCapability: true);
+      final backend = PostgresVectorSchemaTestBackend(failCapability: true);
       await expectLater(
         PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: 'db.example:5432/app'),
         throwsA(
@@ -55,7 +57,7 @@ void main() {
     });
 
     test('does not translate programming errors into extension guidance', () async {
-      final backend = PostgresVectorSchemaTestBackend.current(programmingFailure: true);
+      final backend = PostgresVectorSchemaTestBackend(programmingFailure: true);
       await expectLater(
         PostgresSchemaGate.preflightVectorExtension(backend, databaseIdentity: 'db.example:5432/app'),
         throwsA(isA<StateError>().having((error) => error.message, 'message', 'programming sentinel')),
@@ -63,107 +65,23 @@ void main() {
     });
   });
 
-  group('PostgreSQL vector projection schema', () {
-    test('lexical-only preparation never queries or creates pgvector objects', () async {
-      final backend = PostgresVectorSchemaTestBackend.empty();
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: 'db.example:5432/app');
-
-      expect(
-        backend.queries.every((call) => !call.sql.contains('pg_extension') && !call.sql.contains('public.vector')),
-        isTrue,
-      );
-      expect(backend.executed.every((sql) => !sql.contains('public.vector') && !sql.contains('_vectors')), isTrue);
-    });
-
-    test('validates authoritative state first and bootstraps all vector tables atomically', () async {
-      final backend = PostgresVectorSchemaTestBackend.current();
-      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app');
-
-      expect(backend.transactions, 1);
-      expect(backend.relations, containsAll(['memory_vectors', 'conversation_vectors', 'evidence_vectors']));
-      expect(backend.executed.where((sql) => sql.startsWith('CREATE TABLE')).length, 3);
-      expect(backend.executed.join('\n'), allOf(contains('public.vector'), isNot(contains('bytea'))));
-
-      final writes = backend.executed.length;
-      await PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app');
-      expect(backend.executed.length, writes);
-    });
-
-    test('refuses partial and incompatible projections with derived-only recovery', () async {
-      final orphanedIndex = PostgresVectorSchemaTestBackend.current(vectorIndexes: const {'memory_vectors_lookup_idx'});
-      for (final backend in [
-        orphanedIndex,
-        PostgresVectorSchemaTestBackend.current(vectorTables: const {'memory_vectors'}),
-        PostgresVectorSchemaTestBackend.current(
-          vectorTables: const {'memory_vectors', 'conversation_vectors', 'evidence_vectors'},
-          vectorIndexes: const {
-            'memory_vectors_lookup_idx',
-            'conversation_vectors_lookup_idx',
-            'evidence_vectors_lookup_idx',
-          },
-          mismatchedVectorColumn: true,
-        ),
-      ]) {
-        await expectLater(
-          PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
-          throwsA(
-            isA<SchemaIncompatibleException>()
-                .having(
-                  (error) => error.action,
-                  'action',
-                  contains('memory_vectors, conversation_vectors and evidence_vectors'),
-                )
-                .having((error) => error.action, 'authoritative isolation', isNot(contains('database'))),
-          ),
-        );
-        expect(backend.transactions, 0);
-      }
-    });
-
-    test('refuses vector tables when their explicit lookup indexes are absent', () async {
-      final backend = PostgresVectorSchemaTestBackend.current(
-        vectorTables: const {'memory_vectors', 'conversation_vectors', 'evidence_vectors'},
-      );
-
-      await expectLater(
-        PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
-        throwsA(
-          isA<SchemaIncompatibleException>().having(
-            (error) => error.differences,
-            'differences',
-            unorderedEquals([
-              'missing index memory_vectors_lookup_idx',
-              'missing index conversation_vectors_lookup_idx',
-              'missing index evidence_vectors_lookup_idx',
-            ]),
-          ),
-        ),
-      );
-      expect(backend.transactions, 0);
-    });
-
-    test('refuses an absent authoritative namespace before creating vector tables', () async {
-      final backend = PostgresVectorSchemaTestBackend.empty();
-      await expectLater(
-        PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
-        throwsA(isA<SchemaIncompatibleException>()),
-      );
-      expect(backend.executed, isEmpty);
-      expect(backend.transactions, 0);
-    });
-
-    test('failed vector bootstrap rolls back every optional object', () async {
-      final backend = PostgresVectorSchemaTestBackend.current(failVectorExecuteAt: 3);
-      await expectLater(
-        PostgresSchemaGate.prepareVectorProjection(backend, databaseIdentity: 'db.example:5432/app'),
-        throwsStateError,
-      );
-      expect(
-        backend.relations,
-        isNot(anyOf(contains('memory_vectors'), contains('conversation_vectors'), contains('evidence_vectors'))),
-      );
-      expect(backend.vectorIndexes, isEmpty);
-      expect(backend.authoritativeRows, 7);
-    });
+  test('hybrid setup refuses a database without pgvector before writing either store', () async {
+    final root = await Directory.systemTemp.createTemp('vector-refusal-');
+    addTearDown(() => root.delete(recursive: true));
+    final backend = PostgresVectorSchemaTestBackend(extensionAvailable: false);
+    await expectLater(
+      PostgresSchemaGate.prepare(
+        backend,
+        databaseIdentity: 'db.example:5432/app',
+        installation: PostgresInstallation(root, hybrid: true),
+        initialize: true,
+      ),
+      throwsA(
+        isA<SchemaIncompatibleException>().having((error) => error.action, 'action', contains('CREATE EXTENSION')),
+      ),
+    );
+    expect(backend.executed, isEmpty);
+    expect(backend.transactions, 0);
+    expect(await root.list().toList(), isEmpty);
   });
 }

@@ -57,8 +57,8 @@ final class ProviderExecutionVerdict {
 ///
 /// Compatibility is derived from what the deployment can actually enforce —
 /// which surfaces implement the provider and whether its container execution
-/// has credential and host-capability mediation — never from a topology label,
-/// a profile ID, or the presence of a container manager.
+/// has credential and host-capability mediation — never from a
+/// profile ID or the presence of a container manager.
 final class ProviderExecutionSupport {
   /// Creates a support record.
   const new({required this.providerId, required this.registrationYamlPath, this.containerMediationGap});
@@ -70,9 +70,7 @@ final class ProviderExecutionSupport {
 
   /// Compatibility computed for an ACP registration.
   ///
-  /// No ACP container combination is mediated. A registration that *requires* a
-  /// container therefore has no runnable combination at all, and
-  /// `dartclaw_acp` rejects it at startup on [containerMediationGap].
+  /// No ACP container combination is mediated, so ACP runs on the host only.
   new acp(String providerId)
     : this(
         providerId: providerId,

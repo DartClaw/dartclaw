@@ -26,12 +26,6 @@ class CommonChannelFields<TGroupAccess extends Enum> {
   /// Additional regex patterns treated as bot mentions in groups.
   final List<String> mentionPatterns;
 
-  /// Optional prefix template applied to outbound responses before chunking.
-  final String? responsePrefix;
-
-  /// Maximum size of each outbound text chunk.
-  final int maxChunkSize;
-
   /// Creates immutable shared channel configuration fields.
   const new({
     required this.enabled,
@@ -41,8 +35,6 @@ class CommonChannelFields<TGroupAccess extends Enum> {
     required this.groupAllowlist,
     required this.requireMention,
     required this.mentionPatterns,
-    required this.responsePrefix,
-    required this.maxChunkSize,
   });
 
   /// Parses shared channel configuration fields from YAML.
@@ -53,8 +45,6 @@ class CommonChannelFields<TGroupAccess extends Enum> {
     required DmAccessMode defaultDmAccess,
     required TGroupAccess defaultGroupAccess,
     required TGroupAccess? Function(String value) parseGroupAccess,
-    String? defaultResponsePrefix,
-    int defaultMaxChunkSize = 4000,
   }) {
     final enabled = _parseBool(yaml['enabled'], warns, field: '$channelName.enabled', defaultValue: false);
 
@@ -104,20 +94,6 @@ class CommonChannelFields<TGroupAccess extends Enum> {
       field: '$channelName.require_mention',
       defaultValue: true,
     );
-    final responsePrefix = defaultResponsePrefix == null
-        ? null
-        : _parseString(
-            yaml['response_prefix'],
-            warns,
-            field: '$channelName.response_prefix',
-            defaultValue: defaultResponsePrefix,
-          );
-    final maxChunkSize = _parsePositiveInt(
-      yaml['max_chunk_size'],
-      warns,
-      field: '$channelName.max_chunk_size',
-      defaultValue: defaultMaxChunkSize,
-    );
 
     return CommonChannelFields(
       enabled: enabled,
@@ -127,8 +103,6 @@ class CommonChannelFields<TGroupAccess extends Enum> {
       groupAllowlist: groupAllowlist,
       requireMention: requireMention,
       mentionPatterns: mentionPatterns,
-      responsePrefix: responsePrefix,
-      maxChunkSize: maxChunkSize,
     );
   }
 
@@ -140,20 +114,14 @@ class CommonChannelFields<TGroupAccess extends Enum> {
     return defaultValue;
   }
 
-  static String _parseString(Object? raw, List<String> warns, {required String field, required String defaultValue}) {
-    if (raw is String) return raw;
-    if (raw != null) {
-      warns.add('Invalid type for $field: "${raw.runtimeType}" — using default');
-    }
-    return defaultValue;
-  }
-
-  static int _parsePositiveInt(Object? raw, List<String> warns, {required String field, required int defaultValue}) {
+  /// Reads `max_chunk_size`, the outbound chunk limit in characters, for a channel whose limit is configurable.
+  static int readMaxChunkSize(String channelName, Map<String, dynamic> yaml, List<String> warns) {
+    final raw = yaml['max_chunk_size'];
     if (raw is int && raw > 0) return raw;
     if (raw != null) {
-      warns.add('Invalid $field: "$raw" – using default');
+      warns.add('Invalid $channelName.max_chunk_size: "$raw" – using default');
     }
-    return defaultValue;
+    return 4000;
   }
 
   static T _parseEnum<T extends Enum>(

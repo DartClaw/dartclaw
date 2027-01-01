@@ -218,6 +218,9 @@ class HarnessFactory {
   /// Whether the provider's harness can enforce an empty work-tool surface.
   bool supportsNoWorkToolsFor(String providerId) => _probeFor(providerId)?.supportsNoWorkTools ?? false;
 
+  /// Whether the provider's harness enforces a ceiling on the turns inside one exchange.
+  bool supportsMaxTurnsFor(String providerId) => _probeFor(providerId)?.supportsMaxTurns ?? false;
+
   AgentHarness? _probeFor(String providerId) {
     final factory = _factories[providerId];
     if (factory == null) return null;

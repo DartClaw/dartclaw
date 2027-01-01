@@ -23,18 +23,22 @@ void registerSessionConversationRoutes(
     if (!requestHasAdminAccess(request)) {
       return errorResponse(403, 'CONVERSATION_FORBIDDEN', 'Conversation state requires operator/admin access');
     }
+    final view = request.url.queryParameters['view'];
+    if (view != null && view != 'current') return errorResponse(400, 'INVALID_INPUT', 'view must be current');
+    final currentOnly = view != null;
     final session = await sessions.getSession(id);
     if (session == null) {
       return errorResponse(404, 'SESSION_NOT_FOUND', 'Session not found');
     }
-    final state = await conversation.snapshot(id);
-    final storedMessages = await conversation.visibleMessages(id);
-    final latest = storedMessages.lastOrNull;
+    final state = await conversation.snapshot(id, currentOnly: currentOnly);
+    // Finding the latest visible message reads the whole transcript.
+    final latest = currentOnly ? null : (await conversation.visibleMessages(id)).lastOrNull;
     final status = turns.turnStatus(id);
     return jsonResponse(200, {
       ..._snapshotJson(
         id,
         state,
+        currentOnly: currentOnly,
         effectiveContext: await effectiveContextView(
           session,
           state,
@@ -48,8 +52,7 @@ void registerSessionConversationRoutes(
       'activity': {
         'origin': session.channelKey ?? session.type.name,
         'ordinary_controls': session.type == SessionType.user || session.type == SessionType.main,
-        'message_id': latest?.id,
-        'message_cursor': latest?.cursor ?? 0,
+        if (!currentOnly) ...{'message_id': latest?.id, 'message_cursor': latest?.cursor ?? 0},
         'turn': status.toJson(),
       },
     });
@@ -240,17 +243,29 @@ List<Map<String, dynamic>> _objects(Object? value) {
       .toList(growable: false);
 }
 
+/// [currentOnly] drops settled work and history that [state] may still hold:
+/// a dispatch view keeps the latest settled submission, and a file-backed session keeps everything.
 Map<String, Object> _snapshotJson(
   String sessionId,
   ConversationState state, {
   Map<String, dynamic>? effectiveContext,
+  bool currentOnly = false,
 }) => {
   if (sessionId.isNotEmpty) 'session_id': sessionId,
   'revision': state.revision,
-  'submissions': state.submissions.map((submission) => submission.toJson()).toList(growable: false),
-  'queue': state.queue.map((submission) => submission.toJson()).toList(growable: false),
-  'records': state.records.map((record) => record.toJson()).toList(growable: false),
-  'branches': state.branches.map((branch) => branch.toJson()).toList(growable: false),
+  'submissions': [
+    for (final submission in state.submissions)
+      if (!currentOnly || !submission.workState.isTerminal) submission.toJson(),
+  ],
+  'queue': [
+    for (final submission in state.queue)
+      if (!currentOnly || !submission.workState.isTerminal) submission.toJson(),
+  ],
+  'records': [
+    for (final record in state.records)
+      if (!currentOnly || record.isPendingApproval) record.toJson(),
+  ],
+  if (!currentOnly) 'branches': state.branches.map((branch) => branch.toJson()).toList(growable: false),
   if (state.currentContext != null) 'current_context': state.currentContext!.toJson(),
   if (state.nextContext != null) 'next_context': state.nextContext!.toJson(),
   if (state.telemetry != null) 'telemetry': state.telemetry!.toJson(),

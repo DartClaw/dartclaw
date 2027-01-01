@@ -134,20 +134,25 @@ void main() {
       expect(report.warnings.single.message, contains('gitStrategy.integrationBranch: true'));
     });
 
-    test('invalid gitStrategy promotion produces validation error', () {
-      final def = WorkflowDefinition(
-        name: 'wf',
-        description: 'd',
-        steps: const [
-          WorkflowStep(id: 's', name: 'S', prompts: ['p']),
-        ],
-        gitStrategy: const WorkflowGitStrategy(promotion: 'invalid-promotion'),
-      );
+    for (final promotion in ['invalid-promotion', 'rebase']) {
+      test('gitStrategy promotion "$promotion" produces validation error', () {
+        final def = WorkflowDefinition(
+          name: 'wf',
+          description: 'd',
+          steps: const [
+            WorkflowStep(id: 's', name: 'S', prompts: ['p']),
+          ],
+          gitStrategy: WorkflowGitStrategy(promotion: promotion),
+        );
 
-      final errors = validator.validate(def).errors;
-      expect(errors, hasLength(1));
-      expect(errors.map((e) => e.message).join('\n'), contains('gitStrategy.promotion'));
-    });
+        final errors = validator.validate(def).errors;
+        expect(errors, hasLength(1));
+        expect(
+          errors.map((e) => e.message).join('\n'),
+          contains('gitStrategy.promotion must be one of merge, none; received "$promotion"'),
+        );
+      });
+    }
 
     test('auto and inline worktree values are accepted', () {
       for (final worktreeMode in [WorkflowGitWorktreeMode.auto, WorkflowGitWorktreeMode.inline]) {

@@ -12,6 +12,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
 import '../conversation/conversation_service.dart';
+import '../conversation/turn_completion.dart';
 import '../conversation/turn_attachments.dart' show metadataWithoutAttachmentContent;
 import '../concurrency/session_mutation_coordinator.dart';
 import '../auth/request_auth_context.dart';
@@ -185,7 +186,7 @@ void registerSessionMessageRoutes(
       final lifetime = isWebConversation
           ? await sessionMutations.run(id, () async {
               conversation.requireSession(await sessions.getSession(id), writable: true);
-              return (await sessions.getConversationState(id)).lifetime;
+              return (await sessions.getDispatchState(id)).lifetime;
             })
           : null;
 
@@ -328,9 +329,10 @@ Future<Response> _sendExistingSessionTurn({
       return (turnId: null, response: errorResponse(503, 'SERVER_STOPPING', 'The server is shutting down'));
     }
     try {
-      final persisted = await messages.insertMessage(
+      final persisted = await TurnCompletion.admit(
+        messages,
+        turnId: turnId,
         sessionId: sessionId,
-        role: 'user',
         content: message,
         metadata: richInput.metadataJson,
       );

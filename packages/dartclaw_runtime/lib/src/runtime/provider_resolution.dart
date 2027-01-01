@@ -36,6 +36,22 @@ String? evidenceWithheldNotice(DartclawConfig config, HarnessFactory harnessFact
       'receive no evidence. Set the default provider to a harness that supports toolless turns.';
 }
 
+/// Names the [providerIds] whose harness ignores a configured `agent.max_turns`.
+///
+/// A provider without a harness factory runs no turn, so it is not reported.
+String? maxTurnsIgnoredNotice(DartclawConfig config, HarnessFactory harnessFactory, Set<String> providerIds) {
+  final maxTurns = config.agent.maxTurns;
+  if (maxTurns == null) return null;
+  final ignoring = [
+    for (final id in providerIds)
+      if (harnessFactory.supports(id) && !harnessFactory.supportsMaxTurnsFor(id)) id,
+  ];
+  if (ignoring.isEmpty) return null;
+  return 'agent.max_turns: $maxTurns has no effect on these configured providers: ${ignoring.join(', ')}. '
+      'Their harness cannot limit the turns inside one exchange, so they run without that limit. '
+      'governance.turn_limits.turn_timeout applies to every provider.';
+}
+
 /// Which binary a provider ID spawns, with which options, in which family, and
 /// whether a harness registrar owns it.
 ///

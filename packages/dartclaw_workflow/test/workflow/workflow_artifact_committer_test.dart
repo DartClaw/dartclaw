@@ -216,7 +216,6 @@ void main() {
 
       expect(result.failed, isFalse);
       expect(result.committedPaths, isEmpty);
-      expect(result.skippedPaths, isEmpty);
       expect(git.events, isEmpty);
     });
 
@@ -600,7 +599,6 @@ void main() {
         expect(result.failed, isTrue);
         expect(result.fatal, isFalse);
         expect(result.failureReason, contains("required artifacts missing at HEAD for step 'plan': [plan.md]"));
-        expect(result.skippedPaths, ['plan.md']);
         expect(git.committed, isTrue);
       });
     });

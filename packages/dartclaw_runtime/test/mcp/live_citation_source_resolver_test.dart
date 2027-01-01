@@ -63,6 +63,7 @@ void main() {
         label: 'ignored',
         url: 'https://attacker.example/forged',
         author: 'invalid',
+        sourceTime: DateTime.utc(1999),
         provenance: 'invalid',
       );
       final expected = {
@@ -72,6 +73,7 @@ void main() {
         'label': evidenceFixtureSource,
         'url': evidenceFixtureUrl(id),
         'author': 'kim',
+        'sourceTime': '2026-11-01T00:00:00.000Z',
         'provenance': 'third-party',
       };
       final live = await hub.resolve(ref);
@@ -103,7 +105,7 @@ void main() {
     );
     final handlers = createMemoryHandlers(
       memoryIndex: memory,
-      memoryFile: MemoryFileService(baseDir: workspace.path, corpusService: corpus),
+      memoryFile: MemoryFileService(corpusService: corpus),
       corpusService: corpus,
       searchBackend: search,
     );

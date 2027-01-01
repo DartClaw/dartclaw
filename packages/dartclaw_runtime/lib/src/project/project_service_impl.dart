@@ -298,7 +298,7 @@ class ProjectServiceImpl implements ProjectService {
     if (project == null) throw ArgumentError('Project "$id" not found');
     final prepared = await _requireCompatibleAuth(project, persistFailure: true);
 
-    return _fetchProject(prepared, bypassCooldown: true);
+    return _fetchProject(prepared);
   }
 
   @override
@@ -662,7 +662,7 @@ class ProjectServiceImpl implements ProjectService {
     }
   }
 
-  Future<Project> _fetchProject(Project project, {required bool bypassCooldown}) async {
+  Future<Project> _fetchProject(Project project) async {
     if (project.remoteUrl.isEmpty) {
       return project;
     }

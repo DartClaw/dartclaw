@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 736" width="1000" height="736" role="img" aria-labelledby="title desc">
   <title id="title">Storage at a glance</title>
-  <desc id="desc">Three storage zones: authoritative files under the data directory, PostgreSQL with authoritative rows and derived search projections, and instance-local recovery files. Headless workflow runs replace the PostgreSQL rows with a file checkpoint under data_dir/standalone/.</desc>
+  <desc id="desc">The server stores originals and recovery claims in PostgreSQL. Protected files hold installation identity, uploaded bytes, workspaces and operator state. Standalone executions keep local checkpoints.</desc>
   <style>
 
     svg { --bg:#f6f7f9; --card:#ffffff; --ink:#1e2030; --ink2:#4c4f69; --ink3:#6c6f85; --rule:#ccd0da; --edge:#8c8fa1; --hi:#1e66f5; --on:#ffffff; --panel:#1e1e2e; --panel-ink:#cdd6f4; --panel-sub:#a6adc8; --panel-kick:#fab387;
@@ -65,7 +65,7 @@
     .band.inner { fill: none; stroke-dasharray: 3 4; }
     .mono-name { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13.5px; }
     .edges .el { --halo: color-mix(in srgb, var(--store) 6%, var(--bg)); }
-    svg:has(#sessions:hover) .edges :is(.f-sessions,.t-sessions) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#payload:hover) .edges :is(.f-payload,.t-payload) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#workspace:hover) .edges :is(.f-workspace,.t-workspace) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#config:hover) .edges :is(.f-config,.t-config) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#audit:hover) .edges :is(.f-audit,.t-audit) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
@@ -74,8 +74,8 @@
     svg:has(#mem:hover) .edges :is(.f-mem,.t-mem) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#rows:hover) .edges :is(.f-rows,.t-rows) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#backend:hover) .edges :is(.f-backend,.t-backend) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#turn:hover) .edges :is(.f-turn,.t-turn) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
-    svg:has(#webhook:hover) .edges :is(.f-webhook,.t-webhook) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#temp:hover) .edges :is(.f-temp,.t-temp) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
+    svg:has(#claims:hover) .edges :is(.f-claims,.t-claims) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
     svg:has(#standalone:hover) .edges :is(.f-standalone,.t-standalone) { opacity: 1; --ec: var(--hi); --ew: 2.6px; --em: url(#ah-hi); }
   </style>
   <defs>
@@ -93,27 +93,27 @@
 
   <text class="kick" x="24" y="32">STORAGE · AUTHORITY AND DERIVATION</text>
   <text class="title" x="24" y="58">Storage at a glance</text>
-  <text class="lede" x="24" y="80">Files and PostgreSQL are the two authorities. Search rows are derived from files and rebuilt, never the reverse.</text>
+  <text class="lede" x="24" y="80">Recover durable conversations from PostgreSQL, original bytes from the matching attachment volume and memory from the workspace.</text>
 
   <g class="k-store"><rect class="band" x="16" y="104" width="336" height="490" rx="14"/><text class="kick" x="32" y="126">FILES UNDER data_dir · AUTHORITATIVE</text></g>
   <g class="k-store"><rect class="band" x="392" y="104" width="324" height="490" rx="14"/><text class="kick" x="408" y="126">POSTGRESQL 14+ · ROWS AND PROJECTIONS</text></g>
-  <g class="k-neu"><rect class="band" x="744" y="104" width="240" height="236" rx="14"/><text class="kick" x="760" y="126">LOCAL · NOT REPLICATED</text></g>
+  <g class="k-store"><rect class="band" x="744" y="104" width="240" height="236" rx="14"/><text class="kick" x="760" y="126">SERVER · ISOLATION</text></g>
   <g class="k-neu"><rect class="band" x="744" y="360" width="240" height="234" rx="14"/><text class="kick" x="760" y="382">STANDALONE · HEADLESS RUNS</text></g>
 
   <g class="edges">
-    <g class="e dash f-sessions t-conv"><path d="M340,172 H402"/><text class="el" x="371" y="164" text-anchor="middle">derives</text></g>
-    <g class="e dash f-workspace t-mem"><path d="M340,260 H402"/><text class="el" x="371" y="252" text-anchor="middle">derives</text></g>
-    <g class="e  f-backend t-rows"><path d="M554,478 V454"/><text class="el" x="562" y="470" text-anchor="start">repositories</text></g>
-    <g class="e dash f-standalone t-rows"><path d="M754,412 H706"/><text class="el" x="730" y="404" text-anchor="middle">replaces</text></g>
+    <g class="e dash f-conv t-payload"><path d="M404,172 H342"/><text class="el" x="371" y="164" text-anchor="middle">grants</text></g>
+    <g class="e dash f-workspace t-mem"><path d="M340,260 H402"/><text class="el" x="371" y="252" text-anchor="middle">feeds</text></g>
+    <g class="e  f-backend t-rows"><path d="M554,478 V454"/><text class="el" x="562" y="470" text-anchor="start">SQL</text></g>
+    <g class="e dash f-standalone t-rows"><path d="M754,412 H706"/><text class="el" x="730" y="404" text-anchor="middle">or</text></g>
   </g>
 
-  <a href="../data-model.md#sessions-and-messages"><g class="n tint k-store" id="sessions">
+  <a href="../data-model.md#sessions-and-messages"><g class="n tint k-store" id="payload">
     <rect class="box" x="28" y="134" width="312" height="76" rx="9"/>
-    <text class="name mono-name" x="40" y="157">sessions/&lt;uuid&gt;/</text>
-    <g class="badge"><rect x="276" y="145" width="54" height="16" rx="8"/><text x="303" y="157">NDJSON</text></g>
-    <text class="mono" x="40" y="175">meta.json · messages.ndjson</text>
-    <text class="sub" x="40" y="191">SessionService, MessageService (write queue)</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">sessions/&lt;uuid&gt;/</tspan> · one directory per session: metadata and the append-only transcript; .session_keys.json indexes deterministic session keys</text><text class="p2" x="36" y="708">MessageService writes through a queue, so a transcript has one writer. The conversation search rows are rebuilt from these NDJSON files.</text></g>
+    <text class="name mono-name" x="40" y="157">attachments/</text>
+    <g class="badge"><rect x="276" y="145" width="54" height="16" rx="8"/><text x="303" y="157">BYTES</text></g>
+    <text class="mono" x="40" y="175">UUID files · protected marker</text>
+    <text class="sub" x="40" y="191">Owner-only originals, bound to this installation</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">attachments/</tspan> · One file per verified upload. PostgreSQL keeps the manifest, digest and lifetime-scoped grants.</text><text class="p2" x="36" y="708">Capture the entire volume, including its marker, with the matching database and installation root.</text></g>
   </g></a>
   <a href="../data-model.md#memory-corpus"><g class="n tint k-store" id="workspace">
     <rect class="box" x="28" y="222" width="312" height="76" rx="9"/>
@@ -124,34 +124,34 @@
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n tint k-store" id="config">
     <rect class="box" x="28" y="310" width="312" height="76" rx="9"/>
-    <text class="name mono-name" x="40" y="333">dartclaw.yaml · kv.json</text>
+    <text class="name mono-name" x="40" y="333">dartclaw.yaml</text>
     <text class="sub" x="40" y="351">ConfigWriter: temp file, rename, backup</text>
-    <text class="sub" x="40" y="367">KvService: small global state</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">dartclaw.yaml · kv.json</tspan> · operator configuration and the global key-value store</text><text class="p2" x="36" y="708">kv.json also holds daily usage summaries. Standalone runs keep their own kv.json under data_dir/standalone/.</text></g>
+    <text class="sub" x="40" y="367">.dartclaw-installation · credentials/</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">dartclaw.yaml</tspan> · operator configuration and protected job definitions</text><text class="p2" x="36" y="708">A standalone run reads only its own checkpoint. The server reads server_kv in PostgreSQL.</text></g>
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n tint k-store" id="audit">
     <rect class="box" x="28" y="398" width="312" height="76" rx="9"/>
-    <text class="name mono-name" x="40" y="421">audit-YYYY-MM-DD.ndjson</text>
+    <text class="name mono-name" x="40" y="421">audit-*.ndjson</text>
     <g class="badge"><rect x="241" y="409" width="89" height="16" rx="8"/><text x="286" y="421">APPEND-ONLY</text></g>
-    <text class="sub" x="40" y="439">usage.jsonl: UsageTracker, rotates by size</text>
-    <text class="sub" x="40" y="455">GuardAuditLogger; audit retention cleanup</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">audit-YYYY-MM-DD.ndjson</tspan> · guard audit is date-partitioned (guard_audit.max_retention_days, default 30, 0 keeps all) and append-only</text><text class="p2" x="36" y="708">Entries are not hash-chained or signed. usage.jsonl rotates by size instead of by date.</text></g>
+    <text class="sub" x="40" y="439">One dated partition per day</text>
+    <text class="sub" x="40" y="455">Guard audit and retention cleanup</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">audit-YYYY-MM-DD.ndjson</tspan> · guard audit is date-partitioned (guard_audit.max_retention_days, default 30, 0 keeps all) and append-only</text><text class="p2" x="36" y="708">Entries are not hash-chained or signed. The server keeps usage events in PostgreSQL.</text></g>
   </g></a>
   <a href="../data-model.md#2-data-directory-layout"><g class="n tint k-store" id="atomic">
     <rect class="box" x="28" y="486" width="312" height="88" rx="9"/>
     <text class="name" x="40" y="509">Small atomic documents</text>
-    <text class="mono" x="40" y="527">thread-bindings.json · projects.json</text>
+    <text class="mono" x="40" y="527">projects.json</text>
     <text class="mono" x="40" y="543">pending-schedule-changes.json</text>
     <text class="sub" x="40" y="559">each written as temp file + rename</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Small atomic documents</tspan> · channel thread bindings, the runtime project registry and parked schedule changes</text><text class="p2" x="36" y="708">A crash leaves either the old or the new document, never a torn one.</text></g>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Small atomic documents</tspan> · the runtime project registry and parked schedule changes</text><text class="p2" x="36" y="708">A crash leaves either the old or the new document, never a torn one.</text></g>
   </g></a>
-  <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="conv">
+  <a href="../data-model.md#epoch-2-conversation-records"><g class="n solid k-store" id="conv">
     <rect class="box" x="404" y="134" width="300" height="76" rx="9"/>
-    <text class="name mono-name" x="416" y="157">conversation_chunks</text>
-    <g class="badge"><rect x="633" y="145" width="61" height="16" rx="8"/><text x="664" y="157">DERIVED</text></g>
-    <text class="sub" x="416" y="175">+ conversation_vectors (optional)</text>
-    <text class="sub" x="416" y="191">lexical; vectors need pgvector</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">conversation_chunks</tspan> · lexical projection of chat-facing messages, rebuilt from the session NDJSON</text><text class="p2" x="36" y="708">Results are re-authenticated against current content before publication. Vector rows exist only in hybrid search mode.</text></g>
+    <text class="name mono-name" x="416" y="157">sessions · messages</text>
+    <g class="badge"><rect x="621" y="145" width="73" height="16" rx="8"/><text x="658" y="157">ORIGINAL</text></g>
+    <text class="sub" x="416" y="175">Branch membership and attachment grants</text>
+    <text class="sub" x="416" y="191">Derived: conversation_chunks, vectors</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">sessions · messages</tspan> · Each message keeps its ID, timestamp and position within its lifetime.</text><text class="p2" x="36" y="708">PostgreSQL commits eligible lexical rows with the original. The bytes behind an attachment stay on the protected volume.</text></g>
   </g></a>
   <a href="../data-model.md#derived-search-indexes"><g class="n line k-store" id="mem">
     <rect class="box" x="404" y="222" width="300" height="76" rx="9"/>
@@ -165,35 +165,36 @@
     <rect class="box" x="404" y="310" width="300" height="142" rx="9"/>
     <text class="name" x="416" y="333">Authoritative rows</text>
     <text class="mono" x="416" y="351">tasks · task_artifacts · task_events</text>
-    <text class="mono" x="416" y="367">goals · agent_executions · turns</text>
+    <text class="mono" x="416" y="367">agent_executions · turns</text>
     <text class="mono" x="416" y="383">workflow_runs · review_feedback</text>
     <text class="mono" x="416" y="399">workflow_step_executions · kg_facts</text>
-    <text class="mono" x="416" y="415">prompt_job_runs · improvement_*</text>
-    <text class="sub" x="416" y="433">tasks, executions, runs, traces, feedback, facts</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Authoritative rows</tspan> · tasks, executions, workflow runs, traces, events, facts, review feedback, prompt-job runs, improvements</text><text class="p2" x="36" y="708">turns is written fire-and-forget by TurnTraceService; task_events is awaited by TaskEventService before the bus event is emitted.</text></g>
+    <text class="mono" x="416" y="415">prompt_job_runs</text>
+    <text class="sub" x="416" y="433">server_kv · schedule_fires · usage_events</text>
+    <text class="sub" x="416" y="446">thread_bindings · channel_claims</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Authoritative rows</tspan> · tasks, runs, executions, thread bindings, channel claims, events and review feedback</text><text class="p2" x="36" y="708">turns is written fire-and-forget by TurnTraceService; task_events is awaited by TaskEventService before the bus event is emitted.</text></g>
   </g></a>
   <a href="../data-model.md#31-backend"><g class="n tint k-host" id="backend">
     <rect class="box" x="404" y="480" width="300" height="76" rx="9"/>
     <text class="name mono-name" x="416" y="503">PostgresBackend</text>
-    <text class="sub" x="416" y="521">one pool (database.pool_size, default 5)</text>
-    <text class="sub" x="416" y="537">PostgresSchemaGate, dartclaw_schema marker</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">PostgresBackend</tspan> · prepared statements and asynchronous transactions behind the DatabaseBackend port, shared by every repository and index</text><text class="p2" x="36" y="708">The schema gate admits an empty database, the exact current schema or one released transition; every other shape is refused without mutation.</text></g>
+    <text class="sub" x="416" y="521">Transactions use the lock-owning session.</text>
+    <text class="sub" x="416" y="537">Schema, epoch and installation identity</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">PostgresBackend</tspan> · prepared statements and asynchronous transactions behind the DatabaseBackend port, shared by every repository and index</text><text class="p2" x="36" y="708">Server opens verify the epoch-2 schema and protected identity. Only provisioning init or doctor repair can create a fresh installation.</text></g>
   </g></a>
-  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-neu" id="turn">
+  <a href="../data-model.md#sessions-and-messages"><g class="n tint k-neu" id="temp">
     <rect class="box" x="756" y="134" width="216" height="86" rx="9"/>
-    <text class="name mono-name" x="768" y="157">turn_state.json</text>
-    <text class="sub" x="768" y="175">TurnStateStore: in-flight turns,</text>
-    <text class="sub" x="768" y="191">atomic synchronous document;</text>
-    <text class="sub" x="768" y="207">read at startup for orphans</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">turn_state.json</tspan> · records of active turns, read before PostgreSQL opens so orphaned turns are found</text><text class="p2" x="36" y="708">Transient and instance-local: a lost file starts empty. Serving runners acknowledge the orphan records after storage wiring returns.</text></g>
+    <text class="name mono-name" x="768" y="157">Temporary chat</text>
+    <text class="sub" x="768" y="175">Bounded process memory</text>
+    <text class="sub" x="768" y="191">holds originals and uploads</text>
+    <text class="sub" x="768" y="207">until the session ends.</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Temporary chat</tspan> · The process alone retains temporary messages, admission state and attachment payloads.</text><text class="p2" x="36" y="708">Ending the session or restarting the process releases the content. Both search modes exclude it.</text></g>
   </g></a>
-  <a href="../data-model.md#instance-local-and-small-stores"><g class="n tint k-neu" id="webhook">
+  <a href="../data-model.md#34-tables"><g class="n tint k-store" id="claims">
     <rect class="box" x="756" y="232" width="216" height="86" rx="9"/>
-    <text class="name mono-name" x="768" y="255">webhook_deliveries/</text>
-    <text class="sub" x="768" y="273">WebhookDeliveryStore: one marker</text>
-    <text class="sub" x="768" y="289">per delivery id, claimed</text>
-    <text class="sub" x="768" y="305">exclusively; TTL purge</text>
-    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">webhook_deliveries/</tspan> · one marker file per inbound webhook delivery id, claimed exclusively so a redelivery is dropped</text><text class="p2" x="36" y="708">Instance-local and purged by TTL; a lost directory starts empty.</text></g>
+    <text class="name mono-name" x="768" y="255">Server recovery</text>
+    <text class="sub" x="768" y="273">PostgreSQL turn markers,</text>
+    <text class="sub" x="768" y="289">thread routes, usage and</text>
+    <text class="sub" x="768" y="305">webhook claims survive.</text>
+    <g class="d"><text class="p1" x="36" y="688"><tspan class="b">Server recovery</tspan> · A replacement writer uses committed IDs and receipts to recognize completed work.</text><text class="p2" x="36" y="708">Restore the matching files with the database. A missing delivery acknowledgement can block a conflicting retry.</text></g>
   </g></a>
   <a href="../data-model.md#4-standalone-execution-checkpoint"><g class="n ghost k-store" id="standalone">
     <rect class="box" x="756" y="392" width="216" height="140" rx="9"/>
@@ -208,7 +209,7 @@
     <g class="tint k-store"><rect class="box" x="0" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="22" y="10">authoritative file</text>
     <g class="solid k-store"><rect class="box" x="155.60000000000002" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="177.60000000000002" y="10">authoritative rows</text>
     <g class="line k-store"><rect class="box" x="311.20000000000005" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="333.20000000000005" y="10">derived projection</text>
-    <g class="tint k-neu"><rect class="box" x="466.80000000000007" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="488.80000000000007" y="10">instance-local</text>
+    <g class="tint k-neu"><rect class="box" x="466.80000000000007" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="488.80000000000007" y="10">process memory</text>
     <g class="tint k-host"><rect class="box" x="597.6000000000001" y="0" width="16" height="11" rx="3"/></g><text class="lg" x="619.6000000000001" y="10">DartClaw code</text>
     <g class="e dash"><path d="M722.2000000000002,6 H754.2000000000002"/></g><text class="lg" x="762.2000000000002" y="10">derived or alternative</text>
   </g>

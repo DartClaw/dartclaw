@@ -13,7 +13,6 @@ import '../memory_handlers.dart' show MemoryCaptureContext, MemoryObserveWithCon
 import '../scheduling/delivery.dart';
 import '../scheduling/scheduled_job.dart';
 import '../task/workflow_turn_extractor.dart';
-import 'wiki_page_store.dart';
 
 typedef IngestFailureHook = void Function(String text);
 
@@ -36,6 +35,7 @@ class KnowledgeInboxService {
   final core.SessionService sessions;
   final TemporalKnowledgeGraphService? kg;
   final EvidenceStore evidence;
+  final KnowledgeImports? imports;
   final int maxBytes;
   final int retryAttempts;
   final Duration stabilityWindow;
@@ -63,6 +63,7 @@ class KnowledgeInboxService {
     required this.turns,
     required this.sessions,
     required this.evidence,
+    this.imports,
     this.kg,
     this.maxBytes = 1024 * 1024,
     this.retryAttempts = 2,
@@ -97,7 +98,6 @@ class KnowledgeInboxService {
     Directory(p.join(workspaceDir, 'processed')).createSync(recursive: true);
     Directory(p.join(workspaceDir, 'quarantine')).createSync(recursive: true);
     Directory(p.join(workspaceDir, 'skipped')).createSync(recursive: true);
-    _cleanupProcessed();
 
     final evidenceFiles = <File>[];
     final entries = <File>[];
@@ -124,8 +124,9 @@ class KnowledgeInboxService {
     for (final file in claimed) {
       final name = p.basename(file.path);
       final EvidenceDrop drop;
+      final String digest;
       try {
-        drop = await _readEvidenceDrop(file);
+        (drop, digest) = await _readEvidenceDrop(file);
       } on FormatException catch (error) {
         quarantined.add(await _quarantine(file, name: name, attempts: 1, error: error.message));
         continue;
@@ -141,7 +142,13 @@ class KnowledgeInboxService {
       }
       final EvidenceDropResult result;
       try {
-        result = await evidence.applyDrop(source: drop.source, mode: drop.mode, records: drop.records);
+        final id = p.basename(file.parent.path);
+        result = await evidence.applyDrop(
+          source: drop.source,
+          mode: drop.mode,
+          records: drop.records,
+          claim: (id: id, digest: digest, name: name),
+        );
       } catch (error) {
         blockedSources[drop.source] = name;
         skipped.add(KnowledgeInboxSkip(file: name, reason: 'evidence storage failed: $error'));
@@ -154,13 +161,40 @@ class KnowledgeInboxService {
         'updated=${result.updated} unchanged=${result.unchanged} restored=${result.restored} '
         'tombstoned=${result.tombstoned}',
       );
-      final moveFailure = await _moveProcessed(file, name: name, attempts: 1);
-      if (moveFailure != null) {
-        quarantined.add(moveFailure);
+      final moveFailure = await _moveProcessed(file, name: name, attempts: 1, digest: digest);
+      if (moveFailure == null) {
+        await evidence.archived(p.basename(file.parent.path));
+      } else {
+        skipped.add(KnowledgeInboxSkip(file: name, reason: moveFailure.error));
         if (file.existsSync()) blockedSources[drop.source] = name;
       }
     }
 
+    final journal = imports;
+    if (journal != null) {
+      for (final status in await journal.pending()) {
+        final input = File(p.join(inboxDir.path, '.accepted', status.id));
+        final name = p.basename(input.path);
+        try {
+          if (!input.existsSync() && status.phase == 'archive' && _archived(status.id, status.digest)) {
+            await journal.archived(status.id, status.digest);
+            continue;
+          }
+          if (!input.existsSync() && status.phase == 'ready' && status.revision == 0) {
+            final original = File(p.join(inboxDir.path, name));
+            entries.removeWhere((file) => file.path == original.path);
+            if (_digest(original) != status.digest) throw StateError('Accepted original changed');
+            original.renameSync(input.path);
+          }
+          await journal.resume(status.id, _digest(input), _observe);
+          _archive(input, name, status.digest);
+          await journal.archived(status.id, status.digest);
+          processed.add(name);
+        } catch (error) {
+          skipped.add(KnowledgeInboxSkip(file: name, reason: 'import ${status.id} requires recovery: $error'));
+        }
+      }
+    }
     for (final file in entries) {
       final name = p.basename(file.path);
       final validation = await _validate(file, requireStable: requireStable);
@@ -194,6 +228,10 @@ class KnowledgeInboxService {
             await _runKnowledgeTurn(file, prompt: _extractionPrompt(file, text), stage: 'extraction', jobId: jobId),
           );
           final slug = WikiPageStore.pageSlug(candidate.wikiSlug ?? p.basenameWithoutExtension(file.path));
+          if (await journal?.holds(slug) == true) {
+            skipped.add(KnowledgeInboxSkip(file: name, reason: 'awaiting earlier import of wiki/$slug.md'));
+            break;
+          }
           final target = wiki.mergeTarget(slug);
           if (target != null) {
             if (!_allowsMerge(target.markdown)) {
@@ -227,6 +265,11 @@ class KnowledgeInboxService {
           jobId: jobId,
         );
       } catch (e) {
+        if (journal != null &&
+            (!file.existsSync() || (await journal.pending()).any((row) => p.basename(row.id) == name))) {
+          skipped.add(KnowledgeInboxSkip(file: name, reason: 'awaiting import recovery: $e'));
+          continue;
+        }
         quarantined.add(await _quarantine(file, name: name, attempts: attempt, error: e));
         continue;
       }
@@ -242,10 +285,13 @@ class KnowledgeInboxService {
       final collision = outcome.collision;
       if (collision != null) wikiMerges.add(collision);
       coverage.add(outcome.coverage);
-      final moveFailure = await _moveProcessed(file, name: name, attempts: attempt);
-      if (moveFailure != null) quarantined.add(moveFailure);
+      if (journal == null) {
+        final moveFailure = await _moveProcessed(file, name: name, attempts: attempt);
+        if (moveFailure != null) quarantined.add(moveFailure);
+      }
     }
 
+    _cleanupProcessed();
     return KnowledgeInboxRunReport(
       processed: processed,
       skipped: skipped,
@@ -312,14 +358,76 @@ class KnowledgeInboxService {
     return [for (final entry in claimed) entry.file];
   }
 
-  Future<KnowledgeInboxQuarantine?> _moveProcessed(File file, {required String name, required int attempts}) async {
+  Future<KnowledgeInboxQuarantine?> _moveProcessed(
+    File file, {
+    required String name,
+    required int attempts,
+    String? digest,
+  }) async {
     try {
-      await _move(file, p.join(workspaceDir, 'processed', name));
+      _archive(file, name, digest ?? _digest(file));
       return null;
     } on Object catch (error) {
-      // The writes already committed. Quarantine the file to avoid replaying it.
+      if (digest != null) {
+        return KnowledgeInboxQuarantine(file: name, error: 'archive pending: $error', attempts: attempts);
+      }
+      // Standalone mode has no claim receipt.
       return _quarantine(file, name: name, attempts: attempts, error: 'ingested but could not leave the inbox: $error');
     }
+  }
+
+  static String _digest(File file) => sha256.convert(file.readAsBytesSync()).toString();
+
+  String _archiveName(String id) {
+    final name = p.basename(id);
+    return p.join(workspaceDir, 'processed', '${p.basename(p.dirname(id))}-$name');
+  }
+
+  bool _archived(String id, String digest) {
+    for (final path in [_archiveName(id), p.join(workspaceDir, 'processed', p.basename(id))]) {
+      if (File(path).existsSync() && _digest(File(path)) == digest) return true;
+    }
+    return false;
+  }
+
+  void _archive(File file, String name, String digest) {
+    if (_digest(file) != digest) throw StateError('Claimed original changed');
+    final normal = p.join(workspaceDir, 'processed', name);
+    final type = FileSystemEntity.typeSync(normal, followLinks: false);
+    if (type != FileSystemEntityType.file && type != FileSystemEntityType.notFound) {
+      throw StateError('Processed path is not a regular file');
+    }
+    final original = File(normal);
+    final target = original.existsSync() ? _archiveName(p.join(p.basename(file.parent.path), name)) : normal;
+    if (FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound) {
+      throw StateError('Claim archive already exists');
+    }
+    PostgresInterlock.current?.checkAdmission();
+    file.setLastModifiedSync(now());
+    file.renameSync(target);
+  }
+
+  Future<void> _observe(
+    String finding,
+    String source,
+    String event,
+    String job,
+    String? witness,
+    Future<void> Function()? check,
+  ) async {
+    final result = await onMemoryObserve(
+      {'text': finding, 'role': 'observation'},
+      MemoryCaptureContext(
+        originKind: core.MemoryOriginKind.inbox,
+        sourceLocator: source,
+        sourceEvent: event,
+        caller: 'knowledge-inbox',
+        sessionRef: job,
+        importWitness: witness,
+        beforeImport: check,
+      ),
+    );
+    if (witness != null && result['isError'] == true) throw StateError('Observation rejected');
   }
 
   static void _checkEvidenceSize(int size) {
@@ -328,7 +436,7 @@ class KnowledgeInboxService {
     }
   }
 
-  static Future<EvidenceDrop> _readEvidenceDrop(File file) async {
+  static Future<(EvidenceDrop, String)> _readEvidenceDrop(File file) async {
     _checkEvidenceSize(await file.length());
     final builder = await file
         .openRead(0, defaultProcessOutputLimitBytes + 1)
@@ -342,7 +450,7 @@ class KnowledgeInboxService {
       final line = 1 + bytes.take(error.offset ?? 0).where((byte) => byte == 0x0a).length;
       throw FormatException('line $line: invalid UTF-8');
     }
-    return EvidenceDrop.parse(text);
+    return (EvidenceDrop.parse(text), sha256.convert(bytes).toString());
   }
 
   /// Moves a failed file to quarantine with error metadata, never letting an
@@ -414,15 +522,8 @@ class KnowledgeInboxService {
   /// contradictions, wiki collision, and coverage the run report surfaces for
   /// [file]. A `null` [merge] means no page was stored at the chosen slug.
   ///
-  /// The entire extraction is validated before any durable write – including the
-  /// model-controlled wiki confidence, which the store would otherwise reject
-  /// only after the memory findings were already stored – so a rejected payload
-  /// (empty findings, verbatim source, malformed facts, unsupported confidence)
-  /// is never written at all. The wiki page is written last, so a failure leaves
-  /// the stored page untouched – the memory findings and KG facts written before
-  /// it are not rolled back, which is why the caller runs this once rather than
-  /// retrying it. The capture source event is content-addressed so later
-  /// replay-aware capture can recognize the same inbox item.
+  /// Preflight every proposed destination before accepting the source. Hosted
+  /// retries use the stored proposal and its per-destination receipts.
   Future<_FileOutcome> _processFile(
     File file, {
     required String text,
@@ -492,34 +593,7 @@ class KnowledgeInboxService {
     if (wiki.mergeTarget(slug)?.markdown != merge?.decision.reviewedMarkdown) {
       throw StateError('wiki page $slug changed during merge');
     }
-    for (final finding in extraction.memoryFindings) {
-      await onMemoryObserve(
-        {'text': _frameSynthesizedFinding(sourcePath, finding), 'role': 'observation'},
-        MemoryCaptureContext(
-          originKind: core.MemoryOriginKind.inbox,
-          sourceLocator: sourcePath,
-          sourceEvent: sourceEvent,
-          caller: 'knowledge-inbox',
-          sessionRef: jobId,
-        ),
-      );
-    }
-    for (final fact in factsToWrite) {
-      await graph!.addFact(
-        entity: fact.entity,
-        predicate: fact.predicate,
-        value: fact.value,
-        validFrom: fact.validFrom,
-        validTo: fact.validTo,
-        source: sourcePath,
-        domains: defaultDomains ?? DomainLabels.empty,
-      );
-    }
-    // The wiki page is the last durable write, so a failure anywhere in this
-    // method means the stored page was never touched. That is what lets the
-    // caller treat "no outcome" as "no collision": a mutated page reported as
-    // `wiki-merges=0` would hide the collision exactly when something went wrong.
-    final write = await wiki.writePage(
+    final write = wiki.preparePage(
       slug: slug,
       title: extraction.wikiTitle ?? title,
       body: mergedBody ?? wikiBody,
@@ -530,6 +604,54 @@ class KnowledgeInboxService {
       merge: merge?.decision,
       domains: merge == null ? defaultDomains : null,
     );
+    if (imports case final journal?) {
+      final folder = Directory(p.join(workspaceDir, 'inbox', '.accepted'))..createSync();
+      final slot = folder.createTempSync('curated-');
+      final id = p.join(p.basename(slot.path), p.basename(file.path));
+      final digest = _digest(file);
+      if (sha256.convert(utf8.encode(text)).toString() != digest) throw StateError('Input changed during extraction');
+      await journal.accept(id, digest, slug, {
+        'source': sourcePath,
+        'event': sourceEvent,
+        'job': jobId,
+        'findings': [for (final value in extraction.memoryFindings) _frameSynthesizedFinding(sourcePath, value)],
+        'facts': [
+          for (final fact in factsToWrite)
+            {
+              'entity': fact.entity,
+              'predicate': fact.predicate,
+              'value': fact.value,
+              'valid_from': fact.validFrom,
+              'valid_to': fact.validTo,
+            },
+        ],
+        'domains': defaultDomains?.values ?? [],
+        'slug': slug,
+        'outcome': write.outcome.name,
+        'reviewed': write.reviewed,
+        'markdown': write.markdown,
+      });
+      final input = file.renameSync(p.join(slot.path, p.basename(file.path)));
+      await journal.resume(id, _digest(input), _observe);
+      _archive(input, p.basename(input.path), digest);
+      await journal.archived(id, digest);
+    } else {
+      for (final finding in extraction.memoryFindings) {
+        await _observe(_frameSynthesizedFinding(sourcePath, finding), sourcePath, sourceEvent, jobId, null, null);
+      }
+      for (final fact in factsToWrite) {
+        await graph!.addFact(
+          entity: fact.entity,
+          predicate: fact.predicate,
+          value: fact.value,
+          validFrom: fact.validFrom,
+          validTo: fact.validTo,
+          source: sourcePath,
+          domains: defaultDomains ?? DomainLabels.empty,
+        );
+      }
+      write.commit();
+    }
     final name = p.basename(file.path);
     return (
       contradictions: contradictions,

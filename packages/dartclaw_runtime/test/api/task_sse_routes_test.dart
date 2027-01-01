@@ -48,28 +48,20 @@ void main() {
     fail('Did not receive a frame with type=$type within 20 frames');
   }
 
-  test(
-    'the connected frame and sidebar-state read the waiting count over tasks in review and runs awaiting approval',
-    () async {
-      final records = WaitingRecords();
-      addTearDown(records.dispose);
-      await records.seed();
-      final routes = taskSseRoutes(records.tasks, records.eventBus, workflows: records.workflows).call;
+  test('the connected frame reads the waiting count over tasks in review and runs awaiting approval', () async {
+    final records = WaitingRecords();
+    addTearDown(records.dispose);
+    await records.seed();
+    final routes = taskSseRoutes(records.tasks, records.eventBus, workflows: records.workflows).call;
 
-      final response = await routes(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
-      final iterator = StreamIterator(response.read().transform(utf8.decoder));
-      addTearDown(iterator.cancel);
-      expect(response.statusCode, 200);
-      expect(response.headers['content-type'], 'text/event-stream');
-      final connected = await nextFramePayload(iterator);
-      expect(connected, {'type': 'connected', 'waitingCount': 3});
-
-      final state = await routes(Request('GET', Uri.parse('http://localhost/api/tasks/sidebar-state')));
-      expect(state.statusCode, 200);
-      expect(state.headers['content-type'], 'application/json');
-      expect(jsonDecode(await state.readAsString()), {'waitingCount': 3});
-    },
-  );
+    final response = await routes(Request('GET', Uri.parse('http://localhost/api/tasks/events')));
+    final iterator = StreamIterator(response.read().transform(utf8.decoder));
+    addTearDown(iterator.cancel);
+    expect(response.statusCode, 200);
+    expect(response.headers['content-type'], 'text/event-stream');
+    final connected = await nextFramePayload(iterator);
+    expect(connected, {'type': 'connected', 'waitingCount': 3});
+  });
 
   test('a workflow child task in review counts toward the waiting count', () async {
     await tasks.create(
@@ -93,32 +85,6 @@ void main() {
     final payload = await nextFramePayload(iterator);
     expect(payload['type'], 'connected');
     expect(payload['waitingCount'], 1);
-  });
-
-  test('agent execution SSE stream emits status change payloads', () async {
-    final response = await handler(Request('GET', Uri.parse('http://localhost/api/agent-executions/events')));
-    final iterator = StreamIterator(response.read().transform(utf8.decoder));
-    addTearDown(iterator.cancel);
-
-    final connectedPayload = await nextFramePayload(iterator);
-    expect(connectedPayload['type'], 'connected');
-
-    eventBus.fire(
-      AgentExecutionStatusChangedEvent(
-        agentExecutionId: 'ae-1',
-        oldStatus: 'running',
-        newStatus: 'completed',
-        trigger: 'system',
-        timestamp: DateTime.parse('2026-03-10T10:15:00Z'),
-      ),
-    );
-
-    final payload = await nextFramePayload(iterator);
-    expect(payload['type'], 'agent_execution_status_changed');
-    expect(payload['agentExecutionId'], 'ae-1');
-    expect(payload['oldStatus'], 'running');
-    expect(payload['newStatus'], 'completed');
-    expect(payload['timestamp'], '2026-03-10T10:15:00.000Z');
   });
 
   test('status change frame carries the updated waiting count and no sidebar lists', () async {
@@ -365,13 +331,16 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       final payload = await nextFramePayloadOfType(iterator, 'task_event');
-      expect(payload['type'], 'task_event');
-      expect(payload['taskId'], 'task-xyz');
-      expect(payload['eventId'], 'evt-abc');
-      expect(payload['kind'], 'toolCalled');
-      expect(payload['details'], {'name': 'Read', 'success': true, 'context': 'lib/main.dart'});
-      expect(payload['text'], 'Read lib/main.dart');
-      expect(payload['timestamp'], ts.toIso8601String());
+      expect(payload, {
+        'type': 'task_event',
+        'taskId': 'task-xyz',
+        'eventId': 'evt-abc',
+        'kind': 'toolCalled',
+        'details': {'name': 'Read', 'success': true, 'context': 'lib/main.dart'},
+        'timestamp': ts.toIso8601String(),
+        'iconClass': 'task-event-icon-tool',
+        'text': 'Read lib/main.dart',
+      });
     });
 
     test('task_event forwarded for all event kinds', () async {

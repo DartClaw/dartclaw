@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dartclaw_search/dartclaw_search.dart';
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show DomainLabels, FullTextSearchScope, ScopedFullTextIndex;
 
@@ -161,10 +164,12 @@ final class VectorMutation {
 }
 
 final class FakeVectorIndex implements VectorIndex {
-  new({Iterable<VectorRecord> records = const [], Iterable<VectorMatch> matches = const []})
+  new({Iterable<VectorRecord> records = const [], Iterable<VectorMatch> matches = const [], this.corpus})
     : records = List.of(records),
       matches = List.of(matches);
 
+  /// The lexical corpus these records project, needed only to count missing vectors.
+  final FakeFullTextIndex? corpus;
   List<VectorRecord> records;
   List<VectorMatch> matches;
   final searchFingerprints = <String>[];
@@ -175,7 +180,8 @@ final class FakeVectorIndex implements VectorIndex {
   int? lastSearchLimit;
   final owners = <String, List<String>>{};
   bool failSearch = false;
-  bool failList = false;
+  bool failCount = false;
+  final listedDocuments = <Set<String>?>[];
 
   final labelsByDocument = <String, DomainLabels>{};
   final metadataByDocument = <String, Map<String, String>>{};
@@ -208,11 +214,34 @@ final class FakeVectorIndex implements VectorIndex {
   }
 
   @override
-  Future<List<VectorRecord>> list({required String userId}) async {
+  Future<List<VectorRecord>> list({required String userId, Set<String>? documentIds}) async {
+    listedDocuments.add(documentIds);
     (owners['list'] ??= []).add(userId);
     listCalls++;
-    if (failList) throw StateError('vector list failed');
-    return List.of(records);
+    return [
+      for (final record in records)
+        if (documentIds == null || documentIds.contains(record.documentId)) record,
+    ];
+  }
+
+  @override
+  Future<int> missingCount({
+    required String userId,
+    required String modelFingerprint,
+    FullTextSearchScope? scope,
+  }) async {
+    (owners['missingCount'] ??= []).add(userId);
+    if (failCount) throw StateError('vector count failed');
+    final current = {
+      for (final record in records)
+        if (record.modelFingerprint == modelFingerprint) (record.documentId, record.chunkIndex, record.contentHash),
+    };
+    return [
+      for (final document in corpus!.documents.values)
+        if (scope == null || scope.matches(document.id, document.metadata))
+          for (final (index, chunk) in document.chunks.indexed)
+            if (!current.contains((document.id, index, sha256.convert(utf8.encode(chunk)).toString()))) index,
+    ].length;
   }
 
   @override

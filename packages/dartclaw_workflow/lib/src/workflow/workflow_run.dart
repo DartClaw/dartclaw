@@ -1,10 +1,7 @@
 import 'package:dartclaw_core/dartclaw_core.dart' show RunOrigin;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
-import 'package:logging/logging.dart';
 
 const _sentinel = Object();
-
-final _log = Logger('WorkflowExecutionCursor');
 
 /// Persisted binding between a workflow run and its shared worktree.
 class WorkflowWorktreeBinding {
@@ -158,33 +155,22 @@ class WorkflowExecutionCursor {
 
   /// Reconstructs a [WorkflowExecutionCursor] from its JSON representation.
   ///
-  /// Returns null for a `nodeType` this version does not recognize – a run
-  /// persisted by an older version resumes from its node boundary instead of
-  /// failing to deserialize.
-  static WorkflowExecutionCursor? fromJson(Map<String, dynamic> json) {
-    final rawNodeType = json['nodeType'] as String?;
-    final nodeType = WorkflowExecutionCursorNodeType.values.asNameMap()[rawNodeType];
-    if (nodeType == null) {
-      _log.warning(
-        'Unrecognized workflow execution cursor nodeType "$rawNodeType"; discarding the cursor and '
-        'restarting the node from its boundary.',
-      );
-      return null;
-    }
-    return WorkflowExecutionCursor(
-      nodeType: nodeType,
-      nodeId: json['nodeId'] as String,
-      stepIndex: (json['stepIndex'] as num?)?.toInt() ?? 0,
-      stepId: json['stepId'] as String?,
-      iteration: (json['iteration'] as num?)?.toInt(),
-      totalItems: (json['totalItems'] as num?)?.toInt(),
-      completedIndices: _toIntList(json['completedIndices']),
-      failedIndices: _toIntList(json['failedIndices']),
-      cancelledIndices: _toIntList(json['cancelledIndices']),
-      resultSlots: _toDynamicList(json['resultSlots']),
-      completedSubStepIdsByIndex: _toCompletedSubSteps(json['completedSubStepIdsByIndex']),
-    );
-  }
+  /// Throws a [FormatException] for an unknown `nodeType`.
+  factory fromJson(Map<String, dynamic> json) => WorkflowExecutionCursor(
+    nodeType:
+        WorkflowExecutionCursorNodeType.values.asNameMap()[json['nodeType']] ??
+        (throw FormatException('Unknown workflow execution cursor nodeType "${json['nodeType']}"')),
+    nodeId: json['nodeId'] as String,
+    stepIndex: (json['stepIndex'] as num?)?.toInt() ?? 0,
+    stepId: json['stepId'] as String?,
+    iteration: (json['iteration'] as num?)?.toInt(),
+    totalItems: (json['totalItems'] as num?)?.toInt(),
+    completedIndices: _toIntList(json['completedIndices']),
+    failedIndices: _toIntList(json['failedIndices']),
+    cancelledIndices: _toIntList(json['cancelledIndices']),
+    resultSlots: _toDynamicList(json['resultSlots']),
+    completedSubStepIdsByIndex: _toCompletedSubSteps(json['completedSubStepIdsByIndex']),
+  );
 }
 
 /// Runtime representation of a workflow execution.
@@ -356,7 +342,7 @@ class WorkflowRun {
     currentStepIndex: (json['currentStepIndex'] as int?) ?? 0,
     definitionJson: _toStringDynamicMap(json['definitionJson']),
     executionCursor: _toExecutionCursor(json['executionCursor']),
-    workflowWorktrees: _toWorkflowWorktreeBindings(json['workflowWorktrees'] ?? json['workflowWorktree']),
+    workflowWorktrees: _toWorkflowWorktreeBindings(json['workflowWorktrees']),
     origin: RunOrigin.fromJson(json['origin']),
   );
 }
@@ -388,16 +374,8 @@ Map<int, List<String>> _toCompletedSubSteps(Object? value) {
 WorkflowExecutionCursor? _toExecutionCursor(Object? value) =>
     value == null ? null : WorkflowExecutionCursor.fromJson(Map<String, dynamic>.from(value as Map));
 
-WorkflowWorktreeBinding? _toWorkflowWorktreeBinding(Object? value) =>
-    value == null ? null : WorkflowWorktreeBinding.fromJson(Map<String, dynamic>.from(value as Map));
-
-List<WorkflowWorktreeBinding> _toWorkflowWorktreeBindings(Object? value) {
-  if (value == null) return const [];
-  if (value is List) {
-    return value
-        .map((item) => WorkflowWorktreeBinding.fromJson(Map<String, dynamic>.from(item as Map)))
-        .toList(growable: false);
-  }
-  final single = _toWorkflowWorktreeBinding(value);
-  return single == null ? const [] : [single];
-}
+List<WorkflowWorktreeBinding> _toWorkflowWorktreeBindings(Object? value) => value == null
+    ? const []
+    : (value as List)
+          .map((item) => WorkflowWorktreeBinding.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList(growable: false);

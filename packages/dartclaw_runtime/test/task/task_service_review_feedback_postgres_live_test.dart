@@ -11,49 +11,51 @@ import '../../../dartclaw_core/test/storage/postgres_live_support.dart';
 const _admin = ReviewResolver(kind: ReviewResolverKind.admin, surface: 'web');
 
 void main() {
-  test('a worktree edit paused across cancellation cannot reopen the execution', () async {
-    await _withTaskStore((store) async {
-      await store.tasks.create(id: 'task', title: 'work', description: 'do', autoStart: true);
-      await store.tasks.transition('task', TaskStatus.running);
-      final stale = (await store.tasks.get('task'))!;
-      final editor = stale.copyWith(worktreeJson: {'path': '/checkout'});
-      final other = await openPostgresTestConnection(store.backend.connectionPosture, namespace: store.namespace);
-      try {
-        await other.runTx((tx) async {
-          await tx.execute(
-            "UPDATE tasks SET status='cancelled', completed_at='2026-01-05T00:00:00Z', version=version+1 WHERE id='task'",
-          );
-          await tx.execute("UPDATE agent_executions SET completed_at='2026-01-05T00:00:00Z' WHERE id='ae-task'");
-        });
-      } finally {
-        await other.close();
-      }
-      final before = await store.snapshot('task');
-      expect(await store.repository.updateMutableFieldsIfStatus(editor, expectedStatus: stale.status), isFalse);
-      expect(await store.snapshot('task'), before);
-      await expectLater(store.repository.update(editor), throwsArgumentError);
-      expect(await store.snapshot('task'), before);
+  group('task version and execution atomicity', () {
+    test('a worktree edit paused across cancellation cannot reopen the execution', () async {
+      await _withTaskStore((store) async {
+        await store.tasks.create(id: 'task', title: 'work', description: 'do', autoStart: true);
+        await store.tasks.transition('task', TaskStatus.running);
+        final stale = (await store.tasks.get('task'))!;
+        final editor = stale.copyWith(worktreeJson: {'path': '/checkout'});
+        final other = await openPostgresTestConnection(store.backend.connectionPosture, namespace: store.namespace);
+        try {
+          await other.runTx((tx) async {
+            await tx.execute(
+              "UPDATE tasks SET status='cancelled', completed_at='2026-01-05T00:00:00Z', version=version+1 WHERE id='task'",
+            );
+            await tx.execute("UPDATE agent_executions SET completed_at='2026-01-05T00:00:00Z' WHERE id='ae-task'");
+          });
+        } finally {
+          await other.close();
+        }
+        final before = await store.snapshot('task');
+        expect(await store.repository.updateMutableFieldsIfStatus(editor, expectedStatus: stale.status), isFalse);
+        expect(await store.snapshot('task'), before);
+        await expectLater(store.repository.update(editor), throwsArgumentError);
+        expect(await store.snapshot('task'), before);
+      });
     });
-  });
 
-  test('two edits from the same version commit one coherent task and execution', () async {
-    await _withTaskStore((store) async {
-      final original = await store.tasks.create(id: 'task', title: 'work', description: 'do');
-      final winners = await Future.wait([
-        for (final name in ['a', 'b'])
-          store.repository.updateMutableFieldsIfStatus(
-            original.copyWith(title: name, sessionId: name),
-            expectedStatus: TaskStatus.draft,
-          ),
-      ]);
-      expect(winners.where((won) => won), hasLength(1));
-      final task = (await store.tasks.get('task'))!;
-      expect(task.version, original.version + 1);
-      expect(task.title, winners.first ? 'a' : 'b');
-      expect(task.sessionId, task.title);
-      await store.tasks.mergeConfigJson('task', {'new': true});
-      expect(await store.repository.updateMutableFieldsIfStatus(task, expectedStatus: task.status), isFalse);
-      expect((await store.tasks.get('task'))!.configJson, {'new': true});
+    test('two edits from the same version commit one coherent task and execution', () async {
+      await _withTaskStore((store) async {
+        final original = await store.tasks.create(id: 'task', title: 'work', description: 'do');
+        final winners = await Future.wait([
+          for (final name in ['a', 'b'])
+            store.repository.updateMutableFieldsIfStatus(
+              original.copyWith(title: name, sessionId: name),
+              expectedStatus: TaskStatus.draft,
+            ),
+        ]);
+        expect(winners.where((won) => won), hasLength(1));
+        final task = (await store.tasks.get('task'))!;
+        expect(task.version, original.version + 1);
+        expect(task.title, winners.first ? 'a' : 'b');
+        expect(task.sessionId, task.title);
+        await store.tasks.mergeConfigJson('task', {'new': true});
+        expect(await store.repository.updateMutableFieldsIfStatus(task, expectedStatus: task.status), isFalse);
+        expect((await store.tasks.get('task'))!.configJson, {'new': true});
+      });
     });
   });
 
@@ -80,130 +82,162 @@ void main() {
     });
   });
 
-  test('a rejected execution edit rolls back the task and version', () async {
-    await _withTaskStore((store) async {
-      final task = await store.tasks.create(id: 'task', title: 'work', description: 'do');
-      final before = await store.snapshot(task.id);
-      await store.backend.execute('ALTER TABLE agent_executions ADD CONSTRAINT fault CHECK (session_id IS NULL)');
-      await expectLater(
-        store.repository.updateMutableFieldsIfStatus(
-          task.copyWith(title: 'forbidden', sessionId: 'refused'),
-          expectedStatus: task.status,
-        ),
-        throwsA(isA<StorageException>()),
-      );
-      expect(await store.snapshot(task.id), before);
-    });
-  });
-
-  test('a rejected push-back event rolls back feedback and earlier status notifications', () async {
-    await _withTaskStore((store) async {
-      final ready = store.bus.on<TaskReviewReadyEvent>().first;
-      await store.inReview('task');
-      await ready;
-      final before = await store.snapshot('task');
-      await store.backend.execute("ALTER TABLE task_events ADD CONSTRAINT fault CHECK (kind <> 'pushBack')");
-      final announced = <DartclawEvent>[];
-      final listener = store.bus.on<DartclawEvent>().listen(announced.add);
-      try {
+  group('task version and execution atomicity', () {
+    test('a rejected execution edit rolls back the task and version', () async {
+      await _withTaskStore((store) async {
+        final task = await store.tasks.create(id: 'task', title: 'work', description: 'do');
+        final before = await store.snapshot(task.id);
+        await store.backend.execute('ALTER TABLE agent_executions ADD CONSTRAINT fault CHECK (session_id IS NULL)');
         await expectLater(
-          store.tasks.transition(
-            'task',
-            TaskStatus.running,
-            feedback: _row('task', ReviewFeedbackResolution.pushBack, 'revise'),
+          store.repository.updateMutableFieldsIfStatus(
+            task.copyWith(title: 'forbidden', sessionId: 'refused'),
+            expectedStatus: task.status,
           ),
           throwsA(isA<StorageException>()),
         );
-        expect(await store.snapshot('task'), before);
-        expect(await store.feedback.list(const ReviewFeedbackFilter()), isEmpty);
-        expect(announced, isEmpty);
-      } finally {
-        await listener.cancel();
-      }
+        expect(await store.snapshot(task.id), before);
+      });
     });
   });
 
-  test('a push-back and its feedback row commit together', () async {
-    await _withTaskStore((store) async {
-      await store.inReview('task-1');
-
-      await store.tasks.transition(
-        'task-1',
-        TaskStatus.running,
-        configJson: {'pushBackComment': 'Read the skills first'},
-        trigger: 'user',
-        feedback: _row('task-1', ReviewFeedbackResolution.pushBack, 'Read the skills first'),
-      );
-
-      final task = (await store.tasks.get('task-1'))!;
-      expect(task.status, TaskStatus.running);
-      expect(task.configJson['pushBackComment'], 'Read the skills first');
-      final rows = await store.feedback.list(const ReviewFeedbackFilter(taskId: 'task-1'));
-      expect(rows.map((row) => (row.resolution, row.text)), [
-        (ReviewFeedbackResolution.pushBack, 'Read the skills first'),
-      ]);
-    });
-  });
-
-  test('an unwritable row commits nothing: task, config and events stay as they were', () async {
-    await _withTaskStore((store) async {
-      await store.inReview('task-1');
-      final before = await store.snapshot('task-1');
-      await store.backend.execute('ALTER TABLE review_feedback RENAME TO review_feedback_away');
-      try {
-        for (final (status, config, resolution) in [
-          (TaskStatus.accepted, null, ReviewFeedbackResolution.accept),
-          (TaskStatus.running, {'pushBackComment': 'Add a test'}, ReviewFeedbackResolution.pushBack),
-        ]) {
+  group('task review feedback atomicity', () {
+    test('a rejected push-back event rolls back feedback and earlier status notifications', () async {
+      await _withTaskStore((store) async {
+        final ready = store.bus.on<TaskReviewReadyEvent>().first;
+        await store.inReview('task');
+        await ready;
+        final before = await store.snapshot('task');
+        await store.backend.execute("ALTER TABLE task_events ADD CONSTRAINT fault CHECK (kind <> 'pushBack')");
+        final announced = <DartclawEvent>[];
+        final listener = store.bus.on<DartclawEvent>().listen(announced.add);
+        try {
           await expectLater(
             store.tasks.transition(
-              'task-1',
-              status,
-              configJson: config,
-              trigger: 'user',
-              feedback: _row('task-1', resolution, ''),
+              'task',
+              TaskStatus.running,
+              feedback: _row('task', ReviewFeedbackResolution.pushBack, 'revise'),
             ),
             throwsA(isA<StorageException>()),
           );
-          expect(await store.snapshot('task-1'), before, reason: status.name);
+          expect(await store.snapshot('task'), before);
+          expect(await store.feedback.list(const ReviewFeedbackFilter()), isEmpty);
+          expect(announced, isEmpty);
+        } finally {
+          await listener.cancel();
         }
-      } finally {
-        await store.backend.execute('ALTER TABLE review_feedback_away RENAME TO review_feedback');
-      }
-
-      await store.tasks.transition(
-        'task-1',
-        TaskStatus.accepted,
-        trigger: 'user',
-        feedback: _row('task-1', ReviewFeedbackResolution.accept, ''),
-      );
-
-      expect((await store.tasks.get('task-1'))!.status, TaskStatus.accepted);
-      expect(await store.feedback.list(const ReviewFeedbackFilter(taskId: 'task-1')), hasLength(1));
+      });
     });
-  });
 
-  test('a transition that loses a concurrent status change leaves no row', () async {
-    await _withTaskStore((store) async {
-      await store.inReview('task-1');
-      store.repository.stale = await store.tasks.get('task-1');
-      await store.backend.execute("UPDATE tasks SET status = 'rejected' WHERE id = 'task-1'");
+    test('a push-back and its feedback row commit together', () async {
+      await _withTaskStore((store) async {
+        await store.inReview('task-1');
 
-      await expectLater(
-        store.tasks.transition(
+        await store.tasks.transition(
+          'task-1',
+          TaskStatus.running,
+          configJson: {'pushBackComment': 'Read the skills first'},
+          trigger: 'user',
+          feedback: _row('task-1', ReviewFeedbackResolution.pushBack, 'Read the skills first'),
+        );
+
+        final task = (await store.tasks.get('task-1'))!;
+        expect(task.status, TaskStatus.running);
+        expect(task.configJson['pushBackComment'], 'Read the skills first');
+        final rows = await store.feedback.list(const ReviewFeedbackFilter(taskId: 'task-1'));
+        expect(rows.map((row) => (row.resolution, row.text)), [
+          (ReviewFeedbackResolution.pushBack, 'Read the skills first'),
+        ]);
+      });
+    });
+
+    test('an unwritable row commits nothing: task, config and events stay as they were', () async {
+      await _withTaskStore((store) async {
+        await store.inReview('task-1');
+        final before = await store.snapshot('task-1');
+        await store.backend.execute('ALTER TABLE review_feedback RENAME TO review_feedback_away');
+        try {
+          for (final (status, config, resolution) in [
+            (TaskStatus.accepted, null, ReviewFeedbackResolution.accept),
+            (TaskStatus.running, {'pushBackComment': 'Add a test'}, ReviewFeedbackResolution.pushBack),
+          ]) {
+            await expectLater(
+              store.tasks.transition(
+                'task-1',
+                status,
+                configJson: config,
+                trigger: 'user',
+                feedback: _row('task-1', resolution, ''),
+              ),
+              throwsA(isA<StorageException>()),
+            );
+            expect(await store.snapshot('task-1'), before, reason: status.name);
+          }
+        } finally {
+          await store.backend.execute('ALTER TABLE review_feedback_away RENAME TO review_feedback');
+        }
+
+        await store.tasks.transition(
           'task-1',
           TaskStatus.accepted,
           trigger: 'user',
           feedback: _row('task-1', ReviewFeedbackResolution.accept, ''),
-        ),
-        throwsA(isA<StateError>()),
-      );
+        );
 
-      expect(await store.feedback.list(const ReviewFeedbackFilter()), isEmpty);
-      expect((await store.tasks.get('task-1'))!.status, TaskStatus.rejected);
+        expect((await store.tasks.get('task-1'))!.status, TaskStatus.accepted);
+        expect(await store.feedback.list(const ReviewFeedbackFilter(taskId: 'task-1')), hasLength(1));
+      });
+    });
+
+    test('a transition that loses a concurrent status change leaves no row', () async {
+      await _withTaskStore((store) async {
+        await store.inReview('task-1');
+        store.repository.stale = await store.tasks.get('task-1');
+        await store.backend.execute("UPDATE tasks SET status = 'rejected' WHERE id = 'task-1'");
+
+        await expectLater(
+          store.tasks.transition(
+            'task-1',
+            TaskStatus.accepted,
+            trigger: 'user',
+            feedback: _row('task-1', ReviewFeedbackResolution.accept, ''),
+          ),
+          throwsA(isA<StateError>()),
+        );
+
+        expect(await store.feedback.list(const ReviewFeedbackFilter()), isEmpty);
+        expect((await store.tasks.get('task-1'))!.status, TaskStatus.rejected);
+      });
+    });
+
+    test('review owner settles a revision and a verdict on the committed version', () async {
+      await _withTaskStore((store) async {
+        await store.inReview('actual');
+        final service = TaskReviewService(tasks: store.tasks);
+        final before = (await store.tasks.get('actual'))!;
+        final done = store.bus.on<TaskStatusChangedEvent>().firstWhere((e) => e.newStatus == TaskStatus.running);
+        expect(
+          await service.review('actual', 'push_back', comment: 'request', trigger: 'user', resolver: _admin),
+          isA<ReviewSuccess>(),
+        );
+        await done;
+        final after = (await store.tasks.get('actual'))!;
+        expect(after.version, before.version + 1);
+        expect(after.configJson['pushBackCount'], 1);
+        final history = await store.events.listForTask('actual');
+        expect(history.map((e) => e.kind), containsAll([TaskEventKind.statusChanged, TaskEventKind.pushBack]));
+        await store.tasks.transition('actual', TaskStatus.review);
+        expect(await service.review('actual', 'reject', trigger: 'user', resolver: _admin), isA<ReviewSuccess>());
+        final rows = await store.feedback.list(const ReviewFeedbackFilter(taskId: 'actual'));
+        expect(
+          rows.map((r) => (r.text, r.resolution, r.resolver.surface)),
+          unorderedEquals([
+            ('request', ReviewFeedbackResolution.pushBack, 'web'),
+            ('', ReviewFeedbackResolution.reject, 'web'),
+          ]),
+        );
+      });
     });
   });
-
   test('the row append adds under 20 ms p95 inside the transition transaction over 200 transitions', () async {
     await _withTaskStore((store) async {
       await store.inReview('task-1');
@@ -240,7 +274,6 @@ ReviewFeedback _row(String taskId, ReviewFeedbackResolution resolution, String t
 
 Future<void> _withTaskStore(Future<void> Function(_TaskStore store) body) =>
     withPostgresBackend((backend, namespace) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: namespace);
       final events = TaskEventService(backend);
       final bus = EventBus();
       addTearDown(bus.dispose);
@@ -257,7 +290,7 @@ Future<void> _withTaskStore(Future<void> Function(_TaskStore store) body) =>
         tasks: TaskService(
           repository,
           eventBus: bus,
-          agentExecutionRepository: DatabaseAgentExecutionRepository(backend, eventBus: bus),
+          agentExecutionRepository: DatabaseAgentExecutionRepository(backend),
           executionTransactor: DatabaseExecutionRepositoryTransactor(backend),
           eventRecorder: TaskEventRecorder(eventService: events, eventBus: bus),
           reviewFeedback: ReviewFeedbackRepository(timing),

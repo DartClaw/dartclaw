@@ -97,8 +97,6 @@ void main() {
       );
       final id = created['id'] as String;
       await messages.insertMessage(sessionId: id, role: 'user', content: 'private prompt');
-      final disclosure = await api.expectJsonObject('GET', '/api/sessions/$id/export');
-      expect(disclosure['confirmation_required'], isTrue);
       final export = await api.expectResponse(
         'POST',
         '/api/sessions/$id/export',

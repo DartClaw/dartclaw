@@ -70,8 +70,6 @@ Future<
     TaskService tasks,
     WorkflowService workflows,
     ChannelWiring channels,
-    ThreadBindingStore bindings,
-    Stream<String> commandReplies,
     ChannelWorkAuthority authority,
     RecordingReviewFeedbackRepository feedback,
   })
@@ -106,9 +104,6 @@ _work() async {
         ? null
         : '''
 data_dir: ${directory.path}
-features:
-  thread_binding:
-    enabled: true
 governance:
   admin_senders: [users/123]
 channels:
@@ -136,29 +131,10 @@ channels:
   );
   final manager = channels.channelManager!;
   addTearDown(manager.queue.dispose);
-  final replies = StreamController<String>.broadcast();
-  addTearDown(replies.close);
-  final transport = FakeGoogleChatRestClient(
-    onSend:
-        ({
-          required spaceName,
-          text,
-          card,
-          threadKey,
-          threadName,
-          quotedMessageName,
-          quotedMessageLastUpdateTime,
-          textWithoutQuote,
-          fallbackOnQuoteFailure = true,
-        }) async {
-          if (text != null) replies.add(text);
-          return (messageName: '$spaceName/messages/reply', threadName: threadName, usedQuotedMessageMetadata: false);
-        },
-  );
   manager.registerChannel(
     GoogleChatChannel(
       config: const GoogleChatConfig(enabled: true),
-      restClient: transport,
+      restClient: FakeGoogleChatRestClient(),
       dmAccess: DmAccessController(mode: DmAccessMode.open, allowlist: {'users/123'}),
     ),
   );
@@ -171,8 +147,6 @@ channels:
     tasks: tasks,
     workflows: workflows,
     channels: channels,
-    bindings: channels.taskThreadBindingStore!,
-    commandReplies: replies.stream,
     authority: authority,
     feedback: feedback,
   );
@@ -187,18 +161,7 @@ Future<Map<String, dynamic>> call(
 void main() {
   // ADR-071 keeps granted tools subject to the actor's current reader and target scope.
   test('scopes granted work tools before projection and limits', () async {
-    final (
-      :taskRepository,
-      :runs,
-      :tasks,
-      :workflows,
-      :channels,
-      :authority,
-      :feedback,
-      directory: _,
-      bindings: _,
-      commandReplies: _,
-    ) = await _work();
+    final (:taskRepository, :runs, :tasks, :workflows, :channels, :authority, :feedback, directory: _) = await _work();
     final dispatch = McpProtocolHandler()
       ..registerTool(TaskListTool(tasks: tasks, authority: authority))
       ..registerTool(ReviewListTool(tasks: tasks, authority: authority))
@@ -295,18 +258,7 @@ void main() {
   });
 
   test('requires the acting sender and authorized target across controls', () async {
-    final (
-      :directory,
-      :taskRepository,
-      :runs,
-      :tasks,
-      :workflows,
-      :channels,
-      :bindings,
-      :commandReplies,
-      :authority,
-      :feedback,
-    ) = await _work();
+    final (:directory, :taskRepository, :runs, :tasks, :workflows, :channels, :authority, :feedback) = await _work();
     final reviews = TaskReviewService(tasks: tasks, workAuthority: authority);
     final config = loadDartclawConfig(
       configPath: 'dartclaw.yaml',
@@ -321,18 +273,6 @@ void main() {
     );
     final handler = McpProtocolHandler()
       ..registerTool(TaskReviewTool(reviews: reviews, isAdmin: config.governance.isAdmin))
-      ..registerTool(
-        TaskBindTool(
-          tasks: tasks,
-          bindings: bindings,
-          channels: channels.channelManager!,
-          authority: authority,
-          isAdmin: config.governance.isAdmin,
-        ),
-      )
-      ..registerTool(
-        TaskUnbindTool(tasks: tasks, bindings: bindings, authority: authority, isAdmin: config.governance.isAdmin),
-      )
       ..registerTool(WorkflowResumeTool(control: control))
       ..registerTool(WorkflowCancelTool(control: control))
       ..registerTool(WorkflowRequestChangesTool(control: control));
@@ -369,16 +309,6 @@ void main() {
     await seed('a', a);
     await seed('b', b);
     await seed('legacy', RunOrigin.unknown);
-    await bindings.create(
-      ThreadBinding.task(
-        channelType: 'googlechat',
-        threadId: b.threadId!,
-        taskId: 'task-b',
-        createdAt: now,
-        lastActivity: now,
-      ),
-    );
-
     final admin = handler.forCaller(harnessRunning(() => _caller(a)));
     final delegated = handler.forCaller(harnessRunning(() => originProvenance(a)));
     final regular = handler.forCaller(
@@ -396,8 +326,6 @@ void main() {
     );
     for (final (name, idField, additional) in [
       ('task_review', 'task_id', <String, dynamic>{'action': 'reject'}),
-      ('task_bind', 'task_id', <String, dynamic>{'channel_type': 'googlechat', 'thread_id': a.threadId}),
-      ('task_unbind', 'task_id', <String, dynamic>{}),
       ('workflow_resume', 'run_id', <String, dynamic>{}),
       ('workflow_cancel', 'run_id', <String, dynamic>{}),
       ('workflow_request_changes', 'run_id', <String, dynamic>{'feedback': 'Revise'}),
@@ -417,43 +345,8 @@ void main() {
       expect((await act(delegated, 'a'))['isError'], isTrue, reason: name);
       expect((await act(regular, 'a'))['isError'], isTrue, reason: name);
     }
-    Future<String> command(String text, {String sender = 'users/123'}) async {
-      final reply = commandReplies.first.timeout(const Duration(seconds: 5));
-      channels.channelManager!.handleInboundMessage(
-        ChannelMessage(
-          channelType: ChannelType.googlechat,
-          senderJid: sender,
-          groupJid: a.recipientId,
-          text: text,
-          metadata: {'spaceName': a.recipientId, threadIdMetadataKey: a.threadId},
-        ),
-      );
-      return reply;
-    }
-
-    expect(await command('/bind task-b'), 'Task task-b not found.');
-    expect(await command('/bind task-missing'), 'Task task-missing not found.');
-    expect(await command('/bind task-a', sender: 'users/456'), 'Only admin senders can use this command.');
-    expect(await command('/unbind'), 'No binding found for this thread.');
-    await bindings.create(
-      ThreadBinding.task(
-        channelType: 'googlechat',
-        threadId: a.threadId!,
-        taskId: 'task-b',
-        createdAt: now,
-        lastActivity: now,
-      ),
-    );
-    expect(await command('/unbind'), 'No binding found for this thread.');
-    expect(bindings.lookupByThread('googlechat', a.threadId!)?.targetId, 'task-b');
-    await bindings.delete('googlechat', a.threadId!);
-    expect(await command('/bind task-a'), 'Bound to task task-a.');
-    expect(await command('/unbind'), contains('Unbound from task task-a.'));
-
     expect((await tasks.list()).map((task) => task.status), everyElement(TaskStatus.review));
     expect((await runs.list()).map((run) => run.status), everyElement(WorkflowRunStatus.awaitingApproval));
-    expect(bindings.lookupByThread('googlechat', a.threadId!), isNull);
-    expect(bindings.lookupByThread('googlechat', b.threadId!)?.targetId, 'task-b');
     expect(feedback.appended, isEmpty);
     final accepted = await call(admin, 'task_review', {'task_id': 'task-a', 'action': 'reject'});
     expect(accepted['isError'], isNot(true));

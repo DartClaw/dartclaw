@@ -13,9 +13,6 @@ final class FakeGitGateway implements WorkflowGitPort {
   /// Observable operations in call order.
   final events = <String>[];
 
-  /// Number of times [stashPop] was attempted.
-  int stashPopAttempts = 0;
-
   /// Creates a worktree with an initial commit and branch.
   String initWorktree(
     String worktreePath, {
@@ -49,11 +46,6 @@ final class FakeGitGateway implements WorkflowGitPort {
   /// Modifies a tracked working-tree file.
   void modifyTracked(String worktreePath, String path, String content) {
     _worktree(worktreePath).modified[path] = content;
-  }
-
-  /// Adds a stash entry without mutating the working tree.
-  void addStash(String worktreePath, Iterable<String> paths) {
-    _worktree(worktreePath).stash.insert(0, _FakeStash({for (final path in paths) path: 'stashed:$path'}));
   }
 
   /// Makes a merge of [ref] fail with [paths] as conflicts.
@@ -91,6 +83,11 @@ final class FakeGitGateway implements WorkflowGitPort {
     events.add('diff --name-only');
     final worktree = _worktree(worktreePath);
     if (diffFilter == 'U') return List.unmodifiable(worktree.conflicts);
+    if (against?.split(RegExp(r'\.{2,3}')) case [final from, final to]) {
+      final before = _commits[from == 'HEAD' ? worktree.head : _resolveRef(from)]!;
+      final after = _commits[_resolveRef(to)]!;
+      return _sorted(after.keys.where((path) => after[path] != before[path]));
+    }
     if (cached) return _sorted(worktree.staged);
     final changed = <String>{...worktree.modified.keys, ...worktree.untracked.keys, ...worktree.staged};
     return _sorted(changed);
@@ -121,17 +118,13 @@ final class FakeGitGateway implements WorkflowGitPort {
   }
 
   @override
-  Future<List<String>> untrackedFiles(String worktreePath, {required String projectDir}) async {
+  Future<List<String>> untrackedFiles(
+    String worktreePath, {
+    required String projectDir,
+    bool includeIgnored = false,
+  }) async {
     events.add('untracked');
     return _sorted(_worktree(worktreePath).untracked.keys);
-  }
-
-  @override
-  Future<List<String>> stashedPaths(String worktreePath, {required String projectDir, int index = 0}) async {
-    events.add('stash show');
-    final stash = _worktree(worktreePath).stash;
-    if (index < 0 || index >= stash.length) return const <String>[];
-    return _sorted(stash[index].files.keys);
   }
 
   @override
@@ -192,55 +185,8 @@ final class FakeGitGateway implements WorkflowGitPort {
       ..branch = _refs.containsKey(ref) ? ref : null
       ..head = sha
       ..modified.clear()
-      ..untracked.clear()
       ..staged.clear()
       ..conflicts.clear();
-  }
-
-  @override
-  Future<bool> stashPush(String worktreePath, {required String projectDir, bool includeUntracked = true}) async {
-    events.add('stash push');
-    final worktree = _worktree(worktreePath);
-    final files = <String, String>{...worktree.modified, if (includeUntracked) ...worktree.untracked};
-    if (files.isEmpty) return false;
-    worktree.stash.insert(0, _FakeStash(files));
-    worktree
-      ..modified.clear()
-      ..untracked.clear()
-      ..staged.clear();
-    return true;
-  }
-
-  @override
-  Future<void> stashPop(String worktreePath, {required String projectDir}) async {
-    events.add('stash pop');
-    stashPopAttempts++;
-    final worktree = _worktree(worktreePath);
-    if (worktree.stash.isEmpty) return;
-    final stash = worktree.stash.first;
-    final headTree = _commits[worktree.head] ?? const <String, String>{};
-    final overlap = stash.files.keys
-        .where((path) => worktree.untracked.containsKey(path) || headTree.containsKey(path))
-        .toList();
-    if (overlap.isNotEmpty) {
-      throw WorkflowGitException(
-        'Failed to restore stash',
-        stderr: overlap.map((path) => '$path already exists, no checkout').join('\n'),
-      );
-    }
-    for (final entry in stash.files.entries) {
-      worktree.untracked[entry.key] = entry.value;
-    }
-    worktree.stash.removeAt(0);
-  }
-
-  @override
-  Future<void> stashDrop(String worktreePath, {required String projectDir, int index = 0}) async {
-    events.add('stash drop');
-    final stash = _worktree(worktreePath).stash;
-    if (index >= 0 && index < stash.length) {
-      stash.removeAt(index);
-    }
   }
 
   @override
@@ -291,7 +237,6 @@ final class FakeGitGateway implements WorkflowGitPort {
     worktree
       ..head = _resolveRef(ref)
       ..modified.clear()
-      ..untracked.clear()
       ..staged.clear()
       ..conflicts.clear();
   }
@@ -335,14 +280,7 @@ final class _FakeWorktree {
   final modified = <String, String>{};
   final untracked = <String, String>{};
   final staged = <String>{};
-  final stash = <_FakeStash>[];
   final conflicts = <String>[];
 
   new({required this.branch, required this.head});
-}
-
-final class _FakeStash {
-  final Map<String, String> files;
-
-  new(Map<String, String> files) : files = Map.unmodifiable(files);
 }

@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show ChannelAttachment, ChannelMessage, MessageService, admittedRequestIdKey;
+    show ChannelAttachment, ChannelClaims, ChannelMessage, MessageService, admittedRequestIdKey;
 import 'package:dartclaw_kernel/dartclaw_kernel.dart' show Message;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
@@ -20,27 +20,38 @@ final _log = Logger('ChannelTurnAttachments');
 Future<List<Map<String, dynamic>>> stageChannelAttachments(
   MessageService messages,
   String sessionId,
-  List<ChannelAttachment> attachments,
-) async {
+  List<ChannelAttachment> attachments, {
+  String? sender,
+  String? scope,
+  String? source,
+}) async {
   if (attachments.isEmpty) return const [];
   final directory = p.join(messages.baseDir, sessionId, 'attachments');
   final staged = <Map<String, dynamic>>[];
   for (final attachment in attachments) {
     final id = const Uuid().v4();
     try {
-      await writeStagedAttachment(
-        directory,
-        stagedAttachmentMetadata(
-          id: id,
-          filename: attachment.filename,
-          mediaType: attachment.mediaType,
-          bytes: attachment.bytes,
-          owner: 'accepted',
-        ),
-        attachment.bytes,
+      final metadata = stagedAttachmentMetadata(
+        id: id,
+        filename: attachment.filename,
+        mediaType: attachment.mediaType,
+        bytes: attachment.bytes,
+        owner: 'accepted',
       );
-      staged.add({...await readStagedAttachment(directory, id), 'state': 'accepted'});
+      if (messages.conversations?.attachments case final store?) {
+        await store.stage(sessionId, {
+          ...metadata,
+          'senderId': ?sender,
+          'scope': ?scope,
+          'sourceId': ?source,
+        }, attachment.bytes);
+        staged.add(metadata);
+      } else {
+        await writeStagedAttachment(directory, metadata, attachment.bytes);
+        staged.add({...await readStagedAttachment(directory, id), 'state': 'accepted'});
+      }
     } catch (error) {
+      if (messages.conversations != null) rethrow;
       _log.warning('Could not stage a channel attachment for session $sessionId (${error.runtimeType})');
     }
   }
@@ -68,18 +79,29 @@ Future<({List<Map<String, dynamic>> attachments, List<Map<String, dynamic>> sour
   MessageService messages,
   String sessionId,
   List<ChannelMessage> originals,
-  List<ChannelAttachment> attachments,
-) async {
+  List<ChannelAttachment> attachments, {
+  String? sender,
+  String? scope,
+}) async {
   if (originals.isEmpty) {
     return (
-      attachments: await stageChannelAttachments(messages, sessionId, attachments),
+      attachments: await stageChannelAttachments(messages, sessionId, attachments, sender: sender, scope: scope),
       sources: const <Map<String, dynamic>>[],
     );
   }
   final staged = <Map<String, dynamic>>[];
   final sources = <Map<String, dynamic>>[];
   for (final original in originals) {
-    final files = await stageChannelAttachments(messages, sessionId, original.attachments);
+    final files =
+        ChannelClaims.staged(original) ??
+        await stageChannelAttachments(
+          messages,
+          sessionId,
+          original.attachments,
+          sender: original.senderJid,
+          scope: scope,
+          source: original.id,
+        );
     staged.addAll(files);
     sources.add(
       metadataWithoutAttachmentContent({
@@ -100,14 +122,12 @@ Future<Map<String, dynamic>> channelTurnEntry(
   required Message active,
   required List<Map<String, dynamic>> staged,
   required String? replayScope,
-  String? boundTaskId,
 }) async {
   final directory = p.join(messages.baseDir, active.sessionId, 'attachments');
-  final activeEntry = admittedUserEntry(active, staged: staged, channel: true);
-  if (boundTaskId != null) {
-    activeEntry['content'] =
-        '${activeEntry['content']}\n\n[DartClaw channel context: this thread is bound to task ${jsonEncode(boundTaskId)}.]';
+  if (messages.conversations?.attachments case final store?) {
+    staged = [for (final file in staged) await readProtectedAttachment(store, active.sessionId, file['id'] as String)];
   }
+  final activeEntry = admittedUserEntry(active, staged: staged, channel: true);
   final images = await turnImages(directory, staged);
   return {
     ...activeEntry,

@@ -48,11 +48,13 @@ class TurnGuardEvaluator {
     final verdict = await chain.evaluateMessageReceived(userMessageFull, source: source, sessionId: sessionId);
     if (!verdict.isBlock) return null;
 
-    await _messages.insertMessage(
+    await TurnCompletion.persistFailure(
+      _messages,
       sessionId: sessionId,
-      role: 'assistant',
+      requestId: admittedRequestId,
+      turnId: turnId,
+      status: TurnStatus.failed,
       content: '[Blocked by guard: ${verdict.message}]',
-      metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
     );
     if (recordPrivateError) {
       unawaited(
@@ -68,6 +70,7 @@ class TurnGuardEvaluator {
       turnId: turnId,
       sessionId: sessionId,
       status: TurnStatus.failed,
+      failedBeforeDispatch: true,
       errorMessage: 'Blocked by guard: ${verdict.message}',
       completedAt: DateTime.now(),
     );
@@ -92,11 +95,13 @@ class TurnGuardEvaluator {
     final verdict = await chain.evaluateBeforeAgentSend(accumulated, sessionId: sessionId);
     if (!verdict.isBlock) return null;
 
-    await _messages.insertMessage(
+    await TurnCompletion.persistFailure(
+      _messages,
       sessionId: sessionId,
-      role: 'assistant',
+      requestId: admittedRequestId,
+      turnId: turnId,
+      status: TurnStatus.failed,
       content: '[Response blocked by guard: ${verdict.message}]',
-      metadata: TurnCompletion.encode(admittedRequestId, turnId, TurnStatus.failed),
     );
     await _sessions?.touchUpdatedAt(sessionId);
     if (recordPrivateError) {

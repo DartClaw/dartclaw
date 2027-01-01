@@ -2,27 +2,29 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_core/src/memory/memory_corpus_service.dart' show MemoryCorpusRecoveryRequired;
 import 'package:test/test.dart';
 
 void main() {
   late Directory tempDir;
   late MemoryFileService service;
 
+  String today() => DateTime.now().toUtc().toIso8601String().substring(0, 10);
+
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('memory_file_test');
-    service = MemoryFileService(baseDir: tempDir.path);
+    service = MemoryFileService(corpusService: MemoryCorpusService(workspaceDir: tempDir.path));
   });
 
   tearDown(() async {
-    await service.dispose();
+    await service.corpusService.close();
     tempDir.deleteSync(recursive: true);
   });
 
   group('appendDailyLog', () {
     test('creates daily log file', () async {
       await service.appendDailyLog('## 14:30 — Test Session\n**User**: Hello');
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final dateStr = today();
       final logFile = File('${tempDir.path}/memory/$dateStr.md');
       expect(logFile.existsSync(), isTrue);
       expect(logFile.readAsStringSync(), contains('Test Session'));
@@ -31,8 +33,7 @@ void main() {
     test('appends to existing daily log', () async {
       await service.appendDailyLog('Entry 1');
       await service.appendDailyLog('Entry 2');
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final dateStr = today();
       final logFile = File('${tempDir.path}/memory/$dateStr.md');
       final content = logFile.readAsStringSync();
       expect(content, contains('Entry 1'));
@@ -42,25 +43,27 @@ void main() {
     test('bounds one oversized record with an explicit marker', () async {
       await service.appendDailyLog('## 14:30 — Large\n${'é' * MemoryFileService.maxDailyLogEntryBytes}');
 
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final bytes = File('${tempDir.path}/memory/$dateStr.md').readAsBytesSync();
+      final document = const MemoryMarkdownCodec().parse(
+        File('${tempDir.path}/memory/${today()}.md').readAsStringSync(),
+      ) as MemoryObservationDocument;
+      final observation = document.observations.single;
 
-      expect(bytes.length, lessThanOrEqualTo(MemoryFileService.maxDailyLogEntryBytes + 1));
-      expect(utf8.decode(bytes), contains('[Daily log record truncated at 512 KiB]'));
+      expect(utf8.encode(observation.content).length, lessThanOrEqualTo(MemoryFileService.maxDailyLogEntryBytes));
+      expect(observation.content, contains('[Daily log record truncated at 512 KiB]'));
+      expect(observation.isTruncated, isTrue);
     });
 
     test('rejects partition overflow without deleting prior records', () async {
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final memoryDir = Directory('${tempDir.path}/memory')..createSync();
-      final file = File('${memoryDir.path}/$dateStr.md');
-      final oldRecord = '## 00:00 — Old\n${'x' * (MemoryFileService.maxDailyLogFileBytes - 32)}\n';
-      file.writeAsStringSync(oldRecord);
+      final dateStr = today();
+      final entry = 'x' * MemoryFileService.maxDailyLogEntryBytes;
+      final file = File('${tempDir.path}/memory/$dateStr.md');
+      for (var index = 0; index < 15; index++) {
+        await service.appendDailyLog(entry);
+      }
       final before = file.readAsBytesSync();
 
       await expectLater(
-        service.appendDailyLog('## 23:59 — New\n**User**: newest record'),
+        service.appendDailyLog(entry),
         throwsA(
           isA<MemoryResourceLimitException>()
               .having((error) => error.role, 'role', MemoryRole.observation)
@@ -78,18 +81,11 @@ void main() {
     });
 
     test('rejects a pre-existing oversized partition without rewriting it', () async {
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final file = File('${tempDir.path}/memory/$dateStr.md');
-      file.parent.createSync(recursive: true);
-      final recordBody = 'x' * (MemoryFileService.maxDailyLogFileBytes ~/ 2);
-      file.writeAsStringSync('## 00:00 — Old\n$recordBody\n## 12:00 — Retained\n$recordBody\n');
+      final file = File('${tempDir.path}/memory/${today()}.md')..createSync(recursive: true);
+      file.writeAsStringSync('x' * (MemoryFileService.maxDailyLogFileBytes + 1));
       final before = file.readAsBytesSync();
 
-      await expectLater(
-        service.appendDailyLog('## 23:59 — New\n**User**: newest record'),
-        throwsA(isA<MemoryResourceLimitException>()),
-      );
+      await expectLater(service.appendDailyLog('newest record'), throwsA(isA<Exception>()));
 
       expect(file.readAsBytesSync(), before);
     });
@@ -99,20 +95,19 @@ void main() {
       final marker = File('${externalDir.path}/marker')..writeAsStringSync('unchanged');
       Link('${tempDir.path}/memory').createSync(externalDir.path);
 
-      await expectLater(service.appendDailyLog('must not escape'), throwsA(isA<FileSystemException>()));
+      await expectLater(service.appendDailyLog('must not escape'), throwsA(isA<MemoryCorpusRecoveryRequired>()));
 
       expect(marker.readAsStringSync(), 'unchanged');
       expect(externalDir.listSync(), hasLength(1));
     }, skip: Platform.isWindows);
 
-    test('rejects a symlinked daily log without changing its target', () async {
+    test('replaces a symlinked daily log without changing its target', () async {
       final memoryDir = Directory('${tempDir.path}/memory')..createSync();
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final dateStr = today();
       final external = File('${tempDir.path}/external-daily.md')..writeAsStringSync('external content');
       Link('${memoryDir.path}/$dateStr.md').createSync(external.path);
 
-      await expectLater(service.appendDailyLog('must not escape'), throwsA(isA<FileSystemException>()));
+      await service.appendDailyLog('must not escape');
 
       expect(external.readAsStringSync(), 'external content');
     }, skip: Platform.isWindows);

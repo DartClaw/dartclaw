@@ -35,7 +35,6 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
   }
 
   var bashStepEnvAllowlist = List<String>.from(defaults.bashStep.envAllowlist);
-  var bashStepExtraStripPatterns = List<String>.from(defaults.bashStep.extraStripPatterns);
   final securityMap = readMap('security', yaml, warns);
   final bashStepMap = securityMap != null ? readMap('bash_step', securityMap, warns) : null;
   if (bashStepMap != null) {
@@ -46,18 +45,6 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
         warns.add('Invalid value for security.bash_step.env_allowlist entry: "$e" — ignoring');
       }
       bashStepEnvAllowlist = {...defaults.bashStep.envAllowlist, ...extensions}.toList()..sort();
-    }
-
-    final extraStripList = readField<List<dynamic>>('extra_strip_patterns', bashStepMap, warns);
-    if (extraStripList != null) {
-      for (final e in extraStripList.where((e) => e is! String || e.trim().isEmpty)) {
-        warns.add('Invalid value for security.bash_step.extra_strip_patterns entry: "$e" — ignoring');
-      }
-      bashStepExtraStripPatterns = extraStripList
-          .whereType<String>()
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
     }
   }
 
@@ -71,10 +58,7 @@ SecurityConfig _parseSecurity(Map<String, dynamic> yaml, SecurityConfig defaults
   return SecurityConfig(
     guards: guards,
     guardsYaml: guardsYaml,
-    bashStep: SecurityBashStepConfig(
-      envAllowlist: bashStepEnvAllowlist,
-      extraStripPatterns: bashStepExtraStripPatterns,
-    ),
+    bashStep: SecurityBashStepConfig(envAllowlist: bashStepEnvAllowlist),
     contentGuardEnabled: contentGuardEnabled,
     contentGuardFailOpen: contentGuardFailOpen,
     contentGuardProvider: contentGuardProvider,

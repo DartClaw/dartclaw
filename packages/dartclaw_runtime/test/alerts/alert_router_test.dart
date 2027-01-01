@@ -368,7 +368,12 @@ void main() {
         description: '',
         status: TaskStatus.failed,
         configJson: {
-          'origin': {'channelType': 'whatsapp', 'sessionKey': 'agent:main:dm:+1234', 'recipientId': '+1234'},
+          'origin': {
+            'surface': 'whatsapp',
+            'channelType': 'whatsapp',
+            'sessionKey': 'agent:main:dm:+1234',
+            'recipientId': '+1234',
+          },
         },
         createdAt: _now,
       );

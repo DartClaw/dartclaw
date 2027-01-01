@@ -1,6 +1,5 @@
 import 'execution_policy.dart';
 import 'agent_definition.dart' show AgentWorkspace;
-import 'session_key.dart';
 
 const _sessionFieldUnset = Object();
 
@@ -203,7 +202,7 @@ class Session {
       titleProvenance: _parseTitleProvenance(json['titleProvenance']),
       automaticTitleAttempted: json['automaticTitleAttempted'] as bool? ?? false,
       type: _parseSessionType(json['type']),
-      originType: _parseOrigin(json),
+      originType: json['originType'] == null ? null : _parseSessionType(json['originType']),
       retention: _parseRetention(json['retention']),
       channelKey: json['channelKey'] as String?,
       provider: json['provider'] as String?,
@@ -268,31 +267,6 @@ class Session {
         : attentionReadEventId as String?,
     dismissedAttentionEventIds: dismissedAttentionEventIds ?? this.dismissedAttentionEventIds,
   );
-
-  static SessionType _parseOrigin(Map<String, dynamic> json) {
-    if (json['originType'] case final recorded?) return _parseSessionType(recorded);
-    final type = _parseSessionType(json['type']);
-    if (json['type'] == null) return SessionType.archive;
-    if (type != SessionType.archive && type != SessionType.user) return type;
-
-    // Legacy archive and resume rewrote the type while keeping the routing key.
-    if (json['channelKey'] case final String key) {
-      if (key == 'main') return SessionType.main;
-      try {
-        return switch (SessionKey.parse(key).scope) {
-          'web' => SessionType.user,
-          'dm' || 'group' => SessionType.channel,
-          'cron' => SessionType.cron,
-          'task' => SessionType.task,
-          'logical' => SessionType.logicalAgent,
-          _ => type,
-        };
-      } on FormatException {
-        return type;
-      }
-    }
-    return type == SessionType.archive && json['settledAt'] is String ? SessionType.user : type;
-  }
 
   static ExecutionMode? _parseExecutionMode(Object? value) {
     if (value == null) return null;

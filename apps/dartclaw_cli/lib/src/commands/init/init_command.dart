@@ -6,6 +6,7 @@ import 'package:args/command_runner.dart';
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
         NamedCredentialStore,
+        PostgresInstallation,
         PostgresAdminConnection,
         PostgresProvisioner,
         PostgresProvisioning,
@@ -17,6 +18,7 @@ import 'package:path/path.dart' as p;
 
 import '../auth/secret_input.dart';
 import '../config_loader.dart';
+import '../server_reachability.dart';
 import '../service/service_backend.dart';
 import 'local_postgres_service.dart';
 import 'setup_apply.dart';
@@ -60,18 +62,27 @@ const provisionedDatabaseCredential = 'dartclaw-postgres';
 
 /// Writes a resolved setup to disk. [databaseCredential] names the stored
 /// runtime connection when this run provisioned the database.
-typedef ApplySetup = Future<List<String>> Function(SetupState state, {String? databaseCredential});
+typedef ApplySetup = Future<List<String>> Function(
+  SetupState state, {
+  String? databaseCredential,
+  bool configurationOnly,
+});
 
-Future<PostgresProvisioning> _provisionPostgres({
-  String? adminUrl,
-  String? storedRuntimeDsn,
-  bool resetPassword = false,
-  required Map<String, String> environment,
-}) => PostgresProvisioner.provision(
-  adminUrl == null ? PostgresAdminConnection.local(environment) : PostgresAdminConnection.fromUrl(adminUrl),
-  storedRuntimeDsn: storedRuntimeDsn,
-  resetPassword: resetPassword,
+/// Starts `dartclaw serve` detached from this process.
+typedef StartDetached = Future<void> Function(
+  String executable,
+  List<String> arguments,
+  Map<String, String> environment,
 );
+
+Future<void> _startDetached(String executable, List<String> arguments, Map<String, String> environment) =>
+    Process.start(
+      executable,
+      arguments,
+      environment: environment,
+      includeParentEnvironment: false,
+      mode: ProcessStartMode.detached,
+    );
 
 abstract class _InitImpl extends Command<void> {
   @override
@@ -82,14 +93,17 @@ abstract class _InitImpl extends Command<void> {
   final SetupChecks _setupChecks;
   final ApplySetup _applySetup;
   final Future<void> Function(String, SetupState)? _launchSetup;
+  final StartDetached _startServer;
+  final Future<bool> Function(Uri baseUri) _waitForServer;
   final void Function(String) _writeLine;
   final bool Function() _hasTerminal;
   final DartclawConfig? Function(String? configPath) _loadConfig;
   final ServiceBackend? _serviceBackend;
-  final DatabaseProvisioner _provisionDatabaseFn;
+  final DatabaseProvisioner? _provisionDatabaseFn;
   final Map<String, String> _environment;
   final String? Function(String prompt) _readSecret;
   final LocalPostgresService _localPostgres;
+  final String? _currentDirectory;
 
   new({
     this.workflowOnly = false,
@@ -97,6 +111,8 @@ abstract class _InitImpl extends Command<void> {
     SetupChecks? setupChecks,
     ApplySetup? applySetup,
     Future<void> Function(String, SetupState)? launchSetup,
+    StartDetached startServer = _startDetached,
+    Future<bool> Function(Uri baseUri) waitForServer = waitForServer,
     void Function(String)? writeLine,
     bool Function()? hasTerminal,
     DartclawConfig? Function(String? configPath)? loadConfig,
@@ -105,18 +121,22 @@ abstract class _InitImpl extends Command<void> {
     Map<String, String>? environment,
     String? Function(String prompt)? readSecret,
     LocalPostgresService? localPostgres,
+    String? currentDirectory,
   }) : _logger = logger ?? Logger(),
        _setupChecks = setupChecks ?? SetupChecks(),
        _applySetup = applySetup ?? SetupApply.apply,
        _launchSetup = launchSetup,
+       _startServer = startServer,
+       _waitForServer = waitForServer,
        _writeLine = writeLine ?? stdout.writeln,
        _hasTerminal = hasTerminal ?? (() => stdout.hasTerminal),
-       _loadConfig = loadConfig ?? _defaultLoadConfig,
+       _loadConfig = loadConfig ?? ((path) => _defaultLoadConfig(path, environment)),
        _serviceBackend = serviceBackend,
-       _provisionDatabaseFn = provisionDatabase ?? _provisionPostgres,
+       _provisionDatabaseFn = provisionDatabase,
        _environment = environment ?? Platform.environment,
        _readSecret = readSecret ?? _readMaskedLine,
-       _localPostgres = localPostgres ?? HomebrewPostgresService() {
+       _localPostgres = localPostgres ?? HomebrewPostgresService(),
+       _currentDirectory = currentDirectory {
     argParser
       ..addFlag('workflow', help: 'Configure a minimal standalone workflow setup', negatable: false)
       ..addFlag('personalize', help: 'Re-seed conversational onboarding without rerunning full setup', negatable: false)
@@ -246,6 +266,27 @@ abstract class _InitImpl extends Command<void> {
     }
 
     final state = nonInteractive || !isTerminal ? _resolveFromFlags(existingConfig) : await _runWizard(existingConfig);
+    final openInstallation = _setupChecks.openInstallation;
+    final targetConfig = state.workflowTrack ? existingConfig : _guardConfigForSetup(existingConfig, state.instanceDir);
+    var installed = false;
+    if (!state.workflowTrack) {
+      final input = PostgresInstallation(Directory(state.instanceDir));
+      if (!await input.marker.exists()) {
+        await input.checkFreshRoot();
+      } else {
+        if (targetConfig == null || !p.equals(targetConfig.server.dataDir, state.instanceDir)) {
+          throw UsageException('Preserve the installation. Restore matching configuration before running init.', usage);
+        }
+        if (argResults!.flag('reset-database-password')) {
+          throw UsageException(
+            'Preserve the installation. Reset the database password separately and update its credential.',
+            usage,
+          );
+        }
+        await (await openInstallation(targetConfig)).close();
+        installed = true;
+      }
+    }
 
     var launch = argResults!['launch'] as String;
     if (!state.workflowTrack && !nonInteractive && isTerminal && !argResults!.wasParsed('launch')) {
@@ -281,18 +322,48 @@ abstract class _InitImpl extends Command<void> {
       _logger.warn(warning);
     }
 
-    final databaseCredential = state.workflowTrack
+    final databaseCredential = state.workflowTrack || installed
         ? null
-        : await _provisionDatabase(state, existingConfig, interactive: !nonInteractive && isTerminal);
+        : await _provisionDatabase(state, targetConfig, interactive: !nonInteractive && isTerminal);
+    final manual = !state.workflowTrack && !installed && databaseCredential == null;
+    if (manual) {
+      // The fresh-root check that later publishes the installation accepts no other config path in the root.
+      final root = canonicalizePathWithExistingAncestors(state.instanceDir);
+      final directory = canonicalizePathWithExistingAncestors(p.dirname(state.configPath));
+      if (p.isWithin(root, directory) || p.equals(root, directory) && p.basename(state.configPath) != 'dartclaw.yaml') {
+        throw UsageException(
+          'Save the configuration as ${p.join(state.instanceDir, 'dartclaw.yaml')}, or keep it outside that directory.',
+          usage,
+        );
+      }
+      final configured = targetConfig ?? const DartclawConfig();
+      final prospective = configured.copyWith(
+        database: configured.database.url == null && configured.database.credential == null
+            ? DatabaseConfig(url: _environment['DARTCLAW_DATABASE_URL'], urlEnvVars: const ['DARTCLAW_DATABASE_URL'])
+            : null,
+        server: ServerConfig(dataDir: state.instanceDir),
+      );
+      if (_databaseReferenceResolves(prospective)) await openInstallation.checkManualSetup(prospective);
+    }
 
     final applyProgress = isTerminal ? _logger.progress('Applying setup') : null;
     final List<String> created;
     try {
-      created = await _applySetup(state, databaseCredential: databaseCredential);
+      created = await _applySetup(state, databaseCredential: databaseCredential, configurationOnly: manual);
       applyProgress?.complete('Done');
     } catch (error) {
       applyProgress?.fail('Setup failed');
       rethrow;
+    }
+
+    if (manual) {
+      final guidance =
+          'Set the database connection reference and run dartclaw --config ${state.configPath} doctor --fix. '
+          'Then finish the setup with dartclaw --config ${state.configPath} init before launch.';
+      _writeLine('Configuration saved to ${state.configPath}.');
+      if (launch != 'skip') throw UsageException(guidance, usage);
+      _writeLine(guidance);
+      return;
     }
 
     _writeLine('');
@@ -348,7 +419,7 @@ abstract class _InitImpl extends Command<void> {
       final configPath = p.join(state.instanceDir, 'dartclaw.yaml');
       final isCwdLocal = p.equals(
         p.normalize(p.absolute(configPath)),
-        p.normalize(p.absolute(p.join('.dartclaw', 'dartclaw.yaml'))),
+        p.normalize(p.absolute(p.join(_currentDirectory ?? '.', '.dartclaw', 'dartclaw.yaml'))),
       );
       final workflowCommand = workflowOnly ? commandPrefix(this) : '${commandPrefix(this)} workflow';
       final configOption = isCwdLocal ? '' : '--config $configPath ';
@@ -359,16 +430,20 @@ abstract class _InitImpl extends Command<void> {
       return;
     }
 
-    if (verification.databaseBootstrapPending && launch != 'skip') {
-      throw UsageException(
-        'Instance configured, but launch requires a bootstrapped PostgreSQL schema. '
-        'Run dartclaw --config $configPath doctor --fix, then retry --launch $launch.',
-        usage,
-      );
-    }
-
     await (_launchSetup ?? _handleLaunch)(launch, state);
   }
+
+  Future<PostgresProvisioning> _provisionPostgres({
+    String? adminUrl,
+    String? storedRuntimeDsn,
+    bool resetPassword = false,
+    required Map<String, String> environment,
+  }) => PostgresProvisioner.provision(
+    adminUrl == null ? PostgresAdminConnection.local(environment) : PostgresAdminConnection.fromUrl(adminUrl),
+    storedRuntimeDsn: storedRuntimeDsn,
+    resetPassword: resetPassword,
+    requireFresh: true,
+  );
 
   /// Provisions PostgreSQL when the run asks for it, answering the named
   /// credential to configure, or `null` to keep the manual connection path.
@@ -391,7 +466,7 @@ abstract class _InitImpl extends Command<void> {
         'database and schema now, using PostgreSQL administrator access once; that access is not saved.',
       );
       if (!_logger.confirm('Create the PostgreSQL database now?', defaultValue: true)) {
-        _writeManualDatabaseHint();
+        _writeManualDatabaseHint(state);
         return null;
       }
     }
@@ -408,12 +483,17 @@ abstract class _InitImpl extends Command<void> {
     var notRunning = '';
     while (true) {
       try {
-        final result = await _provisionDatabaseFn(
+        final result = await (_provisionDatabaseFn ?? _provisionPostgres)(
           adminUrl: adminUrl,
           storedRuntimeDsn: storedDsn,
           resetPassword: resetPassword,
           environment: _environment,
         );
+        final runtime = (existingConfig ?? const DartclawConfig()).copyWith(
+          database: DatabaseConfig(url: result.runtimeDsn, urlEnvVars: const ['provisioned database']),
+          server: ServerConfig(dataDir: state.instanceDir),
+        );
+        await (await _setupChecks.openInstallation(runtime, initialize: true)).close();
         if (result.runtimeDsn != storedDsn) {
           NamedCredentialStore.open(
             credentialsDir: credentialsDir,
@@ -428,6 +508,7 @@ abstract class _InitImpl extends Command<void> {
         _writeLine('  Runtime connection stored as the named credential "$provisionedDatabaseCredential".');
         return provisionedDatabaseCredential;
       } on StorageException catch (error) {
+        if (error is SchemaIncompatibleException) rethrow;
         final adminAccess = _isAdminAccessFailure(error);
         if (error.operation == 'connect administrator' && adminUrl == null && !offeredStart) {
           offeredStart = true;
@@ -469,7 +550,7 @@ abstract class _InitImpl extends Command<void> {
           '(input is masked; leave empty to set up the database yourself):',
         )?.trim();
         if (entered == null || entered.isEmpty) {
-          _writeManualDatabaseHint();
+          _writeManualDatabaseHint(state);
           return null;
         }
         adminUrl = entered;
@@ -493,10 +574,16 @@ abstract class _InitImpl extends Command<void> {
     return database != null && (database.url != null || database.credential != null);
   }
 
-  void _writeManualDatabaseHint() {
+  /// A saved reference may name a variable or credential that is set only later.
+  static bool _databaseReferenceResolves(DartclawConfig config) => [
+    config.database.url,
+    config.credentials[config.database.credential ?? '']?.secret,
+  ].any((value) => value != null && value.trim().isNotEmpty);
+
+  void _writeManualDatabaseHint(SetupState state) {
     _writeLine(
       'Database provisioning skipped. Provision PostgreSQL yourself (docs/guide/postgresql.md), '
-      'export DARTCLAW_DATABASE_URL, and rerun dartclaw init.',
+      'and export DARTCLAW_DATABASE_URL.',
     );
   }
 
@@ -608,19 +695,18 @@ abstract class _InitImpl extends Command<void> {
       case 'background':
         _writeLine('');
         _writeLine('Starting server in background...');
-        await Process.start(
-          binPath,
-          [
+        try {
+          await _startServer(binPath, [
             'serve',
             '--config',
             configPath,
             if (sourceDir != null) ...['--source-dir', sourceDir],
-          ],
-          environment: launchEnvironment,
-          includeParentEnvironment: false,
-          mode: ProcessStartMode.detached,
-        );
-        _writeLine('Server started. Logs: ${state.instanceDir}/logs/');
+          ], launchEnvironment);
+        } on ProcessException catch (e) {
+          _failLaunch('Could not start $binPath: ${e.message}', configPath);
+          return;
+        }
+        await _confirmLaunch(state);
         return;
 
       case 'service':
@@ -636,15 +722,15 @@ abstract class _InitImpl extends Command<void> {
           sourceDir: sourceDir,
         );
         if (installResult.success) {
+          _writeLine('Service installed.');
           final startResult = await backend.start(instanceDir: state.instanceDir, scope: ServiceScope.user);
-          _writeLine(
-            startResult.success
-                ? 'Service installed and started.'
-                : 'Service installed; start manually: dartclaw service start --instance-dir ${state.instanceDir}',
-          );
+          if (startResult.success) {
+            await _confirmLaunch(state);
+          } else {
+            _failLaunch('Service start failed: ${startResult.message}', configPath);
+          }
         } else {
-          _logger.warn('Service install failed: ${installResult.message}');
-          _writeLine('Start manually: dartclaw serve --config $configPath');
+          _failLaunch('Service install failed: ${installResult.message}', configPath);
         }
         return;
 
@@ -654,6 +740,26 @@ abstract class _InitImpl extends Command<void> {
         _writeLine('Start the server: dartclaw serve --config $configPath');
         return;
     }
+  }
+
+  Future<void> _confirmLaunch(SetupState state) async {
+    // Init always writes the default host.
+    final baseUri = Uri(scheme: 'http', host: const ServerConfig().host, port: state.port);
+    if (await _waitForServer(baseUri)) {
+      _writeLine('Server started: $baseUri');
+    } else {
+      _failLaunch(
+        'The server did not answer at $baseUri/health; it may have failed or still be starting.',
+        state.configPath,
+      );
+    }
+  }
+
+  void _failLaunch(String problem, String configPath) {
+    _logger.err(problem);
+    _writeLine('Check it with: dartclaw --config $configPath status');
+    _writeLine('See startup errors with: dartclaw serve --config $configPath');
+    exitCode = 1;
   }
 
   SetupState _resolveFromFlags(DartclawConfig? existingConfig) {
@@ -1308,7 +1414,7 @@ abstract class _InitImpl extends Command<void> {
     final base = _defaultsFromExisting(existingConfig);
     return (
       instanceName: base.instanceName,
-      instanceDir: './.dartclaw',
+      instanceDir: p.join(_currentDirectory ?? '.', '.dartclaw'),
       providers: base.providers.isEmpty ? const ['claude'] : base.providers,
       primaryProvider: base.primaryProvider,
       authMethods: base.authMethods,
@@ -1401,9 +1507,9 @@ abstract class _InitImpl extends Command<void> {
     }
   }
 
-  static DartclawConfig? _defaultLoadConfig(String? configPath) {
+  static DartclawConfig? _defaultLoadConfig(String? configPath, Map<String, String>? environment) {
     try {
-      return loadCliConfig(configPath: configPath);
+      return loadCliConfig(configPath: configPath, env: environment);
     } catch (_) {
       return null; // Config parse failure at init time — proceed without existing config.
     }
@@ -1424,7 +1530,7 @@ abstract class _InitImpl extends Command<void> {
   }
 
   String? _detectSourceDir() {
-    final cwd = Directory.current.path;
+    final cwd = _currentDirectory ?? Directory.current.path;
     if (Directory('$cwd/packages/dartclaw_runtime/lib/src/templates').existsSync() &&
         Directory('$cwd/packages/dartclaw_runtime/lib/src/static').existsSync()) {
       return cwd;
@@ -1443,6 +1549,8 @@ class InitCommand extends _InitImpl {
     super.setupChecks,
     super.applySetup,
     super.launchSetup,
+    super.startServer,
+    super.waitForServer,
     super.writeLine,
     super.hasTerminal,
     super.loadConfig,
@@ -1451,6 +1559,7 @@ class InitCommand extends _InitImpl {
     super.environment,
     super.readSecret,
     super.localPostgres,
+    super.currentDirectory,
   });
 }
 
@@ -1464,6 +1573,8 @@ class SetupAliasCommand extends _InitImpl {
     super.setupChecks,
     super.applySetup,
     super.launchSetup,
+    super.startServer,
+    super.waitForServer,
     super.writeLine,
     super.hasTerminal,
     super.loadConfig,
@@ -1472,6 +1583,7 @@ class SetupAliasCommand extends _InitImpl {
     super.environment,
     super.readSecret,
     super.localPostgres,
+    super.currentDirectory,
   });
 
   @override

@@ -253,10 +253,10 @@
   --bg-ground-edge: color-mix(in oklab, var(--bg-base) 98%, var(--bg-crust));
 
   --fg:          #464a63;
-  --fg-sub1:     #4f546a;
-  --fg-sub0:     #565b71;
+  --fg-sub1:     #4c5167;
+  --fg-sub0:     #52576d;
   /* Pinned to the AA floor on card / crust / the strongest ground wash. In
-     light that lands it at fg-sub1's depth rather than above fg-sub0 –
+     light that lands it between fg-sub1 and fg-sub0 rather than above them –
      de-emphasis here comes from size and weight, not from a lighter grey. */
   --fg-overlay:  #50556b;
 

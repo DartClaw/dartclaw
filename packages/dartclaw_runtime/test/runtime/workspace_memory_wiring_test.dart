@@ -13,6 +13,7 @@ import 'package:dartclaw_runtime/src/runtime/channel_agent_binding.dart';
 import 'package:dartclaw_runtime/src/runtime/channel_wiring.dart' show dispatchChannelTurn;
 import 'package:dartclaw_runtime/src/runtime/storage_wiring.dart';
 import 'package:dartclaw_testing/dartclaw_testing.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -300,7 +301,6 @@ void main() {
           return harness;
         }),
       taskBackendFactory: (_) async => openPreparedTaskBackend(),
-      taskBackendIsPrepared: true,
       searchIndexFactory: (_, table, {required withinTransaction}) =>
           indices.putIfAbsent(table, InMemoryFullTextIndex.new),
       resolvedAssets: const ResolvedAssets.embedded(),
@@ -418,14 +418,17 @@ void main() {
     final config = _config(root, [definition]);
     final home = Directory(p.dirname(definition.workspace!.directory))..createSync(recursive: true);
     File(p.join(home.path, 'retained.txt')).writeAsStringSync('do not adopt');
-    var backendOpened = false;
+    final failures = <String>[];
+    final logs = Logger.root.onRecord.listen((record) => failures.add('${record.error}'));
+    addTearDown(logs.cancel);
 
     await expectLater(
-      _wire(config, onBackendOpen: () => backendOpened = true),
-      throwsA(isA<StateError>().having((error) => error.message, 'message', contains('no identity.json'))),
+      _wire(config),
+      throwsA(isA<StateError>().having((error) => error.message, 'message', 'unexpected exit 1')),
     );
 
-    expect(backendOpened, isFalse);
+    expect(failures, contains(contains('no identity.json')));
+    expect(File(p.join(config.server.dataDir, 'turn_state.json')).existsSync(), isFalse);
     expect(File(p.join(config.workspaceDir, 'MEMORY.md')).existsSync(), isFalse);
     expect(File(p.join(home.path, 'retained.txt')).readAsStringSync(), 'do not adopt');
   });
@@ -555,17 +558,12 @@ Future<StorageWiring> _wire(
   DartclawConfig config, {
   DatabaseBackend? backend,
   EmbeddingProvider? embeddingProvider,
-  void Function()? onBackendOpen,
 }) async {
   final indices = <PostgresFtsTable, InMemoryFullTextIndex>{};
   final wiring = StorageWiring(
     config: config,
     eventBus: EventBus(),
-    taskBackendFactory: (_) async {
-      onBackendOpen?.call();
-      return backend ?? openPreparedTaskBackend();
-    },
-    taskBackendIsPrepared: true,
+    taskBackendFactory: (_) async => backend ?? openPreparedTaskBackend(),
     searchIndexFactory: (_, table, {required withinTransaction}) =>
         indices.putIfAbsent(table, InMemoryFullTextIndex.new),
     embeddingProviderFactory: embeddingProvider == null ? null : () => embeddingProvider,

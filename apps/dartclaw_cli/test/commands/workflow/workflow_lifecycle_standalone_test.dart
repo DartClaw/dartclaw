@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
 import 'package:dartclaw_cli/src/commands/workflow/workflow_cancel_command.dart';
@@ -11,20 +12,124 @@ import 'package:dartclaw_cli/src/commands/workflow/workflow_status_command.dart'
 import 'package:dartclaw_kernel/dartclaw_kernel.dart';
 import 'package:dartclaw_runtime/dartclaw_runtime.dart' show DartclawRuntime;
 import 'package:dartclaw_core/dartclaw_core.dart'
-    show HarnessFactory, RunOrigin, Task, TaskStatus, WorkflowRunStatusChangedEvent;
+    show
+        FileExecutionStore,
+        FileTaskRepository,
+        HarnessFactory,
+        KvService,
+        RunOrigin,
+        Task,
+        TaskStatus,
+        WorkflowRunStatusChangedEvent;
 import 'package:dartclaw_testing/dartclaw_testing.dart';
 import 'package:dartclaw_workflow/dartclaw_workflow.dart'
-    show WorkflowDefinition, WorkflowExecutionSurfaceHold, WorkflowRun, WorkflowStep, WorkflowTaskType;
+    show
+        FileWorkflowRunRepository,
+        WorkflowDefinition,
+        WorkflowExecutionSurfaceHold,
+        WorkflowRun,
+        WorkflowStep,
+        WorkflowTaskType,
+        workflowContextValue;
 import 'package:dartclaw_workflow/testing.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../helpers/fake_exit.dart';
 import '../../helpers/standalone_lease_holder.dart';
 
-final _stores = <String, _WorkflowStore>{};
 const _operatorOrigin = RunOrigin(surface: 'cli', starter: 'operator');
 
 void main() {
+  // ADR-060 keeps both standalone entry points on one file checkpoint.
+  test('installed standalone paths reopen the isolated checkpoint', () async {
+    final root = Directory.systemTemp.createTempSync('standalone_process_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final config = DartclawConfig(server: ServerConfig(dataDir: root.path));
+    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(probe.close);
+    final connections = <String>[];
+    probe.listen((socket) {
+      connections.add(socket.remoteAddress.address);
+      socket.destroy();
+    });
+    final gateway = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = gateway.port;
+    await gateway.close();
+    final yaml = File(p.join(root.path, 'dartclaw.yaml'))
+      ..writeAsStringSync('''
+data_dir: ${root.path}
+port: $port
+guards:
+  content:
+    enabled: false
+database:
+  url: postgres://fixture:synthetic@127.0.0.1:${probe.port}/offline?sslmode=disable
+''');
+    final workflows = Directory(p.join(root.path, 'workflows', 'custom'))..createSync(recursive: true);
+    File(p.join(workflows.path, 'checkpoint.yaml')).writeAsStringSync('''
+name: checkpoint
+description: Continue after operator approval
+steps:
+  - id: gate
+    name: Gate
+    type: approval
+    prompt: Approve to continue?
+  - id: post
+    name: Post
+    type: bash
+    prompt: printf 'resumed'
+''');
+    final hosted = File(config.kvPath)..writeAsStringSync('{"shared":{"value":"hosted"}}');
+    final private = KvService(filePath: p.join(config.standaloneDir, 'kv.json'));
+    await private.set('shared', 'private');
+    await private.dispose();
+    final cli = await Isolate.resolvePackageUri(Uri.parse('package:dartclaw_cli/src/runner.dart'));
+    final bin = p.join(File.fromUri(cli!).parent.parent.parent.path, 'bin');
+
+    for (final lean in [false, true]) {
+      Future<String> invoke(String verb, String target, {int exitCode = 0}) async {
+        final result = await Process.run(
+          Platform.resolvedExecutable,
+          [
+            p.join(bin, lean ? 'dartclaw_workflow.dart' : 'dartclaw.dart'),
+            '--config',
+            yaml.path,
+            if (!lean) 'workflow',
+            verb,
+            target,
+            if (!lean) '--standalone',
+            if (verb != 'resume') '--json',
+          ],
+          environment: {'HOME': root.path, 'DARTCLAW_HOME': root.path},
+          workingDirectory: root.path,
+        );
+        expect(result.exitCode, exitCode, reason: '${result.stdout}\n${result.stderr}');
+        return result.stdout as String;
+      }
+
+      final output = await invoke('run', 'checkpoint', exitCode: 2);
+      final digest = jsonDecode(const LineSplitter().convert(output).last) as Map<String, dynamic>;
+      final id = digest['runId'] as String;
+      Future<Map<String, dynamic>> status() async => jsonDecode(await invoke('status', id)) as Map<String, dynamic>;
+      expect(await status(), containsPair('status', 'awaitingApproval'));
+      expect(await invoke('resume', id), contains('[workflow] Completed: 2/2 steps'));
+      final completed = await status();
+      expect(completed['id'], id);
+      expect(completed['status'], 'completed');
+      expect(completed['currentStepIndex'], 2);
+      final data = (completed['contextJson'] as Map<String, dynamic>)['data'];
+      expect(data, containsPair('gate.approval.status', 'approved'));
+      expect(data, containsPair('post.exitCode', 0));
+      expect(File(config.standaloneExecutionPath).existsSync(), isTrue);
+      expect(hosted.readAsStringSync(), '{"shared":{"value":"hosted"}}');
+      final reopened = KvService(filePath: private.filePath);
+      expect(await reopened.get('shared'), 'private');
+      await reopened.dispose();
+      expect(connections, isEmpty);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   group('Standalone workflow lifecycle control', () {
     late Directory tempDir;
     late DartclawConfig config;
@@ -35,14 +140,45 @@ void main() {
         agent: const AgentConfig(provider: 'claude'),
         server: ServerConfig(dataDir: tempDir.path, claudeExecutable: Platform.resolvedExecutable),
       );
-      _stores[config.server.dataDir] = _WorkflowStore();
     });
 
     tearDown(() {
       if (tempDir.existsSync()) {
         tempDir.deleteSync(recursive: true);
       }
-      _stores.remove(config.server.dataDir);
+    });
+
+    test('resumes standalone with isolated KV while PostgreSQL is unavailable', () async {
+      final hosted = File(config.kvPath)..writeAsStringSync('{"shared":{"value":"hosted"}}');
+      final private = KvService(filePath: p.join(config.standaloneDir, 'kv.json'));
+      await private.set('shared', 'private');
+      await private.dispose();
+      final id = await runToAwaitingApproval(config, approvalThenBash(), offline: true);
+      final output = <String>[];
+      final runner = CommandRunner<void>('dartclaw', 'test')..addCommand(resumeCommand(config, output));
+      await expectLater(
+        () => runner.run(['resume', id, '--standalone']),
+        throwsA(isA<FakeExit>().having((e) => e.code, 'code', 0)),
+      );
+      expect(output, contains(startsWith('[workflow] Completed: 2/2 steps')));
+      final restarted = await DartclawRuntime.stageHeadless(
+        config,
+        dataDir: config.server.dataDir,
+        harnessFactory: fakeHarness(),
+        stderrLine: output.add,
+        exitFn: fakeExit,
+      );
+      addTearDown(restarted.dispose);
+      final saved = (await restarted.loadWorkflowRun(id))!;
+      expect(saved.id, id);
+      expect(saved.definitionJson, approvalThenBash().toJson());
+      expect(saved.status, WorkflowRunStatus.completed);
+      expect(saved.currentStepIndex, 2);
+      expect(workflowContextValue(saved, 'gate.approval.status'), 'approved');
+      expect(workflowContextValue(saved, 'post.status'), 'success');
+      expect(workflowContextValue(saved, 'post.exitCode'), 0);
+      expect(hosted.readAsStringSync(), '{"shared":{"value":"hosted"}}');
+      expect(await KvService(filePath: private.filePath).get('shared'), 'private');
     });
 
     test('S01 resume --standalone advances an approval-paused run to completed (exit 0)', () async {
@@ -72,15 +208,18 @@ void main() {
         '$verb reports another active standalone owner without changing the run',
         () async {
           final seed = await seedRun(config, seeded);
-          await _store(config).tasks.insert(
-            Task(
-              id: 'seed-task',
-              title: 'Step 1',
-              description: 'Step 1',
-              status: taskStatus,
-              createdAt: DateTime.now(),
-              workflowRunId: seed.runId,
-              stepIndex: 0,
+          await withStore(
+            config,
+            (store) => FileTaskRepository(store).insert(
+              Task(
+                id: 'seed-task',
+                title: 'Step 1',
+                description: 'Step 1',
+                status: taskStatus,
+                createdAt: DateTime.now(),
+                workflowRunId: seed.runId,
+                stepIndex: 0,
+              ),
             ),
           );
           final before = await storedState(config);
@@ -173,8 +312,8 @@ void main() {
 
       final cancelled = await runOf(config, runId);
       expect(cancelled?.status, WorkflowRunStatus.cancelled);
-      expect(cancelled?.contextJson['gate.approval.status'], 'rejected');
-      expect(cancelled?.contextJson['gate.approval.feedback'], 'rejected: wrong approach');
+      expect(workflowContextValue(cancelled!, 'gate.approval.status'), 'rejected');
+      expect(workflowContextValue(cancelled, 'gate.approval.feedback'), 'rejected: wrong approach');
     });
 
     test('S04 retry --standalone on a non-failed run is rejected cleanly (exit 1)', () async {
@@ -212,13 +351,6 @@ void main() {
         config: config,
         reachabilityProbe: (_) async => true,
         harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
         providerAuthPreflight: FakeProviderAuthPreflight(),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -243,13 +375,6 @@ void main() {
         config: config,
         reachabilityProbe: (_) async => true,
         harnessFactory: fakeHarness(),
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
         providerAuthPreflight: FakeProviderAuthPreflight(),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -349,13 +474,6 @@ void main() {
         config: config,
         reachabilityProbe: (_) async => false,
         harnessFactory: factory,
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
         providerAuthPreflight: FakeProviderAuthPreflight(unauthenticated: {'claude'}),
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -397,13 +515,6 @@ void main() {
         config: config,
         reachabilityProbe: (_) async => false,
         harnessFactory: factory,
-        taskBackendFactory: (_) => openPreparedTaskBackend(),
-        taskBackendIsPrepared: true,
-        taskRepositoryFactory: (_) => _store(config).tasks,
-        workflowRunRepositoryFactory: (_) => _store(config).runs,
-        agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-        workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-        executionRepositoryTransactorFactory: (_) => _store(config).transactor,
         providerAuthPreflight: preflight,
         skillIntrospector: FakeSkillIntrospector(const {}),
         interrupts: noInterrupts,
@@ -475,13 +586,6 @@ WorkflowResumeCommand resumeCommand(
     config: config,
     reachabilityProbe: (_) async => false,
     harnessFactory: fakeHarness(),
-    taskBackendFactory: (_) => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
-    taskRepositoryFactory: (_) => _store(config).tasks,
-    workflowRunRepositoryFactory: (_) => _store(config).runs,
-    agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-    workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-    executionRepositoryTransactorFactory: (_) => _store(config).transactor,
     providerAuthPreflight: preflight ?? FakeProviderAuthPreflight(),
     skillIntrospector: FakeSkillIntrospector(const {}),
     interrupts: noInterrupts,
@@ -495,13 +599,6 @@ WorkflowRetryCommand retryCommand(DartclawConfig config, List<String> output) =>
   config: config,
   reachabilityProbe: (_) async => false,
   harnessFactory: fakeHarness(),
-  taskBackendFactory: (_) => openPreparedTaskBackend(),
-  taskBackendIsPrepared: true,
-  taskRepositoryFactory: (_) => _store(config).tasks,
-  workflowRunRepositoryFactory: (_) => _store(config).runs,
-  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
   providerAuthPreflight: FakeProviderAuthPreflight(),
   skillIntrospector: FakeSkillIntrospector(const {}),
   interrupts: noInterrupts,
@@ -514,13 +611,6 @@ WorkflowPauseCommand pauseCommand(DartclawConfig config, List<String> output) =>
   config: config,
   reachabilityProbe: (_) async => false,
   harnessFactory: fakeHarness(),
-  taskBackendFactory: (_) => openPreparedTaskBackend(),
-  taskBackendIsPrepared: true,
-  taskRepositoryFactory: (_) => _store(config).tasks,
-  workflowRunRepositoryFactory: (_) => _store(config).runs,
-  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
   providerAuthPreflight: FakeProviderAuthPreflight(),
   skillIntrospector: FakeSkillIntrospector(const {}),
   interrupts: noInterrupts,
@@ -533,13 +623,6 @@ WorkflowCancelCommand cancelCommand(DartclawConfig config, List<String> output) 
   config: config,
   reachabilityProbe: (_) async => false,
   harnessFactory: fakeHarness(),
-  taskBackendFactory: (_) => openPreparedTaskBackend(),
-  taskBackendIsPrepared: true,
-  taskRepositoryFactory: (_) => _store(config).tasks,
-  workflowRunRepositoryFactory: (_) => _store(config).runs,
-  agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-  workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-  executionRepositoryTransactorFactory: (_) => _store(config).transactor,
   providerAuthPreflight: FakeProviderAuthPreflight(),
   skillIntrospector: FakeSkillIntrospector(const {}),
   interrupts: noInterrupts,
@@ -548,38 +631,31 @@ WorkflowCancelCommand cancelCommand(DartclawConfig config, List<String> output) 
   exitFn: fakeExit,
 );
 
-WorkflowStatusCommand statusCommand(DartclawConfig config, List<String> output) => WorkflowStatusCommand(
-  config: config,
-  taskBackendFactory: (_) => openPreparedTaskBackend(),
-  taskBackendIsPrepared: true,
-  taskRepositoryFactory: (_) => _store(config).tasks,
-  workflowRunRepositoryFactory: (_) => _store(config).runs,
-  writeLine: output.add,
-  exitFn: fakeExit,
-);
+WorkflowStatusCommand statusCommand(DartclawConfig config, List<String> output) =>
+    WorkflowStatusCommand(config: config, writeLine: output.add, exitFn: fakeExit);
 
 /// Everything stored about runs and tasks, for asserting that a refusal changed nothing.
-Future<String> storedState(DartclawConfig config) async => jsonEncode({
-  'runs': [for (final run in await _store(config).runs.list()) run.toJson()],
-  'tasks': [for (final task in await _store(config).tasks.list()) task.toJson()],
-});
+Future<String> storedState(DartclawConfig config) => withStore(
+  config,
+  (store) async => jsonEncode({
+    'runs': [for (final run in await FileWorkflowRunRepository(store).list()) run.toJson()],
+    'tasks': [for (final task in await FileTaskRepository(store).list()) task.toJson()],
+  }),
+);
 
 Future<WorkflowRunStatus?> statusOf(DartclawConfig config, String runId) async => (await runOf(config, runId))?.status;
 
-Future<WorkflowRun?> runOf(DartclawConfig config, String runId) => _store(config).runs.getById(runId);
+Future<WorkflowRun?> runOf(DartclawConfig config, String runId) => withRuns(config, (runs) => runs.getById(runId));
 
-Future<String> runToAwaitingApproval(DartclawConfig config, WorkflowDefinition definition) async {
+Future<String> runToAwaitingApproval(
+  DartclawConfig config,
+  WorkflowDefinition definition, {
+  bool offline = false,
+}) async {
   final staging = await DartclawRuntime.stageHeadless(
     config,
     dataDir: config.server.dataDir,
     harnessFactory: fakeHarness(),
-    taskBackendFactory: (_) => openPreparedTaskBackend(),
-    taskBackendIsPrepared: true,
-    taskRepositoryFactory: (_) => _store(config).tasks,
-    workflowRunRepositoryFactory: (_) => _store(config).runs,
-    agentExecutionRepositoryFactory: (_) => _store(config).agentExecutions,
-    workflowStepExecutionRepositoryFactory: (_) => _store(config).stepExecutions,
-    executionRepositoryTransactorFactory: (_) => _store(config).transactor,
     stderrLine: (_) {},
     exitFn: (code) => throw StateError('Unexpected exit($code) while seeding an approval-paused run'),
     providerAuthPreflight: FakeProviderAuthPreflight(),
@@ -587,6 +663,7 @@ Future<String> runToAwaitingApproval(DartclawConfig config, WorkflowDefinition d
   );
   final wiring = await staging.completeForExecution({config.agent.provider});
   try {
+    if (offline) expect(await wiring.kvService.get('shared'), 'private');
     // Event-driven settle (no real-time polling): subscribe before start so the
     // approval-pause transition can't be missed.
     final settled = Completer<void>();
@@ -623,7 +700,7 @@ Future<({String runId})> seedRun(
     contextJson: {'data': <String, dynamic>{}, 'variables': <String, dynamic>{}, ...extraContext},
     origin: _operatorOrigin,
   );
-  await _store(config).runs.insert(run);
+  await withRuns(config, (runs) => runs.insert(run));
   return (runId: run.id);
 }
 
@@ -647,18 +724,20 @@ Future<({String runId})> seedApprovalPaused(DartclawConfig config) async {
       '_approval.pending.stepIndex': 0,
     },
   );
-  await _store(config).runs.insert(run);
+  await withRuns(config, (runs) => runs.insert(run));
   return (runId: run.id);
 }
 
-_WorkflowStore _store(DartclawConfig config) => _stores[config.server.dataDir]!;
+Future<T> withRuns<T>(DartclawConfig config, Future<T> Function(FileWorkflowRunRepository) action) =>
+    withStore(config, (store) => action(FileWorkflowRunRepository(store)));
 
-final class _WorkflowStore {
-  final tasks = InMemoryTaskRepository();
-  final runs = InMemoryWorkflowRunRepository();
-  final agentExecutions = InMemoryAgentExecutionRepository();
-  final stepExecutions = InMemoryWorkflowStepExecutionRepository();
-  final transactor = const InMemoryExecutionRepositoryTransactor();
+Future<T> withStore<T>(DartclawConfig config, Future<T> Function(FileExecutionStore) action) async {
+  final store = await FileExecutionStore.open(config.standaloneExecutionPath);
+  try {
+    return await action(store);
+  } finally {
+    await store.close();
+  }
 }
 
 Stream<void> Function() get noInterrupts =>

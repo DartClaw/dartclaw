@@ -5,7 +5,6 @@ import 'dart:convert';
 
 import 'package:dartclaw_core/dartclaw_core.dart'
     show
-        AgentExecutionStatusChangedEvent,
         RunnerStateChangedEvent,
         EventBus,
         ProjectService,
@@ -36,8 +35,7 @@ import 'sse_broadcast.dart';
 /// Server-Sent Events.
 ///
 /// The `connected` and `task_status_changed` frames, every
-/// `workflow_sidebar_update` frame and `GET /api/tasks/sidebar-state` carry
-/// `waitingCount`, the Work group's Waiting on you count over [tasks] and
+/// `workflow_sidebar_update` frame carry `waitingCount`, the Work group's Waiting on you count over [tasks] and
 /// [workflows]. A `workflow_sidebar_update` frame is sent on each run status
 /// change when [workflows] is provided, and carries `runId` and `newStatus`.
 Router taskSseRoutes(
@@ -50,11 +48,6 @@ Router taskSseRoutes(
 }) {
   final router = Router();
   final waiting = RunsListQuery(tasks: tasks, workflows: workflows);
-
-  router.get('/api/tasks/sidebar-state', (Request request) async {
-    final payload = {'waitingCount': await waiting.waitingCount()};
-    return Response.ok(jsonEncode(payload), headers: {'Content-Type': 'application/json'});
-  });
 
   router.get('/api/tasks/events', (Request request) async {
     final controller = StreamController<List<int>>();
@@ -132,7 +125,7 @@ Router taskSseRoutes(
     final taskEventSub = eventBus.on<TaskEventCreatedEvent>().listen((event) {
       TaskEventKind? kind;
       try {
-        kind = TaskEventKind.fromName(event.kind);
+        kind = TaskEventKind.values.byName(event.kind);
       } catch (_) {
         // Unknown kind — forward the event without compact preview fields.
       }
@@ -143,9 +136,8 @@ Router taskSseRoutes(
         'kind': event.kind,
         'details': event.details,
         'timestamp': event.timestamp.toIso8601String(),
-        // Dashboard compact preview fields:
+        // Compact preview fields:
         if (kind != null) 'iconClass': compactEventIconClass(kind),
-        if (kind != null) 'iconChar': compactEventIconChar(kind),
         if (kind != null) 'text': _compactEventText(kind, event.details),
       });
       if (!controller.isClosed) {
@@ -201,28 +193,6 @@ Router taskSseRoutes(
     return sseResponse(controller.stream, headers: eventStreamHeadersNoBuffer);
   });
 
-  router.get('/api/agent-executions/events', (Request request) async {
-    final controller = StreamController<List<int>>();
-    controller.add(sseDataFrame(jsonEncode({'type': 'connected'})));
-
-    final executionSub = eventBus.on<AgentExecutionStatusChangedEvent>().listen((event) {
-      final data = jsonEncode({
-        'type': 'agent_execution_status_changed',
-        'agentExecutionId': event.agentExecutionId,
-        'oldStatus': event.oldStatus,
-        'newStatus': event.newStatus,
-        'timestamp': event.timestamp.toIso8601String(),
-      });
-      if (!controller.isClosed) {
-        controller.add(sseDataFrame(data));
-      }
-    });
-
-    controller.onCancel = () => executionSub.cancel();
-
-    return sseResponse(controller.stream);
-  });
-
   return router;
 }
 
@@ -244,10 +214,6 @@ String _compactEventText(TaskEventKind kind, Map<String, dynamic> details) {
     ),
     TaskEventKind.structuredOutputValidationFailed => truncate(
       'Structured validation failed: ${details['outputKey']?.toString() ?? '(output)'}',
-      80,
-    ),
-    TaskEventKind.structuredOutputInlineUsed => truncate(
-      'Structured inline: ${details['outputKey']?.toString() ?? '(output)'}',
       80,
     ),
     TaskEventKind.structuredOutputFallbackUsed => truncate(

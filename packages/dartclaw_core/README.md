@@ -50,7 +50,7 @@ Future<void> main() async {
 - `MemoryService`, `PostgresFtsIndex`, `PostgresVectorIndex`: PostgreSQL lexical and optional hybrid search services.
 - `PostgresBackend` and the relational repositories: durable execution persistence.
 - `DartclawConfig`, `AgentDefinition`, `ScheduledTaskDefinition`: runtime and agent configuration.
-- `Task`, `Goal`, `RunOrigin`: task and goal models, and where a task or workflow run was started.
+- `Task`, `RunOrigin`: the task model, and where a task or workflow run was started.
 - `BridgeEvent`, `EventBus`, `DartclawEvent`: protocol and application event streams.
 
 ## API Surface

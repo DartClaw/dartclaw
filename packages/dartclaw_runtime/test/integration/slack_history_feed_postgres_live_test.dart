@@ -14,7 +14,7 @@ import 'package:dartclaw_runtime/src/mcp/citation_packet.dart';
 import 'package:dartclaw_runtime/src/mcp/context_research_tool.dart';
 import 'package:dartclaw_runtime/src/mcp/mcp_server.dart';
 import 'package:dartclaw_slack/dartclaw_slack.dart';
-import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeTurnManager;
+import 'package:dartclaw_testing/dartclaw_testing.dart' show FakeTurnManager, TestPostgresInstallation;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
@@ -30,9 +30,157 @@ const _replyThree = '1732190403.000400';
 const _key = 'slack_history_cursor:C0ENG';
 
 void main() {
+  test('only admitted Slack batches advance their range and preserve replay audiences', () async {
+    final fixture = await TestPostgresInstallation.create(addTearDown);
+    var db = await fixture.open(initialize: true);
+    final monitor = await fixture.observe();
+    final cursor = KvService.postgres(monitor);
+    const seed = '1732190390.000000';
+    await cursor.set(_key, seed);
+    final workspace = fixture.root.path;
+    final inbox = Directory(p.join(workspace, 'inbox'));
+    var fail = true;
+    var limit = _replyTwo;
+    var labels = 'eng';
+    var empty = false;
+    final api = SlackWebApiClient(
+      botToken: 'synthetic-fixture',
+      httpClient: MockClient((request) async {
+        final method = request.url.path.split('/').last;
+        final data = switch (method) {
+          'auth.test' => {'user_id': 'UBOT', 'url': 'https://example.slack.com/'},
+          'conversations.history' => {
+            'messages': [
+              _message(_parent, 'Historical launch', 'UANA', {'latest_reply': limit}),
+              if (empty) _message('1732190404.000500', 'Ignored', 'UBOT'),
+            ],
+          },
+          'conversations.replies' => {
+            'messages': [
+              _message(_parent, 'Historical launch', 'UANA'),
+              _message(_replyOne, 'Protected replies', 'UBOB'),
+              if (limit == _replyThree) _message(_replyThree, 'Current operations', 'UBOB'),
+            ],
+            if (fail) 'response_metadata': {'next_cursor': 'stuck'},
+          },
+          'users.info' => {
+            'user': {'real_name': 'Ana'},
+          },
+          _ => throw StateError(method),
+        };
+        return http.Response(
+          jsonEncode({'ok': true, ...data}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(api.close);
+    Future<String> fire() => SlackHistoryFeed(
+      api: api,
+      kv: KvService.postgres(db),
+      inbox: inbox,
+      config: _engFeedConfig(labels),
+      now: () => DateTime.utc(2024, 11, 21, 13),
+    ).runOnce();
+    Future<String> sweep([EvidenceStore? store]) => KnowledgeInboxService(
+      workspaceDir: workspace,
+      wiki: WikiPageStore(workspaceDir: workspace),
+      turns: FakeTurnManager(),
+      sessions: SessionService(baseDir: p.join(workspace, 'sessions')),
+      kg: TemporalKnowledgeGraphService(db),
+      evidence: store ?? EvidenceStore(db),
+      stabilityWindow: Duration.zero,
+      onMemoryObserve: (_, _) async => throw StateError('unexpected turn'),
+    ).scheduledJob().onExecute!();
+    expect(await fire(), contains('cursor'));
+    expect(await cursor.get(_key), seed);
+    fail = false;
+    expect(await fire(), contains('records=2'));
+    expect(await cursor.get(_key), seed);
+    final actual = inbox.listSync().whereType<File>().single;
+    final source = actual.readAsStringSync();
+    actual.writeAsStringSync('invalid');
+    expect(await sweep(), contains('quarantined=1'));
+    expect(await cursor.get(_key), seed);
+    expect(await fire(), contains('records=2'));
+    await monitor.execute('ALTER TABLE evidence_chunks ADD CONSTRAINT range_cut CHECK (false) NOT VALID');
+    expect(await sweep(), contains('skipped=1'));
+    expect(await cursor.get(_key), seed);
+    expect(await monitor.query('SELECT external_id FROM evidence_records'), isEmpty);
+    await monitor.execute('ALTER TABLE evidence_chunks DROP CONSTRAINT range_cut');
+    final writer = db;
+    final lost = EvidenceStore(db, afterCommit: (_) async => writer.close());
+    await writer.writer!.admit(() => sweep(lost));
+    expect(await cursor.get(_key), _replyTwo);
+    db = await fixture.open();
+    await sweep();
+    expect(await monitor.query('SELECT external_id FROM evidence_records'), hasLength(2));
+    const privateId = '1732190401.001200';
+    await EvidenceStore(db).applyDrop(
+      source: 'slack:C0ENG',
+      mode: EvidenceDropMode.append,
+      records: [
+        EvidenceRecordInput(
+          externalId: privateId,
+          body: 'Personnel',
+          url: 'https://example.test/older',
+          author: 'Bob',
+          createdAt: DateTime.utc(2024, 11, 21),
+        ),
+      ],
+    );
+    await cursor.delete(_key);
+    labels = 'ops';
+    limit = _replyThree;
+    expect(await fire(), contains('records=3'));
+    expect(await cursor.get(_key), isNull);
+    await sweep();
+    expect(await cursor.get(_key), _replyThree);
+    final store = EvidenceStore(db);
+    final locator = EvidenceLocator('slack:C0ENG', _parent).toString();
+    final eng = DomainLabels.parse(['eng'], field: 'domains');
+    final ops = DomainLabels.parse(['ops'], field: 'domains');
+    expect((await store.recordByLocator(locator, anyLabelOf: eng))!.body, 'Historical launch');
+    expect(await store.recordByLocator(locator, anyLabelOf: ops), isNull);
+    final index = PostgresFtsIndex(db, table: PostgresFtsTable.evidenceChunks, language: 'english');
+    expect(await index.searchScoped('launch', userId: 'shared', anyLabelOf: ops), isEmpty);
+    expect((await index.searchScoped('launch', userId: 'shared', anyLabelOf: eng)).single.id, locator);
+    expect(
+      (await index.searchScoped('operations', userId: 'shared', anyLabelOf: ops)).single.id,
+      contains(_replyThree),
+    );
+    File(p.join(inbox.path, 'forged.evidence.jsonl'))
+        .writeAsStringSync(source.replaceAll('eng', 'ops').replaceFirst('append', 'snapshot'));
+    await sweep();
+    expect(await cursor.get(_key), _replyThree);
+    expect((await store.recordByLocator(locator))!.domains, eng);
+    await store.applyDrop(
+      source: 'slack:C0ENG',
+      mode: EvidenceDropMode.append,
+      records: [
+        EvidenceRecordInput(
+          externalId: privateId,
+          body: 'Widened',
+          url: 'https://example.test/spoof',
+          author: 'Eve',
+          createdAt: DateTime.utc(2024, 11, 21),
+          domains: ops,
+        ),
+      ],
+    );
+    final unlabelled = EvidenceLocator('slack:C0ENG', privateId).toString();
+    expect((await store.recordByLocator(unlabelled))!.body, 'Personnel');
+    expect(await store.recordByLocator(unlabelled, anyLabelOf: ops), isNull);
+    expect(await index.searchScoped('Personnel', userId: 'shared', anyLabelOf: ops), isEmpty);
+    empty = true;
+    await fire();
+    expect(await cursor.get(_key), '1732190404.000500');
+    expect(await monitor.query('SELECT external_id FROM evidence_records'), hasLength(4));
+  });
+
   test('Slack history and replies survive inbox ingestion, restart and cursor replay', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final data = await Directory.systemTemp.createTemp('slack_history_postgres_');
       final kvFile = File(p.join(data.path, 'kv.json'));
       final workspace = DartclawConfig.workspaceDirFor(data.path);
@@ -154,7 +302,6 @@ void main() {
   // ADR-042 keeps imported third-party evidence separate from published facts.
   test('research preserves dated Slack evidence separately from published facts', () async {
     await withPostgresBackend((backend, _) async {
-      await PostgresSchemaGate.prepare(backend, databaseIdentity: backend.databaseIdentity);
       final data = await Directory.systemTemp.createTemp('slack-research-');
       addTearDown(() => data.delete(recursive: true));
       final workspace = DartclawConfig.workspaceDirFor(data.path);
@@ -340,12 +487,12 @@ void main() {
   });
 }
 
-SlackConfig _engFeedConfig() => SlackConfig.fromYaml({
+SlackConfig _engFeedConfig([String domain = 'eng']) => SlackConfig.fromYaml({
   'enabled': true,
   'group_allowlist': [
     {
       'id': 'C0ENG',
-      'domains': ['eng'],
+      'domains': [domain],
     },
   ],
   'history_feed': {

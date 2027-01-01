@@ -10,7 +10,7 @@ class RecordingDeliveryService extends DeliveryService {
   new({required super.sessions})
     : super(
         channelManager: ChannelManager(
-          queue: MessageQueue(dispatcher: _noopTestChannelDispatch),
+          queue: MessageQueue(dispatcher: noopTestChannelDispatch),
           config: const ChannelConfig.defaults(),
         ),
         sseBroadcast: SseBroadcast(),
@@ -19,17 +19,19 @@ class RecordingDeliveryService extends DeliveryService {
   final List<({DeliveryMode mode, String jobId, String result, String? webhookUrl})> calls = [];
 
   @override
-  Future<void> deliver({
+  Future<DeliveryOutcome> deliver({
     required DeliveryMode mode,
     required String jobId,
     required String result,
     String? webhookUrl,
+    String? sessionId,
   }) async {
     calls.add((mode: mode, jobId: jobId, result: result, webhookUrl: webhookUrl));
+    return .delivered;
   }
 }
 
-Future<String> _noopTestChannelDispatch(
+Future<String> noopTestChannelDispatch(
   String sessionKey,
   String message, {
   required ChannelType channelType,

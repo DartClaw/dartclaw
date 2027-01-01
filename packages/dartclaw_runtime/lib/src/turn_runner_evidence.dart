@@ -102,6 +102,16 @@ Future<IsolatedEvidenceResult> runIsolatedEvidenceTurn({
       }
       if (stop.isCompleted) return unavailable(await stop.future);
       runner._installTurnPolicy(request.sessionId, turnId, const [], true, allowClaudeStructuredOutput: true);
+      final tracker = runner._usageTracker;
+      await tracker?.admit(
+        turnId,
+        timestamp: DateTime.now(),
+        sessionId: source.retention.isDurable ? source.id : null,
+        agentName: purpose,
+        provider: provider,
+        evidence: true,
+      );
+      if (stop.isCompleted) return unavailable(await stop.future);
       final pending = worker
           .turn(
             sessionId: request.sessionId,
@@ -117,7 +127,7 @@ Future<IsolatedEvidenceResult> runIsolatedEvidenceTurn({
             outputSchema: constrainedSchema,
           )
           .then<TurnResult?>((result) async {
-            await runner._usageTracker?.record(
+            await tracker?.record(
               UsageEvent(
                 timestamp: DateTime.now(),
                 sessionId: source.id,
@@ -127,6 +137,9 @@ Future<IsolatedEvidenceResult> runIsolatedEvidenceTurn({
                 tokenUsageComplete: result.tokenUsageComplete,
                 durationMs: stopwatch.elapsedMilliseconds,
               ),
+              attemptId: turnId,
+              result: result,
+              reportsCost: worker.supportsCostReporting,
             );
             return result;
           });

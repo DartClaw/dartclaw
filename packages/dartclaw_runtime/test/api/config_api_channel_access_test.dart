@@ -182,7 +182,6 @@ channels:
           'channels.signal.group_allowlist',
           'channels.signal.mention_patterns',
           'channels.signal.max_chunk_size',
-          'channels.signal.response_prefix',
           'channels.slack.enabled',
           'channels.slack.mode',
           'channels.slack.bot_token_credential',
@@ -226,9 +225,6 @@ channels:
           'channels.google_chat.feedback.min_feedback_delay',
           'channels.google_chat.feedback.status_interval',
           'channels.google_chat.feedback.status_style',
-          'channels.google_chat.max_chunk_size',
-          'channels.google_chat.mention_patterns',
-          'channels.google_chat.response_prefix',
         }),
       );
 

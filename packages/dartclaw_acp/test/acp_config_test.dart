@@ -28,7 +28,7 @@ void main() {
       expect(() => config['goose'], throwsStateError);
     });
 
-    test('parses a guarded direct ACP agent without provider capacity coupling', () {
+    test('parses an ACP agent without provider capacity coupling', () {
       final config = loadYaml('''
 harness:
   acp:
@@ -36,30 +36,17 @@ harness:
       goose:
         binary: goose
         args: ["acp", "--with-builtin", "developer"]
-        topology: direct
-        model_provider: anthropic
-        verification: a0_1_goose_direct
-        requires_guard_mediation: true
-        required_builtins: ["developer"]
-        container_isolation_required: false
+        runs_unguarded_on_host: true
 providers:
   goose:
     executable: goose
     pool_size: 2
 ''');
 
-      final goose = acpConfigFor(config)['goose'];
-
-      expect(goose, isNotNull);
-      expect(goose!.binary, 'goose');
-      expect(goose.args, ['acp', '--with-builtin', 'developer']);
-      expect(goose.topology, AcpAgentTopology.direct);
-      expect(goose.modelProvider, 'anthropic');
-      expect(goose.verification, 'a0_1_goose_direct');
-      expect(goose.requiresGuardMediation, isTrue);
-      expect(goose.requiredBuiltins, ['developer']);
-      expect(goose.containerIsolationRequired, isFalse);
-      expect(goose.securityClassification, AcpSecurityClassification.guardMediated);
+      expect(
+        acpConfigFor(config)['goose'],
+        const AcpAgentConfig(binary: 'goose', args: ['acp', '--with-builtin', 'developer'], runsUnguardedOnHost: true),
+      );
       expect(config.providers['goose']!.poolSize, 2);
       expect(config.warnings, isEmpty);
     });
@@ -71,10 +58,8 @@ harness:
     agents:
       Goose:
         binary: goose-first
-        topology: direct
       goose:
         binary: goose-second
-        topology: direct
 ''');
 
       expect(acpConfigFor(config).agents.keys, ['goose']);
@@ -111,119 +96,6 @@ harness:
       expect(config.warnings.where((warning) => warning.contains('missing "binary"')), hasLength(1));
     });
 
-    test('rejects guarded relay and unverified configs before spawn', () {
-      for (final topology in ['relay', 'unverified']) {
-        final config = loadYaml('''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        args: ["acp", "--with-builtin", "developer"]
-        topology: $topology
-        model_provider: anthropic
-        verification: evidence
-        requires_guard_mediation: true
-        required_builtins: ["developer"]
-''');
-
-        expect(acpConfigFor(config).isEmpty, isTrue);
-        expect(config.warnings, anyElement(contains('requires_guard_mediation requires topology "direct"')));
-      }
-    });
-
-    test('rejects guarded configs missing verification developer builtin or using relay selectors', () {
-      final cases = {
-        'missing verification': '''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        args: ["acp", "--with-builtin", "developer"]
-        topology: direct
-        model_provider: anthropic
-        requires_guard_mediation: true
-''',
-        'missing developer': '''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        args: ["acp"]
-        topology: direct
-        model_provider: anthropic
-        verification: evidence
-        requires_guard_mediation: true
-''',
-        'claude-acp relay': '''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        args: ["acp", "--with-builtin", "developer"]
-        topology: direct
-        model_provider: claude-acp
-        verification: evidence
-        requires_guard_mediation: true
-        required_builtins: ["developer"]
-''',
-        'codex-acp relay': '''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        args: ["acp", "--with-builtin", "developer"]
-        topology: direct
-        model_provider: codex-acp
-        verification: evidence
-        requires_guard_mediation: true
-        required_builtins: ["developer"]
-''',
-      };
-
-      for (final yaml in cases.values) {
-        final config = loadYaml(yaml);
-        expect(acpConfigFor(config).isEmpty, isTrue);
-      }
-    });
-
-    test('requires container isolation metadata for unguarded relay and unverified configs', () {
-      final rejected = loadYaml('''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        topology: relay
-''');
-      final accepted = loadYaml('''
-harness:
-  acp:
-    agents:
-      goose:
-        binary: goose
-        topology: unverified
-        container_isolation_required: true
-        container_profile: restricted
-      vibe:
-        binary: vibe-acp
-        topology: relay
-        container_isolation_required: true
-        container_profile: workspace
-''');
-
-      expect(acpConfigFor(rejected).isEmpty, isTrue);
-      expect(rejected.warnings, anyElement(contains('container_isolation_required: true')));
-      expect(acpConfigFor(accepted)['goose']!.containerProfile, AcpContainerProfile.restricted);
-      expect(acpConfigFor(accepted)['vibe']!.containerProfile, AcpContainerProfile.workspace);
-      expect(acpConfigFor(accepted)['goose']!.securityClassification, AcpSecurityClassification.hostOnly);
-      expect(accepted.warnings, isEmpty);
-    });
-
     /// `credential` is the only path by which a DartClaw-managed credential
     /// reaches an ACP agent, so a reference that cannot be presented has to be
     /// visible at load — the spawn itself is silent about it.
@@ -243,7 +115,7 @@ harness:
     agents:
       goose:
         binary: goose
-        topology: direct
+        runs_unguarded_on_host: true
         credential: $reference
 ''';
 
@@ -256,7 +128,7 @@ harness:
         expect(config.warnings, isEmpty);
         expect(
           acpConfigFor(config)['goose'],
-          const AcpAgentConfig(binary: 'goose', topology: AcpAgentTopology.direct, credential: 'anthropic'),
+          const AcpAgentConfig(binary: 'goose', runsUnguardedOnHost: true, credential: 'anthropic'),
         );
         expect(
           const AcpAgentConfig(binary: 'goose', credential: 'anthropic'),

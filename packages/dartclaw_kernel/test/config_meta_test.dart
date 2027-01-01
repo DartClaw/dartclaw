@@ -60,7 +60,6 @@ void main() {
         'context.warning_threshold',
         'context.compact_instructions',
         'search.backend',
-        'search.default_depth',
         'search.embedding.provider',
         'search.embedding.model',
         'search.embedding.endpoint',
@@ -79,8 +78,6 @@ void main() {
         'memory.journal.schedule',
         'memory.curation.enabled',
         'memory.curation.schedule',
-        'usage.budget_warning_tokens',
-        'usage.max_file_size_bytes',
         'channels.google_chat.enabled',
         'channels.google_chat.service_account',
         'channels.google_chat.oauth_credentials',
@@ -335,7 +332,7 @@ void main() {
           'channels.google_chat.service_account',
           'channels.google_chat.audience.type',
           'channels.google_chat.audience.value',
-          // Open container: written wholesale, so it would carry the three above past their own refusal.
+          // Open container: an entry is written whole, so it would carry the three above past their own refusal.
           'channels',
           // Secret material.
           'credentials',
@@ -511,7 +508,10 @@ void main() {
         ConfigMeta.toleratedLegacyKeys.keys,
         unorderedEquals(const [
           'database.backend',
+          'sessions.maintenance.max_disk_mb',
           'search.qmd',
+          'search.default_depth',
+          'usage',
           'andthen',
           'delegation',
           'tasks.max_concurrent',
@@ -521,6 +521,10 @@ void main() {
           'channels.whatsapp.task_trigger',
           'channels.signal.task_trigger',
           'channels.google_chat.task_trigger',
+          'channels.google_chat.max_chunk_size',
+          'channels.google_chat.mention_patterns',
+          'channels.google_chat.response_prefix',
+          'channels.signal.response_prefix',
           'container.mount_allowlist',
           'container.mounts',
           'container.extra_args',
@@ -530,8 +534,25 @@ void main() {
           'advisor',
           'guards.content.classifier',
           'guards.input_sanitizer',
+          'security.bash_step.extra_strip_patterns',
           'canvas',
           'crowd_coding',
+          'features.thread_binding',
+          'agent.agents.*.max_spawn_depth',
+          'agent.agents.*.max_children_per_agent',
+          'agent.agents.*.max_concurrent',
+          'agent.agents.*.session_store_path',
+          'agent.agents.*.workspace',
+          'projects.*.clone.depth',
+          'projects.*.remoteUrl',
+          'scheduling.jobs.*.schedule.every',
+          'harness.acp.agents.*.topology',
+          'harness.acp.agents.*.verification',
+          'harness.acp.agents.*.requires_guard_mediation',
+          'harness.acp.agents.*.model_provider',
+          'harness.acp.agents.*.required_builtins',
+          'harness.acp.agents.*.container_isolation_required',
+          'harness.acp.agents.*.container_profile',
         ]),
       );
       for (final entry in ConfigMeta.toleratedLegacyKeys.entries) {
@@ -643,22 +664,10 @@ void main() {
     });
 
     test('the shared non-retry channel keys are registered for every channel that parses them', () {
-      // One reader in `CommonChannelFields.fromYaml` runs for all three
-      // channels, so a key registered for one and not another is a config that
-      // boots on WhatsApp and refuses to boot on Google Chat. `response_prefix`
-      // is read only where a default is supplied, but it is registered
-      // everywhere because the sweep does not know that.
-      const shared = [
-        'enabled',
-        'dm_access',
-        'group_access',
-        'dm_allowlist',
-        'group_allowlist',
-        'mention_patterns',
-        'require_mention',
-        'response_prefix',
-        'max_chunk_size',
-      ];
+      // One reader in `CommonChannelFields.fromYaml` runs for every channel, so
+      // a key registered for one and not another is a config that boots on
+      // WhatsApp and refuses to boot on Google Chat.
+      const shared = ['enabled', 'dm_access', 'group_access', 'dm_allowlist', 'group_allowlist', 'require_mention'];
       final missing = [
         for (final channel in const ['whatsapp', 'signal', 'google_chat'])
           for (final key in shared)

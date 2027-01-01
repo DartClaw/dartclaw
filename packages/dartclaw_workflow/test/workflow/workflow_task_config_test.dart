@@ -64,6 +64,14 @@ void main() {
       expect(await WorkflowTaskConfig.readCacheReadTokens(task, repository), 4);
       expect(await WorkflowTaskConfig.readOutputTokens(task, repository), 8);
     });
+
+    test('token counts come from the WSE row, not keys an earlier release left on the task', () async {
+      final oldTask = task.copyWith(configJson: const {'_workflowInputTokensNew': 600, '_workflowOutputTokens': 500});
+      expect(await WorkflowTaskConfig.readInputTokensNew(oldTask, repository), 0);
+      await repository.create(baseExecution.copyWith(stepTokenBreakdownJson: '{"inputTokensNew":12,"outputTokens":8}'));
+      expect(await WorkflowTaskConfig.readInputTokensNew(oldTask, repository), 12);
+      expect(await WorkflowTaskConfig.readOutputTokens(oldTask, repository), 8);
+    });
   });
 
   group('WorkflowTaskConfig writes', () {
@@ -101,35 +109,6 @@ void main() {
         'turnId': null,
         'tokenUsageComplete': false,
       });
-    });
-
-    test('mirrors token breakdown into task config keys for artifact consumers', () {
-      final configJson = WorkflowTaskConfig.withTaskConfigTokenBreakdown(
-        const {'existing': true},
-        inputTokensNew: 600,
-        cacheReadTokens: 400,
-        outputTokens: 500,
-      );
-
-      expect(configJson, {
-        'existing': true,
-        '_workflowInputTokensNew': 600,
-        '_workflowCacheReadTokens': 400,
-        '_workflowOutputTokens': 500,
-      });
-    });
-
-    test('builds a merge patch containing only the workflow token keys', () {
-      final patch = WorkflowTaskConfig.taskConfigTokenBreakdownPatch(
-        inputTokensNew: 600,
-        cacheReadTokens: 400,
-        outputTokens: 500,
-      );
-
-      // Patch is disjoint from other task-config fields, so
-      // `TaskService.mergeConfigJson` can apply it atomically without
-      // clobbering concurrent updates to unrelated keys.
-      expect(patch, {'_workflowInputTokensNew': 600, '_workflowCacheReadTokens': 400, '_workflowOutputTokens': 500});
     });
 
     test('throws when writing without an existing WSE row', () async {

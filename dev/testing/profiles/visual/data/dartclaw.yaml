@@ -93,4 +93,3 @@ workspace:
 logging:
   level: FINE
 governance: {budget: {daily_tokens: 500000}, loop_detection: {enabled: true}}
-features: {thread_binding: {enabled: true}}

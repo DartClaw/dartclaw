@@ -132,7 +132,7 @@ void main() {
     final outbound = gowa.sentTexts.single;
     expect(outbound.$1, '123@s.whatsapp.net');
     expect(outbound.$2, contains('OK'));
-    expect(outbound.$2, contains('*Claude*'));
+    expect(outbound.$2, startsWith('*DartClaw*\n\n'));
 
     final channelKey = SessionKey.dmPerChannelContact(channelType: 'whatsapp', peerId: '123@s.whatsapp.net');
     final channelSessions = await sessions.listSessions(type: SessionType.channel);

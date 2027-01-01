@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart';
+import 'package:dartclaw_kernel/dartclaw_kernel.dart' show ConversationRetention;
 import 'package:path/path.dart' as p;
 
 /// The caller holds the session mutation boundary. Persist retirement before
@@ -13,6 +14,11 @@ Future<ConversationState> clearConversation({
   void Function(String)? clearProcessAttachments,
 }) async {
   final before = await sessions.getConversationState(sessionId);
+  if (messages.conversations != null && await sessions.retentionFor(sessionId) == ConversationRetention.durable) {
+    final retired = await sessions.clearCurrentLifetime(sessionId, before, now);
+    messages.publishClear(sessionId);
+    return retired;
+  }
   final pending = before.beginClear(now);
   if (!identical(before, pending)) await sessions.updateConversationState(sessionId, pending);
   await messages.clearMessages(sessionId);

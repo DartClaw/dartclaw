@@ -2,7 +2,7 @@ import 'package:dartclaw_core/dartclaw_core.dart';
 
 import 'unused_database_backend.dart';
 
-/// In-memory prompt-job run repository for tests that do not exercise SQL; it holds [insert]ed records and answers
+/// In-memory prompt-job run repository for tests that do not exercise SQL; it holds [store]d records and answers
 /// [list], [count] and [countBySession] with the production filter and order.
 ///
 /// [listCalls] and [countCalls] record each read, so a test can bound how often a caller reads.
@@ -18,13 +18,21 @@ final class InMemoryPromptJobRunRepository extends PromptJobRunRepository {
   final List<PromptJobRunFilter> countCalls = [];
 
   @override
-  Future<void> insert(PromptJobRun run) async {
-    if (_runs.any((stored) => stored.id == run.id)) throw StateError('Prompt-job run already exists: ${run.id}');
-    _runs.add(run);
+  Future<bool> store(PromptJobRun run) async {
+    if (_runs.any((stored) => stored.id == run.id && stored.status == .completed)) return false;
+    _runs
+      ..removeWhere((stored) => stored.id == run.id)
+      ..add(run);
+    return true;
   }
 
   @override
-  Future<List<PromptJobRun>> list(PromptJobRunFilter filter, {int limit = 50, int offset = 0}) async {
+  Future<List<PromptJobRun>> list(
+    PromptJobRunFilter filter, {
+    int limit = 50,
+    int offset = 0,
+    bool summary = false,
+  }) async {
     listCalls.add((filter: filter, limit: limit, offset: offset));
     return _matching(filter).skip(offset).take(limit > 500 ? 500 : limit).toList(growable: false);
   }

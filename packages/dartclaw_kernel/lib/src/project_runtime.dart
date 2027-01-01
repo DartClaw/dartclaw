@@ -95,9 +95,6 @@ enum CloneStrategy {
 
   /// Full clone with complete history.
   full,
-
-  /// Sparse checkout (reserved for future work).
-  sparse,
 }
 
 /// Strategy for delivering accepted task results.

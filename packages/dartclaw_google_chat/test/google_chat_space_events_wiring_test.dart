@@ -294,9 +294,7 @@ void main() {
       expect(channelManager.received, hasLength(1));
     });
 
-    // Space Events exist to deliver traffic that never mentions the bot, so the
-    // mention stage of the gate is the one stage this path skips.
-    test('mention gating does not apply to Space Events traffic', () async {
+    test('mention gating drops, and acks, unmentioned Space Events traffic', () async {
       final wiring = buildWiring(
         result: MessageResult([testMessage()]),
         typingChannel: gatedChannel(
@@ -304,9 +302,10 @@ void main() {
         ),
       );
 
-      await wiring.processMessage(received);
+      expect(await wiring.processMessage(received), isTrue);
 
-      expect(channelManager.received, hasLength(1));
+      expect(channelManager.received, isEmpty);
+      expect(deduplicator.length, 0, reason: 'the webhook copy must still count as unseen');
     });
   });
 }

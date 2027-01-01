@@ -82,7 +82,7 @@ void main() {
     );
     await fixture.status('child-billing', 'running', childRan);
     final fired = now.subtract(const Duration(minutes: 20));
-    await fixture.promptJobRuns.insert(
+    await fixture.promptJobRuns.store(
       PromptJobRun(
         id: 'fire-heartbeat',
         jobId: 'heartbeat',
@@ -92,6 +92,18 @@ void main() {
       ),
     );
     await fixture.task('task-queued', 'Queued work', TaskStatus.queued, now.subtract(const Duration(minutes: 1)));
+
+    await fixture.promptJobRuns.store(
+      PromptJobRun(
+        id: 'fire-digest',
+        jobId: 'digest',
+        startedAt: fired,
+        endedAt: fired.add(const Duration(seconds: 12)),
+        status: PromptJobRunStatus.completed,
+        sessionId: 'cron-digest',
+        undelivered: true,
+      ),
+    );
 
     final html = await fixture.render('/runs?background=1');
     final rows = _rowsById(html);
@@ -120,6 +132,7 @@ void main() {
       '4h ago',
       '31m',
     ]);
+    expect(rows['/sessions/cron-digest']?[1], 'Scheduled run background digest job digest · not delivered');
     expect(rows['/scheduling'], [
       'Completed',
       'Scheduled run background heartbeat job heartbeat',
@@ -373,7 +386,7 @@ void main() {
     });
 
     test('only background records with the toggle off offer Show background runs', () async {
-      await fixture.promptJobRuns.insert(
+      await fixture.promptJobRuns.store(
         PromptJobRun(id: 'fire', jobId: 'heartbeat', startedAt: DateTime.now(), status: PromptJobRunStatus.running),
       );
       final html = await fixture.render('/runs');

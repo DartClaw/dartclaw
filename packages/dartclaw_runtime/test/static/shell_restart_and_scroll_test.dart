@@ -180,56 +180,40 @@ const _restartStateHarness =
     '''
 $_domShim
 
-const { reconcileRestartBanner, dismissRestartBanner, syncRestartBannerAfterSwap } =
+const { dismissRestartBanner, syncRestartBannerAfterSwap } =
   await import(process.argv[1]);
+
+// The server renders the slot from its pending fields and knows nothing about
+// this session's dismissal; HTMX swaps it in on navigation and after a save.
+function swapInSlot(pendingFields) {
+  fields.textContent = pendingFields.join(', ');
+  banner.toggleAttribute('hidden', pendingFields.length === 0);
+  banner.toggleAttribute('inert', pendingFields.length === 0);
+  syncRestartBannerAfterSwap();
+}
 
 // Dormant: the node exists but is hidden, inert and field-empty.
 assert(dormant(), 'the server-rendered dormant banner must start hidden and inert');
-assert(fields.textContent === '', 'a dormant banner must carry no field text');
+swapInSlot([]);
+assert(dormant(), 'a replacement with nothing pending must stay dormant');
 
-// Pending.
-reconcileRestartBanner(['agent.model']);
-assert(visible(), 'a pending restart must reveal the banner');
-assert(fields.textContent === 'agent.model', 'the pending field must be named');
+swapInSlot(['agent.model']);
+assert(visible(), 'a replacement naming a pending field must be visible');
 
-// Updated: a second restart-mutable field joins the same slot.
-reconcileRestartBanner(['agent.model', 'port']);
-assert(visible(), 'an updated pending set must stay visible');
-assert(fields.textContent === 'agent.model, port', 'the revised field list must replace the old one');
-
-// Dismissed.
 dismissRestartBanner();
 assert(dormant(), 'dismissal must hide and inert the node');
-assert(fields.textContent === 'agent.model, port', 'dismissal must not discard the pending state');
+assert(fields.textContent === 'agent.model', 'dismissal must not discard the pending state');
 
-// An OOB slot replacement is server-rendered and knows nothing about this
-// session's dismissal, so the shared state has to re-assert it.
-banner.removeAttribute('hidden');
-banner.removeAttribute('inert');
-syncRestartBannerAfterSwap();
+swapInSlot(['agent.model']);
 assert(dormant(), 'navigation must not resurrect a dismissed banner');
-
-// A pending reconcile while dismissed also stays dismissed.
-reconcileRestartBanner(['agent.model', 'port']);
+swapInSlot(['agent.model', 'port']);
 assert(dormant(), 'a repeated pending report must not undo dismissal');
 
-// Cleared: the startup sentinel consumed the marker.
-reconcileRestartBanner([]);
+// Cleared by the restart, which resets dismissal for the next independent change.
+swapInSlot([]);
 assert(dormant(), 'a cleared banner must be hidden and inert');
-assert(fields.textContent === '', 'clearing must blank the field list');
-
-// ...and clearing resets dismissal, so the next independent restart surfaces.
-reconcileRestartBanner(['server.port']);
+swapInSlot(['server.port']);
 assert(visible(), 'a later independent pending set must be able to surface again');
-assert(fields.textContent === 'server.port', 'the new field must be named');
-
-// A settings save swaps this node in out of band, already carrying its fields.
-// Nothing was dismissed, so the replacement must surface as the server sent it.
-fields.textContent = 'agent.model';
-banner.setAttribute('hidden', '');
-banner.setAttribute('inert', '');
-syncRestartBannerAfterSwap();
-assert(visible(), 'an out-of-band replacement naming a pending field must be visible');
 ''';
 
 const _scrollIntentHarness =

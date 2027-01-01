@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dartclaw_core/dartclaw_core.dart' hide TurnManager;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
+import 'package:dartclaw_runtime/src/web/page_registry.dart';
 import 'package:dartclaw_runtime/src/api/config_apply_service.dart';
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
 import 'package:dartclaw_runtime/src/templates/sidebar.dart';

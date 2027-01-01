@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:dartclaw_core/dartclaw_core.dart' hide GoogleJwtVerifier, TurnManager, TurnRunner;
 import 'package:dartclaw_runtime/dartclaw_runtime.dart';
 import 'package:dartclaw_runtime/src/api/config_apply_service.dart';
-import 'package:dartclaw_runtime/src/api/guard_editor_service.dart' show validateGuardEditorConfig;
+import 'package:dartclaw_runtime/src/api/guard_editor_service.dart';
 import 'package:dartclaw_runtime/src/auth/request_auth_context.dart';
 import 'package:dartclaw_runtime/src/web/pages/settings_page.dart' show guardRegistryFields;
 import 'package:dartclaw_runtime/src/web/settings/settings_surface.dart';
@@ -100,20 +100,24 @@ workspace:
     return jsonDecode(await response.readAsString()) as Map<String, dynamic>;
   }
 
-  group('GET /api/config/guards', () {
-    test('S01 returns editable extension state grouped by guard type', () async {
-      final response = await request(createRouter(), 'GET', '/api/config/guards');
+  GuardEditorService editor() => GuardEditorService(
+    writer: ConfigWriter(configPath: configPath),
+    dataDir: dataDir,
+  );
 
-      expect(response.statusCode, 200);
-      final json = await readJson(response);
-      final guards = json['guards'] as List<dynamic>;
-      expect(json['displayedLayer'], 'persisted-config');
-      expect(json['pendingLayer'], 'restart.pending');
-      expect(guards.map((g) => (g as Map<String, dynamic>)['guard']), containsAll(['command', 'file', 'network']));
-      final command = guards.cast<Map<String, dynamic>>().firstWhere((g) => g['guard'] == 'command');
-      final fields = command['fields'] as Map<String, dynamic>;
-      expect(fields['extra_blocked_patterns'], contains('dangerous-command'));
-    });
+  Map<String, Object?> guardFields(Map<String, Object?> state, String guard) {
+    final guards = (state['guards']! as List).cast<Map<String, Object?>>();
+    return guards.singleWhere((g) => g['guard'] == guard)['fields']! as Map<String, Object?>;
+  }
+
+  test('readState returns editable extension state grouped by guard type', () {
+    final state = editor().readState();
+
+    expect(state['displayedLayer'], 'persisted-config');
+    expect(state['pendingLayer'], 'restart.pending');
+    expect(guardFields(state, 'command')['extra_blocked_patterns'], ['dangerous-command']);
+    expect(guardFields(state, 'file'), isNotEmpty);
+    expect(guardFields(state, 'network'), isNotEmpty);
   });
 
   group('guard extension CRUD', () {
@@ -153,143 +157,46 @@ workspace:
       expect(failure.errors.single, contains('level for "**/secret/**"'));
     });
 
-    test('S02 creates, edits, and deletes a file guard extension in YAML', () async {
-      final router = createRouter();
+    test('creates, edits, and deletes a file guard extension in YAML', () async {
+      final guards = editor();
 
-      final createResponse = await request(
-        router,
-        'POST',
-        '/api/config/guards/file/extra_rules',
-        body: {'pattern': '**/secrets/**', 'level': 'no_access'},
-      );
-      expect(createResponse.statusCode, 201);
+      await guards.createEntry('file', 'extra_rules', {'pattern': '**/secrets/**', 'level': 'no_access'});
       expect(File(configPath).readAsStringSync(), contains('secrets'));
 
-      final updateResponse = await request(
-        router,
-        'PUT',
-        '/api/config/guards/file/extra_rules/0',
-        body: {'pattern': '**/secrets/**', 'level': 'read_only'},
-      );
-      expect(updateResponse.statusCode, 200);
+      await guards.updateEntry('file', 'extra_rules', 0, {'pattern': '**/secrets/**', 'level': 'read_only'});
       expect(File(configPath).readAsStringSync(), contains('read_only'));
 
-      final deleteResponse = await request(router, 'DELETE', '/api/config/guards/file/extra_rules/0');
-      expect(deleteResponse.statusCode, 200);
-      final yaml = File(configPath).readAsStringSync();
-      expect(yaml, isNot(contains('secrets')));
+      await guards.deleteEntry('file', 'extra_rules', 0);
+      expect(File(configPath).readAsStringSync(), isNot(contains('secrets')));
 
-      final state = await readJson(await request(router, 'GET', '/api/config/guards'));
-      final guards = (state['guards'] as List<dynamic>).cast<Map<String, dynamic>>();
-      final command = guards.firstWhere((guard) => guard['guard'] == 'command');
-      final network = guards.firstWhere((guard) => guard['guard'] == 'network');
-      expect((command['fields'] as Map<String, dynamic>)['extra_blocked_patterns'], ['dangerous-command']);
-      expect((network['fields'] as Map<String, dynamic>)['extra_allowed_domains'], ['example.com']);
+      final state = guards.readState();
+      expect(guardFields(state, 'command')['extra_blocked_patterns'], ['dangerous-command']);
+      expect(guardFields(state, 'network')['extra_allowed_domains'], ['example.com']);
     });
 
     test('accepts an allow file rule that re-admits a default path', () async {
-      final response = await request(
-        createRouter(),
-        'POST',
-        '/api/config/guards/file/extra_rules',
-        body: {'pattern': '**/.env', 'level': 'allow'},
-      );
+      await editor().createEntry('file', 'extra_rules', {'pattern': '**/.env', 'level': 'allow'});
 
-      expect(response.statusCode, 201);
       expect(File(configPath).readAsStringSync(), contains('allow'));
     });
 
-    test('S03 creates a network allowlist extension in YAML', () async {
-      final response = await request(
-        createRouter(),
-        'POST',
-        '/api/config/guards/network/extra_allowed_domains',
-        body: {'value': 'api.example.org'},
-      );
+    test('a write without a live notifier records the field as pending restart', () async {
+      final guards = editor();
+      await guards.createEntry('network', 'extra_allowed_domains', 'api.example.org');
 
-      expect(response.statusCode, 201);
-      final json = await readJson(response);
-      expect(json['pendingRestart'], contains('guards.network.extra_allowed_domains'));
+      expect(guards.readState()['pendingRestart'], contains('guards.network.extra_allowed_domains'));
       expect(File(configPath).readAsStringSync(), contains('api.example.org'));
     });
 
-    test('S04 rejects malformed regex before persistence', () async {
+    test('rejects malformed regex before persistence', () async {
       final before = File(configPath).readAsStringSync();
-      final response = await request(
-        createRouter(),
-        'POST',
-        '/api/config/guards/command/extra_blocked_patterns',
-        body: {'value': '['},
+
+      await expectLater(
+        editor().createEntry('command', 'extra_blocked_patterns', '['),
+        throwsA(isA<GuardEditorValidationException>()),
       );
 
-      expect(response.statusCode, 400);
-      final json = await readJson(response);
-      expect(json['errors'], isNotEmpty);
       expect(File(configPath).readAsStringSync(), before);
-    });
-
-    test('rejects oversized streamed guard mutation before persistence', () async {
-      final before = File(configPath).readAsStringSync();
-      final router = createRouter();
-      final response = await router.call(
-        withAdminAuthContext(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/config/guards/command/extra_blocked_patterns'),
-            body: Stream<List<int>>.fromIterable([
-              utf8.encode('{"value":"'),
-              utf8.encode('x' * (128 * 1024)),
-              utf8.encode('"}'),
-            ]),
-            headers: {'content-type': 'application/json'},
-          ),
-        ),
-      );
-
-      expect(response.statusCode, 413);
-      final json = await readJson(response);
-      expect((json['error'] as Map<String, dynamic>)['code'], 'REQUEST_TOO_LARGE');
-      expect(File(configPath).readAsStringSync(), before);
-    });
-
-    test('PUT reports an unusable body and an unusable index with one message', () async {
-      const message = 'Request body must be valid JSON and index must be numeric';
-      final router = createRouter();
-
-      final emptyBody = await router.call(
-        withAdminAuthContext(
-          Request(
-            'PUT',
-            Uri.parse('http://localhost/api/config/guards/file/extra_rules/0'),
-            body: '',
-            headers: {'content-type': 'application/json'},
-          ),
-        ),
-      );
-      expect(emptyBody.statusCode, 400);
-      expect((await readJson(emptyBody))['error'], containsPair('message', message));
-
-      final badIndex = await request(
-        router,
-        'PUT',
-        '/api/config/guards/file/extra_rules/not-a-number',
-        body: {'pattern': '**/secrets/**', 'level': 'read_only'},
-      );
-      expect(badIndex.statusCode, 400);
-      expect((await readJson(badIndex))['error'], containsPair('message', message));
-    });
-
-    test('S06 rejects non-admin mutation requests', () async {
-      final response = await request(
-        createRouter(),
-        'POST',
-        '/api/config/guards/network/extra_allowed_domains',
-        body: {'value': 'api.example.org'},
-        headers: {'x-test-non-admin': 'true'},
-      );
-
-      expect(response.statusCode, 403);
-      expect(File(configPath).readAsStringSync(), isNot(contains('api.example.org')));
     });
   });
 
@@ -379,18 +286,8 @@ workspace:
 
     test('S05 evaluates file tester inputs with the selected runtime operation semantics', () async {
       final router = createRouter();
-      await request(
-        router,
-        'POST',
-        '/api/config/guards/file/extra_rules',
-        body: {'pattern': '**/readonly.txt', 'level': 'read_only'},
-      );
-      await request(
-        router,
-        'POST',
-        '/api/config/guards/file/extra_rules',
-        body: {'pattern': '**/nodelete.txt', 'level': 'no_delete'},
-      );
+      await editor().createEntry('file', 'extra_rules', {'pattern': '**/readonly.txt', 'level': 'read_only'});
+      await editor().createEntry('file', 'extra_rules', {'pattern': '**/nodelete.txt', 'level': 'no_delete'});
 
       final readResponse = await request(
         router,

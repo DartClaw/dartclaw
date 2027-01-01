@@ -10,11 +10,7 @@ import 'package:yaml/yaml.dart' show loadYaml;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-Future<List<DiagnosticRow>> _databaseReady(
-  DartclawConfig _, {
-  required bool bootstrap,
-  required Map<String, String> environment,
-}) async => const [];
+import '../../helpers/fake_installation_opener.dart';
 
 SetupChecks _postWrite({
   BinaryProbeOutcome binary = BinaryProbeOutcome.responded,
@@ -23,7 +19,7 @@ SetupChecks _postWrite({
   bool providerVerified = false,
 }) {
   return SetupChecks(
-    databaseReadiness: _databaseReady,
+    openInstallation: FakeInstallationOpener(),
     loadConfig: (_) => const DartclawConfig.defaults(),
     probeBinary: (_) async => (outcome: binary, version: null),
     configParseable: (_) async => configParseable,
@@ -72,7 +68,7 @@ void main() {
       bool realCredentials = false,
     }) async {
       final checks = SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (binary) async => (
           outcome: binary == 'missing-codex' ? BinaryProbeOutcome.notFound : BinaryProbeOutcome.responded,
           version: '2.1.80',
@@ -330,7 +326,7 @@ mcp_servers:
         await request.response.close();
       });
       final checks = SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         portFree: (_, _) async => false,
         writeProbeFile: (_) {},
@@ -359,7 +355,7 @@ mcp_servers:
         await request.response.close();
       });
       final checks = SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         portFree: (_, _) async => false,
         writeProbeFile: (_) {},
@@ -400,7 +396,7 @@ mcp_servers:
       expect((await diagnose()).rows.any((r) => r.id == 'container.orphans'), isFalse, reason: 'no runtime answered');
     });
 
-    test('missing PostgreSQL connection reports a redaction-safe refusal and skips dependent checks', () async {
+    test('missing PostgreSQL connection fails the schema check naming the setting', () async {
       writeConfig();
       final report = await SetupChecks(
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
@@ -410,10 +406,9 @@ mcp_servers:
         runCommand: (_, _) async => ProcessResult(1, 1, '', ''),
       ).diagnose(configPath: config.path, environment: environment);
 
-      expect(row(report, 'database.connection').status, DiagnosticStatus.fail);
-      expect(row(report, 'database.connection').summary, 'PostgreSQL connection reference is missing.');
-      expect(row(report, 'database.schema').status, DiagnosticStatus.skip);
-      expect(row(report, 'database.vector').status, DiagnosticStatus.skip);
+      final schema = row(report, 'database.schema');
+      expect(schema.status, DiagnosticStatus.fail);
+      expect(schema.summary, contains('database.url'));
     });
   });
 
@@ -432,7 +427,7 @@ mcp_servers:
 
     test('passes when all providers resolve and target path is writable', () async {
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude', 'codex'], port: _freePort(), instanceDir: tempDir.path);
 
@@ -442,7 +437,7 @@ mcp_servers:
 
     test('fails when a provider binary returns non-zero', () async {
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.nonZeroExit, version: null),
       ).preflight(providers: const ['claude'], port: _freePort(), instanceDir: tempDir.path);
 
@@ -457,7 +452,7 @@ mcp_servers:
 
     test('fails when any provider binary is missing', () async {
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (exe) async =>
             (outcome: exe == 'codex' ? BinaryProbeOutcome.notFound : BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude', 'codex'], port: _freePort(), instanceDir: tempDir.path);
@@ -472,7 +467,7 @@ mcp_servers:
       addTearDown(server.close);
 
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude'], port: server.port, instanceDir: tempDir.path);
 
@@ -489,7 +484,7 @@ mcp_servers:
       addTearDown(server.close);
 
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude'], port: server.port, instanceDir: tempDir.path, workflowTrack: true);
 
@@ -502,7 +497,7 @@ mcp_servers:
       final missing = p.join(tempDir.path, 'does-not-exist', 'nor-this', 'dartclaw');
 
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude'], port: _freePort(), instanceDir: missing);
 
@@ -515,7 +510,7 @@ mcp_servers:
       File(filePath).writeAsStringSync('x');
 
       final result = await SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       ).preflight(providers: const ['claude'], port: _freePort(), instanceDir: filePath);
 
@@ -538,7 +533,9 @@ mcp_servers:
     });
 
     test('database readiness is a blocking local check without bootstrap', () async {
-      bool? bootstrapRequested;
+      final opener = FakeInstallationOpener(
+        error: StorageConnectionException(operation: 'connect', guidance: 'PostgreSQL authentication failed.'),
+      );
       final checks = SetupChecks(
         loadConfig: (_) => const DartclawConfig.defaults(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
@@ -546,16 +543,7 @@ mcp_servers:
         writeProbeFile: (_) {},
         portFree: (_, _) async => true,
         providerVerified: (_, _, _, {required hostExecution}) async => null,
-        databaseReadiness: (_, {required bootstrap, required environment}) async {
-          bootstrapRequested = bootstrap;
-          return const [
-            DiagnosticRow(
-              id: 'database.connection',
-              status: DiagnosticStatus.fail,
-              summary: 'PostgreSQL authentication failed.',
-            ),
-          ];
-        },
+        openInstallation: opener,
       );
 
       final result = await checks.verify(
@@ -565,21 +553,20 @@ mcp_servers:
         port: _params.port,
       );
 
-      expect(bootstrapRequested, isFalse);
+      expect(opener.initializations, isEmpty);
       expect(result.failed, isTrue);
-      expect(result.local.failures, ['PostgreSQL authentication failed.']);
+      expect(result.local.failures, [opener.error!.message]);
     });
 
     test('workflow setup verifies without probing PostgreSQL', () async {
+      final opener = FakeInstallationOpener();
       final checks = SetupChecks(
         loadConfig: (_) => const DartclawConfig.defaults(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         configParseable: (_) async => true,
         writeProbeFile: (_) {},
         portFree: (_, _) async => false,
-        databaseReadiness: (_, {required bootstrap, required environment}) async {
-          fail('Standalone workflow setup must not inspect PostgreSQL.');
-        },
+        openInstallation: opener,
       );
 
       final result = await checks.verify(
@@ -593,51 +580,9 @@ mcp_servers:
       );
 
       expect(result.failed, isFalse);
-      expect(result.databaseBootstrapPending, isFalse);
       expect(result.local.failures, isEmpty);
-    });
-
-    test('empty schema defers verification until doctor can bootstrap it', () async {
-      var providerChecks = 0;
-      final checks = SetupChecks(
-        loadConfig: (_) => const DartclawConfig.defaults(),
-        probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
-        configParseable: (_) async => true,
-        writeProbeFile: (_) {},
-        portFree: (_, _) async => true,
-        providerVerified: (_, _, _, {required hostExecution}) async {
-          providerChecks++;
-          return null;
-        },
-        databaseReadiness: (_, {required bootstrap, required environment}) async => const [
-          DiagnosticRow(
-            id: 'database.connection',
-            status: DiagnosticStatus.pass,
-            summary: 'PostgreSQL connection is ready.',
-          ),
-          DiagnosticRow(
-            id: 'database.schema',
-            status: DiagnosticStatus.fail,
-            summary: 'PostgreSQL application schema is empty.',
-            fixable: true,
-          ),
-        ],
-      );
-
-      final result = await checks.verify(
-        configPath: _params.configPath,
-        providerIds: _params.providerIds,
-        instanceDir: _params.instanceDir,
-        port: _params.port,
-      );
-
-      expect(result.configuredButUnverified, isTrue);
-      expect(result.databaseBootstrapPending, isTrue);
-      expect(result.local.failures, isEmpty);
-      expect(result.local.warnings.single, 'PostgreSQL application schema is empty.');
-      expect(result.network?.message, contains('doctor --fix'));
-      expect(result.network?.skipped, isTrue);
-      expect(providerChecks, 0);
+      expect(opener.inspections, 0);
+      expect(opener.initializations, isEmpty);
     });
 
     test('port conflict is a blocking local failure', () async {
@@ -689,7 +634,7 @@ mcp_servers:
 
       final result =
           await SetupChecks(
-            databaseReadiness: _databaseReady,
+            openInstallation: FakeInstallationOpener(),
             probeBinary: (exe) async => (
               outcome: exe == '/opt/x/claude' ? BinaryProbeOutcome.notFound : BinaryProbeOutcome.responded,
               version: null,
@@ -723,7 +668,7 @@ mcp_servers:
 
       final result =
           await SetupChecks(
-            databaseReadiness: _databaseReady,
+            openInstallation: FakeInstallationOpener(),
             loadConfig: (path) =>
                 loadCliConfig(configPath: path, cliOverrides: const {'claude_executable': '/custom/claude'}),
             probeBinary: (executable) async {
@@ -797,7 +742,7 @@ mcp_servers:
 
     test('any unverified configured provider yields configured but unverified', () async {
       final checks = SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
         configParseable: (_) async => true,
         writeProbeFile: (_) {},
@@ -830,7 +775,7 @@ mcp_servers:
 
       final result =
           await SetupChecks(
-            databaseReadiness: _databaseReady,
+            openInstallation: FakeInstallationOpener(),
             loadConfig: (_) => const DartclawConfig.defaults(),
             probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
             configParseable: (_) async => true,
@@ -841,6 +786,7 @@ mcp_servers:
             providerIds: _params.providerIds,
             instanceDir: missing,
             port: _params.port,
+            workflowTrack: true,
           );
 
       expect(result.failed, isTrue);
@@ -850,7 +796,7 @@ mcp_servers:
     test('verification reuses the parsed config when resolving provider binaries', () async {
       var loadCount = 0;
       final checks = SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         loadConfig: (_) {
           loadCount += 1;
           return const DartclawConfig.defaults();
@@ -904,7 +850,7 @@ mcp_servers:
     );
 
     Future<SetupVerificationResult> verify() => SetupChecks(
-      databaseReadiness: _databaseReady,
+      openInstallation: FakeInstallationOpener(),
       probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
       configParseable: (_) async => true,
       writeProbeFile: (_) {},
@@ -963,7 +909,7 @@ mcp_servers:
           );
 
       SetupChecks checks({required bool runtime}) => SetupChecks(
-        databaseReadiness: _databaseReady,
+        openInstallation: FakeInstallationOpener(),
         probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: '2.1.80'),
         portFree: (_, _) async => true,
         writeProbeFile: (_) {},
@@ -986,7 +932,7 @@ mcp_servers:
 
         final result =
             await SetupChecks(
-              databaseReadiness: _databaseReady,
+              openInstallation: FakeInstallationOpener(),
               probeBinary: (_) async => (outcome: BinaryProbeOutcome.responded, version: null),
               configParseable: (_) async => true,
               writeProbeFile: (_) {},
